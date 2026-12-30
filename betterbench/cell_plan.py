@@ -50,6 +50,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timezone
 import hashlib
 import json
+import re
 from typing import Any, Mapping, Sequence
 
 LOAD_KEY_FIELDS: tuple[str, ...] = (
@@ -72,12 +73,57 @@ ABBA_INDEX: dict[str, int] = {name: i for i, name in enumerate(ABBA_ORDER)}
 # Audit BBA-8: "Buffered ist nur bei `ple_io_mode`, `statfs_direct` oder
 # `buffered_entitled` erlaubt."  #5134 is the PLE-IO-mode topic (audit table).
 # BBA-8 review fix: exact match only (no prefix) so '#5134x' is not entitled.
+#
+# Canonical topic register (DS-105 follow-up, Iceman): cell_plan is the executing
+# and canonical source for planner topics. DS-Adapter imports from here (and
+# must not keep its own divergent 5-topic list). E2E/Doku are NOT canonical
+# sources; compact_reference is promoted from E2E/doc as seed below.
 BUFFERED_ALLOWED_TOPICS: frozenset[str] = frozenset({
     "ple_io_mode",
     "statfs_direct",
     "5134",
     "#5134",
 })
+
+# (b) General planner topics (promoted seed). Provenance: compact_reference
+# promoted from E2E/doc; ple_io_mode/statfs_direct evidenced in code/audit.
+# This is a documenting/canonical seed, NOT a hard reject gate for unknown
+# non-buffered topics (existing semantics: non-buffered allowed with any topic).
+PLANNER_TOPIC_SEED: frozenset[str] = frozenset({
+    "compact_reference",
+    "ple_io_mode",
+    "statfs_direct",
+})
+
+# (c) Exception/entitlement issue-ref form: exact '#'+digits (or plain digits).
+# No prefix pass-through: '#5134x' does NOT match.
+ISSUE_REF_RE = re.compile(r"^#?\d+$")
+
+
+def is_issue_ref_topic(topic: str) -> bool:
+    """True for exact issue-ref form '#'+digits or digits (e.g. '#5134', '5134')."""
+    return bool(ISSUE_REF_RE.fullmatch(topic.strip()))
+
+
+def is_buffered_allowed_topic(topic: str) -> bool:
+    """True when topic is in the canonical buffered-allowed set (exact match)."""
+    t = topic.strip()
+    if t in BUFFERED_ALLOWED_TOPICS:
+        return True
+    tl = t.lower()
+    return tl in {"ple_io_mode", "statfs_direct", "5134", "#5134"}
+
+
+# Stable, importable canonical register (grouped). DS-Adapter consumes this.
+TOPIC_REGISTER: dict[str, object] = {
+    # (a) buffered-allowed topics (exact match gate, canonical here)
+    "buffered_allowed": BUFFERED_ALLOWED_TOPICS,
+    # (b) general planner topics (promoted seed; E2E/doc -> canonical here)
+    "planner_seed": PLANNER_TOPIC_SEED,
+    # (c) exception/entitlement issue-ref form (named pattern, not allowlist)
+    "issue_ref_pattern": ISSUE_REF_RE.pattern,
+    "issue_ref_rule": "exact '#'+digits or digits; no prefix like '#5134x'",
+}
 
 REQUIRED_LOAD_KEY_FIELDS: tuple[str, ...] = ("binary_sha", "pack_sha")
 # BBA-9 review fix (Hy41): accept aliases used elsewhere (server_adapter.py).
@@ -165,11 +211,8 @@ def is_buffered(cell: Mapping[str, Any]) -> bool:
 def _topic_allowed_for_buffered(topic: str) -> bool:
     # BBA-8 review fix: exact match only (audit names ple_io_mode/statfs_direct;
     # #5134 named literally in audit table). No prefix matching ("#5134x" must NOT pass).
-    t = topic.strip()
-    if t in BUFFERED_ALLOWED_TOPICS:
-        return True
-    tl = t.lower()
-    return tl in {"ple_io_mode", "statfs_direct", "5134", "#5134"}
+    # Delegates to canonical public helper (DS-105 register).
+    return is_buffered_allowed_topic(topic)
 
 
 def _parse_iso_date(value: Any) -> date | None:
