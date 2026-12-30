@@ -62,6 +62,8 @@ LOAD_KEY_FIELDS: tuple[str, ...] = (
     "ple_io",
     "row_cache",
     "engine_flags",
+    # BBA-10: each tool is its own load (tool comparison => two loads).
+    "tool",
 )
 
 ABBA_ORDER: tuple[str, ...] = ("A1", "B1", "B2", "A2")
@@ -349,6 +351,171 @@ def _cell_label(cell: Mapping[str, Any], index: int) -> str:
     return f"cell[{index}]"
 
 
+# --- BBA-10: tool rule ------------------------------------------------------
+# "Jede Zelle hat genau ein `tool`."
+# "Beide zusammen nur mit `tool_comparison: true`."
+# "Eigener Load je Tool" -> tool is part of load_key.
+# "Reihenfolge je Kategorie abwechselnd getauscht. Bei ungerader Kategorienzahl
+#  oder fehlendem Tausch ablehnen." (No "ABBA-Logik" term.)
+
+def _tool_comparison_enabled(cell: Mapping[str, Any]) -> bool:
+    return cell.get("tool_comparison") is True
+
+
+def _normalize_tool(cell: Mapping[str, Any]) -> tuple[str | None, str | None]:
+    """Return (tool, error). Missing tool is allowed for backward compat.
+
+    BBA-10: a cell has exactly one tool. A list/tuple/set of tools is a
+    double-cell and is rejected (even with tool_comparison: true the cell
+    itself must still carry exactly one tool).
+    """
+    if "tool" not in cell and "tools" not in cell:
+        return None, None
+    if "tools" in cell and "tool" not in cell:
+        tools = cell.get("tools")
+        if isinstance(tools, (list, tuple, set)):
+            return None, "cell must have exactly one tool (got multiple tools; double cell not allowed without per-cell single tool)"
+        return None, "cell must declare exactly one tool via 'tool'"
+    value = cell.get("tool")
+    if isinstance(value, (list, tuple, set)):
+        return None, "cell must have exactly one tool (double cell / multiple tools in one cell)"
+    if not _is_text(value):
+        return None, "tool must be a non-empty string (exactly one tool per cell)"
+    # Reject obvious multi-tool encoding.
+    parts = [p.strip() for p in str(value).replace(";", ",").split(",") if p.strip()]
+    if len(parts) > 1:
+        return None, "cell must have exactly one tool (multiple tools encoded in one cell)"
+    return str(value).strip(), None
+
+
+def _comparison_group_id(cell: Mapping[str, Any]) -> str:
+    for k in ("comparison_id", "tool_comparison_id"):
+        v = cell.get(k)
+        if _is_text(v):
+            return str(v).strip()
+    topic = str(cell.get("topic") or "").strip()
+    return f"topic:{topic}"
+
+
+def _validate_tool_comparisons(accepted: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Validate BBA-10 tool-comparison rules on accepted cells.
+
+    Returns list of rejection dicts (to be moved from accepted to rejected).
+    """
+    comp_cells = [c for c in accepted if c.get("_tool_comparison")]
+    if not comp_cells:
+        return []
+
+    rejections: list[dict[str, Any]] = []
+    groups: dict[str, list[dict[str, Any]]] = {}
+    order: list[str] = []
+    for c in comp_cells:
+        gid = c.get("_comparison_group_id") or "topic:"
+        if gid not in groups:
+            groups[gid] = []
+            order.append(gid)
+        groups[gid].append(c)
+
+    for gid in order:
+        gcells = groups[gid]
+        for c in gcells:
+            if not c.get("_tool_comparison"):
+                rejections.append({
+                    "index": c["_index"], "id": c["id"], "topic": c.get("topic"),
+                    "reason": "tool comparison cell missing tool_comparison: true",
+                })
+        tools = [c.get("tool") for c in gcells if isinstance(c.get("tool"), str)]
+        distinct_tools = list(dict.fromkeys(tools))
+        if len(distinct_tools) < 2:
+            for c in gcells:
+                rejections.append({
+                    "index": c["_index"], "id": c["id"], "topic": c.get("topic"),
+                    "reason": "tool_comparison requires exactly two distinct tools across the comparison group",
+                })
+            continue
+        if len(distinct_tools) > 2:
+            for c in gcells:
+                rejections.append({
+                    "index": c["_index"], "id": c["id"], "topic": c.get("topic"),
+                    "reason": f"tool_comparison allows exactly two tools, got {distinct_tools!r}",
+                })
+            continue
+
+        # Category alternation check.
+        cat_order: list[str] = []
+        cat_tools: dict[str, list[str]] = {}
+        for c in gcells:
+            cat = c.get("category")
+            cat_name = str(cat).strip() if _is_text(cat) else "__no_category__"
+            if cat_name not in cat_tools:
+                cat_tools[cat_name] = []
+                cat_order.append(cat_name)
+            tool = c.get("tool")
+            if isinstance(tool, str):
+                cat_tools[cat_name].append(tool)
+
+        if cat_order == ["__no_category__"]:
+            for c in gcells:
+                rejections.append({
+                    "index": c["_index"], "id": c["id"], "topic": c.get("topic"),
+                    "reason": "tool_comparison requires category per cell to verify alternating order (missing category)",
+                })
+            continue
+
+        if len(cat_order) % 2 != 0:
+            for c in gcells:
+                rejections.append({
+                    "index": c["_index"], "id": c["id"], "topic": c.get("topic"),
+                    "reason": f"tool_comparison rejected: odd number of categories ({len(cat_order)}) cannot be balanced",
+                })
+            continue
+
+        bad = False
+        for cat_name in cat_order:
+            seen = list(dict.fromkeys(cat_tools[cat_name]))
+            if sorted(seen) != sorted(distinct_tools):
+                for c in gcells:
+                    ccat = str(c.get("category") or "").strip()
+                    if ccat == cat_name:
+                        rejections.append({
+                            "index": c["_index"], "id": c["id"], "topic": c.get("topic"),
+                            "reason": f"tool_comparison category {cat_name!r} missing tool swap (needs both tools: {distinct_tools!r})",
+                        })
+                bad = True
+        if bad:
+            continue
+
+        orders = [list(dict.fromkeys(cat_tools[cn])) for cn in cat_order]
+        for i in range(1, len(orders)):
+            if orders[i] == orders[i - 1]:
+                for c in gcells:
+                    rejections.append({
+                        "index": c["_index"], "id": c["id"], "topic": c.get("topic"),
+                        "reason": f"tool_comparison rejected: category order not alternated at {cat_order[i-1]!r}->{cat_order[i]!r}",
+                    })
+                bad = True
+                break
+        if bad:
+            continue
+
+        if orders[0] == orders[-1]:
+            for c in gcells:
+                rejections.append({
+                    "index": c["_index"], "id": c["id"], "topic": c.get("topic"),
+                    "reason": "tool_comparison rejected: swap is not balanced across categories",
+                })
+            continue
+
+    seen_idx: set[int] = set()
+    uniq: list[dict[str, Any]] = []
+    for r in rejections:
+        if r["index"] in seen_idx:
+            continue
+        seen_idx.add(r["index"])
+        uniq.append(r)
+    return uniq
+
+
 def _is_control(cell: Mapping[str, Any]) -> bool:
     if cell.get("control") is True:
         return True
@@ -534,10 +701,25 @@ def plan_cells(
                 "reason": "missing required load key(s): " + ", ".join(missing_keys) + " (cell not grouped)",
             })
             continue
+        # BBA-10: each cell has exactly one tool.
+        tool_value, tool_err = _normalize_tool(cell)
+        if tool_err is not None:
+            rejected.append({
+                "index": idx,
+                "id": ref["id"],
+                "topic": ref.get("topic"),
+                "buffered": ref["buffered"],
+                "reason": tool_err,
+            })
+            continue
         accepted.append({
             "_index": idx,
             "_is_control": _is_control(cell),
             **ref,
+            "tool": tool_value,
+            "category": cell.get("category"),
+            "_tool_comparison": _tool_comparison_enabled(cell),
+            "_comparison_group_id": _comparison_group_id(cell),
             "load_key": load_key(cell),
             "load_key_id": load_key_id(load_key(cell)),
             # Preserve measured load time if present (no invention).
@@ -545,6 +727,47 @@ def plan_cells(
                if isinstance(cell.get("measured_load_time_s"), (int, float))
                and not isinstance(cell.get("measured_load_time_s"), bool) else {}),
         })
+
+    # BBA-10: reject unapproved tool comparisons (two tools together only with
+    # tool_comparison: true). Comparison scope is (comparison_group_id).
+    tool_groups: dict[str, list[dict[str, Any]]] = {}
+    tool_group_order: list[str] = []
+    for c in accepted:
+        if c.get("tool") is None:
+            continue
+        gid = c.get("_comparison_group_id") or "topic:"
+        if gid not in tool_groups:
+            tool_groups[gid] = []
+            tool_group_order.append(gid)
+        tool_groups[gid].append(c)
+    unapproved: list[dict[str, Any]] = []
+    for gid in tool_group_order:
+        gcells = tool_groups[gid]
+        distinct_tools = list(dict.fromkeys([c["tool"] for c in gcells if isinstance(c.get("tool"), str)]))
+        if len(distinct_tools) > 1:
+            for c in gcells:
+                if not c.get("_tool_comparison"):
+                    unapproved.append({
+                        "index": c["_index"],
+                        "id": c["id"],
+                        "topic": c.get("topic"),
+                        "reason": (
+                            f"double cell / tool comparison without approval: tools {distinct_tools!r} "
+                            f"share comparison group {gid!r}; set tool_comparison: true and satisfy alternation rules"
+                        ),
+                    })
+    if unapproved:
+        bad_idx = {r["index"] for r in unapproved}
+        rejected.extend(unapproved)
+        accepted = [c for c in accepted if c["_index"] not in bad_idx]
+
+    # BBA-10: validate approved tool comparisons (alternating order per category,
+    # odd category count / missing swap => reject).
+    comp_rejections = _validate_tool_comparisons(accepted)
+    if comp_rejections:
+        bad_idx = {r["index"] for r in comp_rejections}
+        rejected.extend(comp_rejections)
+        accepted = [c for c in accepted if c["_index"] not in bad_idx]
 
     # Split ABBA from normal.
     abba_cells = [c for c in accepted if c.get("ab_block") in ABBA_INDEX]

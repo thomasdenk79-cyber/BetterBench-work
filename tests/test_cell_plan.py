@@ -303,3 +303,107 @@ def test_missing_pack_sha_and_alias_rejected():
     plan = plan_cells([_cell("t", binary_sha256="b1")], today="2026-12-30")
     assert plan["rejected_count"] == 1
     assert "pack_sha" in plan["rejected_cells"][0]["reason"]
+
+
+# --- BBA-10: tool rule ------------------------------------------------------
+
+def _tool_cell(topic, tool, category, *, tool_comparison=False, **kw):
+    c = _cell(topic, tool=tool, category=category, tool_comparison=tool_comparison, **kw)
+    return c
+
+
+def test_double_cell_without_approval_rejected():
+    # BBA-10 acceptance: "Doppelzelle ohne Freigabe abgelehnt"
+    # Two tools in the same comparison group without tool_comparison: true.
+    base = dict(binary_sha="b", pack_sha="p", pack_path="/m", filesystem="ext4",
+                gpu_assignment="gpu0", kv_format="q8", ple_io="direct", row_cache="off", engine_flags={})
+    cells = [
+        _tool_cell("t", "betterbench", "pp", tool_comparison=False, id="a", **base),
+        _tool_cell("t", "basalt-bench", "pp", tool_comparison=False, id="b", **base),
+    ]
+    plan = plan_cells(cells, today="2026-12-30")
+    assert plan["accepted_cells"] == 0
+    assert plan["rejected_count"] == 2
+    reasons = " ".join(r["reason"] for r in plan["rejected_cells"])
+    assert "tool_comparison" in reasons or "double cell" in reasons.lower()
+
+
+def test_double_tool_value_in_one_cell_rejected():
+    # BBA-10: a single cell must have exactly one tool.
+    base = dict(binary_sha="b", pack_sha="p", pack_path="/m", filesystem="ext4",
+                gpu_assignment="gpu0", kv_format="q8", ple_io="direct", row_cache="off", engine_flags={})
+    cells = [
+        _cell("t", id="x", tool=["betterbench", "basalt-bench"], category="pp", **base),
+    ]
+    plan = plan_cells(cells, today="2026-12-30")
+    assert plan["accepted_cells"] == 0
+    assert plan["rejected_count"] == 1
+    assert "exactly one tool" in plan["rejected_cells"][0]["reason"]
+
+
+def test_tool_comparison_balanced_swap_accepted():
+    # BBA-10 acceptance: "Tausch ausgeglichen"
+    # Two categories, alternating order => balanced.
+    base = dict(binary_sha="b", pack_sha="p", pack_path="/m", filesystem="ext4",
+                gpu_assignment="gpu0", kv_format="q8", ple_io="direct", row_cache="off", engine_flags={})
+    cells = [
+        _tool_cell("cmp", "betterbench", "cat1", tool_comparison=True, id="c1-bb", comparison_id="cmp1", **base),
+        _tool_cell("cmp", "basalt-bench", "cat1", tool_comparison=True, id="c1-ba", comparison_id="cmp1", **base),
+        _tool_cell("cmp", "basalt-bench", "cat2", tool_comparison=True, id="c2-ba", comparison_id="cmp1", **base),
+        _tool_cell("cmp", "betterbench", "cat2", tool_comparison=True, id="c2-bb", comparison_id="cmp1", **base),
+    ]
+    plan = plan_cells(cells, today="2026-12-30")
+    assert plan["rejected_count"] == 0
+    assert plan["accepted_cells"] == 4
+
+
+def test_tool_comparison_odd_category_count_rejected():
+    # BBA-10: odd number of categories or missing swap => reject.
+    base = dict(binary_sha="b", pack_sha="p", pack_path="/m", filesystem="ext4",
+                gpu_assignment="gpu0", kv_format="q8", ple_io="direct", row_cache="off", engine_flags={})
+    cells = [
+        _tool_cell("cmp", "betterbench", "cat1", tool_comparison=True, id="c1-bb", comparison_id="cmp1", **base),
+        _tool_cell("cmp", "basalt-bench", "cat1", tool_comparison=True, id="c1-ba", comparison_id="cmp1", **base),
+        _tool_cell("cmp", "basalt-bench", "cat2", tool_comparison=True, id="c2-ba", comparison_id="cmp1", **base),
+        _tool_cell("cmp", "betterbench", "cat2", tool_comparison=True, id="c2-bb", comparison_id="cmp1", **base),
+        _tool_cell("cmp", "betterbench", "cat3", tool_comparison=True, id="c3-bb", comparison_id="cmp1", **base),
+        _tool_cell("cmp", "basalt-bench", "cat3", tool_comparison=True, id="c3-ba", comparison_id="cmp1", **base),
+    ]
+    plan = plan_cells(cells, today="2026-12-30")
+    assert plan["accepted_cells"] == 0
+    assert plan["rejected_count"] == 6
+    assert any("odd number of categories" in r["reason"] for r in plan["rejected_cells"])
+
+
+def test_tool_comparison_missing_swap_rejected():
+    # BBA-10: missing swap (same order in both categories) => reject.
+    base = dict(binary_sha="b", pack_sha="p", pack_path="/m", filesystem="ext4",
+                gpu_assignment="gpu0", kv_format="q8", ple_io="direct", row_cache="off", engine_flags={})
+    cells = [
+        _tool_cell("cmp", "betterbench", "cat1", tool_comparison=True, id="c1-bb", comparison_id="cmp1", **base),
+        _tool_cell("cmp", "basalt-bench", "cat1", tool_comparison=True, id="c1-ba", comparison_id="cmp1", **base),
+        _tool_cell("cmp", "betterbench", "cat2", tool_comparison=True, id="c2-bb", comparison_id="cmp1", **base),
+        _tool_cell("cmp", "basalt-bench", "cat2", tool_comparison=True, id="c2-ba", comparison_id="cmp1", **base),
+    ]
+    plan = plan_cells(cells, today="2026-12-30")
+    assert plan["accepted_cells"] == 0
+    assert plan["rejected_count"] == 4
+    assert any("not alternated" in r["reason"] or "not balanced" in r["reason"] for r in plan["rejected_cells"])
+
+
+def test_two_tools_count_as_two_loads():
+    # BBA-10 acceptance: "zwei Tools zählen als zwei Loads".
+    base = dict(binary_sha="b", pack_sha="p", pack_path="/m", filesystem="ext4",
+                gpu_assignment="gpu0", kv_format="q8", ple_io="direct", row_cache="off", engine_flags={})
+    cells = [
+        _tool_cell("cmp", "betterbench", "cat1", tool_comparison=True, id="c1-bb", comparison_id="cmp1", **base),
+        _tool_cell("cmp", "basalt-bench", "cat1", tool_comparison=True, id="c1-ba", comparison_id="cmp1", **base),
+        _tool_cell("cmp", "basalt-bench", "cat2", tool_comparison=True, id="c2-ba", comparison_id="cmp1", **base),
+        _tool_cell("cmp", "betterbench", "cat2", tool_comparison=True, id="c2-bb", comparison_id="cmp1", **base),
+    ]
+    plan = plan_cells(cells, today="2026-12-30")
+    assert plan["rejected_count"] == 0
+    # Same load key except tool => 2 load groups (one per tool).
+    assert plan["loads_total"] == 2
+    tools = {g["load_key"]["tool"] for g in plan["groups"]}
+    assert tools == {"betterbench", "basalt-bench"}
