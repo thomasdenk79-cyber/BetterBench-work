@@ -1,0 +1,10 @@
+{
+  "stages": [1000, 4000, 16000, 64000, 250000],
+  "output_tokens": 1024,
+  "output_rationale": "Large decode cap for full-context characterization up to 250k; gives enough generated tokens for stable decode-rate readings on long-context stages while keeping replicates bounded.",
+  "categories": ["prose", "conv", "struct", "raw"],
+  "replicates_min": 3,
+  "replicates_max": 5,
+  "request_timeout_s": 1200,
+  "ple_io": "direct"
+}

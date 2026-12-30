@@ -605,6 +605,46 @@ def cmd_compare(args):
           "for interleaved, drift-cancelled comparisons.*")
 
 
+def _load_cells_input(path: str) -> list:
+    """Load cell descriptions for `plan` (read-only)."""
+    try:
+        data = json.loads(Path(path).read_text())
+    except (OSError, json.JSONDecodeError) as e:
+        sys.exit(f"plan: cannot read cells: {e}")
+    if isinstance(data, list):
+        return data
+    if isinstance(data, dict):
+        cells = data.get("cells")
+        if isinstance(cells, list):
+            return cells
+        # Allow a single-cell object.
+        if "topic" in data or "load_key" in data or "ab_block" in data or "block" in data:
+            return [data]
+    sys.exit("plan: input must be a JSON list of cells or an object with a 'cells' list")
+
+
+def cmd_plan(args):
+    """Read-only cell planner (BBA-8): no engine/GPU/SSH/systemctl."""
+    from .cell_plan import plan_cells
+    from datetime import date as _date
+
+    cells = _load_cells_input(args.cells)
+    today = None
+    if getattr(args, "today", None):
+        try:
+            today = _date.fromisoformat(args.today)
+        except ValueError as e:
+            sys.exit(f"plan: --today must be YYYY-MM-DD: {e}")
+    plan = plan_cells(cells, today=today)
+    text = json.dumps(plan, indent=2, ensure_ascii=False, sort_keys=True) + "\n"
+    out = getattr(args, "out", None)
+    if out:
+        _atomic_write(out, text)
+        print(out)
+    else:
+        sys.stdout.write(text)
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="betterbench",
                                 description="Real-world LLM inference benchmark.")
@@ -835,6 +875,16 @@ def main(argv=None):
                     help="two results.json to compare in the terminal; with "
                          "none, opens the interactive compare session in a browser")
     cmp.set_defaults(func=cmd_compare)
+
+    plan = sub.add_parser("plan",
+                          help="plan cell execution order (read-only, no engine/GPU/SSH/systemctl)",
+                          parents=[common])
+    plan.add_argument("cells", help="JSON file with cells (list or {\"cells\": [...]})")
+    plan.add_argument("--out", default=None,
+                      help="write plan JSON to this path (default: stdout)")
+    plan.add_argument("--today", default=None,
+                      help="override today (YYYY-MM-DD) for buffered_exception expiry checks")
+    plan.set_defaults(func=cmd_plan)
 
     args = p.parse_args(argv)
     args._argv = list(sys.argv[1:] if argv is None else argv)
