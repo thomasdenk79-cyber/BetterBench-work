@@ -444,3 +444,41 @@ def test_tool_comparison_mixed_missing_category_rejected():
     assert plan["accepted_cells"] == 0
     assert plan["rejected_count"] == 4
     assert any("missing category" in r["reason"] for r in plan["rejected_cells"])
+
+
+def test_topic_register_canonical_contents():
+    # DS-105 follow-up: canonical register in cell_plan (executing source).
+    from betterbench.cell_plan import (
+        BUFFERED_ALLOWED_TOPICS,
+        PLANNER_TOPIC_SEED,
+        TOPIC_REGISTER,
+        is_buffered_allowed_topic,
+        is_issue_ref_topic,
+    )
+
+    assert TOPIC_REGISTER["buffered_allowed"] is BUFFERED_ALLOWED_TOPICS
+    assert {"ple_io_mode", "statfs_direct", "5134", "#5134"} == set(BUFFERED_ALLOWED_TOPICS)
+    # compact_reference promoted from E2E/doc as seed (canonical here, not in E2E/doc).
+    assert "compact_reference" in PLANNER_TOPIC_SEED
+    assert "ple_io_mode" in PLANNER_TOPIC_SEED
+    assert "statfs_direct" in PLANNER_TOPIC_SEED
+    assert TOPIC_REGISTER["planner_seed"] is PLANNER_TOPIC_SEED
+    assert TOPIC_REGISTER["issue_ref_pattern"] == r"^#?\d+$"
+
+    # #NNNN issue-ref recognition: exact '#'+digits or digits; no prefix pass-through.
+    assert is_issue_ref_topic("5134") is True
+    assert is_issue_ref_topic("#5134") is True
+    assert is_issue_ref_topic("#9999") is True
+    assert is_issue_ref_topic("5312") is True
+    assert is_issue_ref_topic("#5134x") is False
+    assert is_issue_ref_topic("5134x") is False
+    assert is_issue_ref_topic("ple_io_mode") is False
+    assert is_issue_ref_topic("") is False
+
+    # buffered allowed helper matches existing gate (rule applies here).
+    assert is_buffered_allowed_topic("5134") is True
+    assert is_buffered_allowed_topic("#5134") is True
+    assert is_buffered_allowed_topic("ple_io_mode") is True
+    assert is_buffered_allowed_topic("statfs_direct") is True
+    assert is_buffered_allowed_topic("#5134x") is False
+    assert is_buffered_allowed_topic("5134x") is False
