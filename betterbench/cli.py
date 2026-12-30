@@ -13,7 +13,7 @@ from .client import get_model_context, probe_endpoint
 from .config import REASONING_EFFORTS, Config
 from .corpus import load_corpus, order_corpus
 from .compat import build_compat
-from .env import corpus_content_hash, fingerprint
+from .env import corpus_content_hash, derive_warm_cold, fingerprint
 from .engine_fields import summarize_engine_fields
 from .hardening import (DETAILS, analyze_cold_warm, build_cold_block,
                         normalize_detail)
@@ -264,7 +264,9 @@ def cmd_run(args):
         "config": cfg.as_dict(),
         "env": fingerprint(args.endpoint, args.model,
                            {"categories": list(corpus.keys()),
-                            "notes": dict(args.note or [])}),
+                            "notes": dict(args.note or [])},
+                           command=getattr(args, "_argv", None),
+                           warm_cold=derive_warm_cold(cfg)),
     }
     if needs_corpus:
         results["env"]["fixture_order"] = list(corpus)
@@ -454,7 +456,9 @@ def cmd_ab(args):
     env = fingerprint(args.endpoint_a, args.model,
                       {"categories": list(corpus.keys()),
                        "endpoint_b": args.endpoint_b,
-                       "notes": dict(args.note or [])})
+                       "notes": dict(args.note or [])},
+                      command=getattr(args, "_argv", None),
+                      warm_cold=derive_warm_cold(cfg))
     # Settle the destination before measuring — see cmd_run.
     out = _resolve_out(args.out, args.model, args.name, "ab.json")
     print(f"output: {out}")
@@ -696,6 +700,7 @@ def main(argv=None):
     cmp.set_defaults(func=cmd_compare)
 
     args = p.parse_args(argv)
+    args._argv = list(sys.argv[1:] if argv is None else argv)
     # Started before the work, reported after it: on a run that takes hours the
     # answer is long since in, and a notice at the end is the one the user is
     # still looking at.
