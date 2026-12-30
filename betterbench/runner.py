@@ -6,6 +6,7 @@ real parallelism under the concurrency sweep.
 from __future__ import annotations
 
 import asyncio
+import math
 import random
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -711,9 +712,11 @@ def _abba_cycle_ci(pct_diffs: list[float], conf: float) -> dict | None:
 
     Unit is the difference per full ABBA cycle (A1/B1/B2/A2), not per request.
     Returns None when fewer than 2 cycles are available (no CI for one cycle).
-    Uses the project's dependency-free _t_crit (Cornish-Fisher). Assumption
-    (BBA-12, audit left method open): t-interval over cycle diffs; _t_crit is
-    <1% for df>=2 but rougher for df==1 (the 2-cycle case).
+    Uses the project's dependency-free _t_crit: exact table for df<=5 at common
+    confidence levels (df=1 95% = 12.7062047..., df=2 = 4.30265..., df=5 = 2.57058...);
+    Cornish-Fisher fallback otherwise (small error, <1% for df>=2). Assumption
+    (BBA-12, audit left method open): t-interval over cycle diffs is the method;
+    the interval is descriptive, not a calibrated sequential test.
     """
     from .metrics import _t_crit
     n = len(pct_diffs)
@@ -752,7 +755,13 @@ def _aggregate_abba_cycles(cycles: list[dict], endpoint_a: str, endpoint_b: str,
         return (sum(vals) / len(vals)) if vals else None
 
     full_preplanned = len(cycles) == planned
-    significance_eligible = full_preplanned and ci is not None
+    # A 3rd cycle is only run after a data-dependent CI-width look at cycle 2
+    # (see multiple_testing_note). Even when all planned cycles complete, that
+    # adaptive gate means no alpha correction was applied, so a boolean
+    # `significant` would be overconfident. Keep the boolean only for
+    # non-adaptive full plans (planned <= 2: cycle 2 runs deterministically).
+    adaptive_third_cycle_gate = planned > 2 and len(cycles) >= 2
+    significance_eligible = full_preplanned and ci is not None and not adaptive_third_cycle_gate
     significant = None
     if significance_eligible and ci is not None:
         significant = (ci["ci_low_pct"] > 0) or (ci["ci_high_pct"] < 0)
@@ -792,7 +801,11 @@ def _aggregate_abba_cycles(cycles: list[dict], endpoint_a: str, endpoint_b: str,
             "ci_width_pct_threshold": threshold,
             "ci_width_threshold_note": (
                 "threshold is an MDE assumption (smallest effect of interest), not a derived bound; "
-                "default falls back to cfg.target_mde_pct when no explicit threshold is set."
+                "default falls back to cfg.target_mde_pct when no explicit threshold is set. "
+                "Praxishinweis (Nemotron BBA-12-Nachpruefung): Bei nur 2 Zyklen (df=1, t=12.706) "
+                "feuert der fruehe Stopp bei echten Messdaten praktisch nie — er erfordert nahezu "
+                "identische Zyklus-Differenzen (Varianz ~0); wer max_cycles 2..3 setzt, laeuft "
+                "daher fast immer die vollen Zyklen."
             ),
             "ci_width_pct_observed": (ci["ci_width_pct"] if ci else None),
             "early_stop_warning": (
@@ -806,11 +819,12 @@ def _aggregate_abba_cycles(cycles: list[dict], endpoint_a: str, endpoint_b: str,
             "multiple_testing_note": (
                 "Multiple looks / optional early stopping: cycles were evaluated "
                 "sequentially against a pre-set CI-width threshold. "
-                "Significance is reported only when the full pre-planned cycle count "
-                "was executed (significance_eligible=true). The decision to run a 3rd cycle "
-                "is data-dependent (after looking at cycle 2), so no alpha correction is "
-                "applied and significance is descriptive only, not confirmatory. "
-                "Do not treat an early-stopped narrow CI as confirmatory significance."
+                "Significance is reported as a boolean only for a non-adaptive full plan "
+                "(planned <= 2 cycles completed; cycle 2 is deterministic). "
+                "If a data-dependent 3rd-cycle gate was crossed (planned > 2) or the run "
+                "stopped early, significance_eligible is false and significant is None: "
+                "no alpha correction is applied, so the result is descriptive only, not "
+                "confirmatory. Do not treat an early-stopped narrow CI as confirmatory significance."
             ),
             "statistics_unit": (
                 "B-A percent difference per full ABBA cycle (A1/B1/B2/A2), not per request"
@@ -851,7 +865,7 @@ async def abba_ab_extended(endpoint_a: str, endpoint_b: str, model: str,
         # Assumption (BBA-12): audit left threshold open; use target_mde_pct.
         threshold = cfg.target_mde_pct
     threshold = float(threshold)
-    if threshold <= 0 or threshold > ABBA_CI_WIDTH_PCT_MAX:
+    if not math.isfinite(threshold) or threshold <= 0 or threshold > ABBA_CI_WIDTH_PCT_MAX:
         raise ValueError(
             f"abba_ci_width_pct must be in (0, {ABBA_CI_WIDTH_PCT_MAX}] percentage points "
             f"(got {threshold}); values > {ABBA_CI_WIDTH_PCT_MAX} make early stop meaningless. "
