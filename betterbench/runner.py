@@ -49,13 +49,14 @@ def _prompt_temp(cfg: Config, p: Prompt) -> float:
 
 
 def _effective_tokens(r) -> int:
-    """Validated token count: a positive int completion_tokens, else the
-    chunk count. Bool/string usage values never reach the aggregates."""
+    """Validated output-token count; chunks/updates never promote to tokens.
+
+    Bool/string/negative/missing usage values contribute zero, not n_chunks.
+    """
     ct = getattr(r, "completion_tokens", None)
     if isinstance(ct, int) and not isinstance(ct, bool) and ct > 0:
         return ct
-    n = getattr(r, "n_chunks", None)
-    return n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else 0
+    return 0
 
 
 def _engine_field_lists(recs: list[RunResult]) -> dict[str, list[float]]:
@@ -487,6 +488,7 @@ async def paired_ab(endpoint_a: str, endpoint_b: str, model: str,
         ma = med(delivery_gaps(ra.update_gaps_ms))
         mb = med(delivery_gaps(rb.update_gaps_ms))
         if ra.ok and rb.ok and ra.decode_tps and rb.decode_tps \
+                and _effective_tokens(ra) > 1 and _effective_tokens(rb) > 1 \
                 and ma is not None and mb is not None:
             a_tps.append(ra.decode_tps); b_tps.append(rb.decode_tps)
             a_itl.append(ma); b_itl.append(mb)

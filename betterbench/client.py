@@ -89,6 +89,13 @@ _TOKENIZE_PROBE_STATUS = threading.local()
 _COUNT_TOKENS_PROBE_STATUS = threading.local()
 
 
+def _valid_count(value) -> int | None:
+    """Nonnegative int excluding bool; None means missing or invalid."""
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    return None
+
+
 def delivery_gaps(gaps_ms: list[float]) -> list[float]:
     """Gaps between deliveries, from the gaps between SSE messages.
 
@@ -168,6 +175,7 @@ class _Timeline:
     origin_ns: int | None = None
     seq: int = 0
     events: list[dict] = field(default_factory=list)
+    first_bundle_tokens: int | None = None
 
     @property
     def saw_reasoning_channel(self) -> bool:
@@ -196,10 +204,14 @@ class _Timeline:
         return event
 
     def add(self, content: str | None, reasoning: str | None, *,
-            now_ns: int | None = None, role: str | None = None) -> None:
+            now_ns: int | None = None, role: str | None = None,
+            delta_tokens: int | None = None) -> None:
         t = self._now_ns() if now_ns is None else int(now_ns)
         idx = len(self.times)
         self.times.append(t / 1e9)
+        bundle = _valid_count(delta_tokens)
+        if idx == 0 and (content or reasoning) and bundle and bundle > 0:
+            self.first_bundle_tokens = bundle
         if reasoning:
             self.chan_chars += len(reasoning)
             self.chan_chunks += 1
@@ -211,9 +223,9 @@ class _Timeline:
                    else "content" if content else "meta")
         if idx == 0 and (content or reasoning):
             self.record("first_semantic", t_ns=t, channel=channel,
-                        source="stream_delta")
+                        source="stream_delta", delta_tokens=bundle)
         self.record("update", t_ns=t, channel=channel, role=role,
-                    source="stream_delta")
+                    source="stream_delta", delta_tokens=bundle)
         if not content:
             return
         if self.first_content_at is None:
@@ -327,6 +339,15 @@ class RunResult:
     # strict seq per event, plus the clock identity for that process epoch.
     clock_id: str | None = None
     events: list[dict] = field(default_factory=list)
+    # v4 validated token evidence (M03): nonnegative-int counts excluding
+    # bool, explicit first-bundle size and incremental rate without assuming
+    # b=1. Legacy decode_tps remains a labelled first-bundle-1 proxy.
+    first_bundle_tokens: int | None = None
+    incremental_decode_tps: float | None = None
+    decode_tps_basis: str | None = None
+    token_evidence: dict | None = None
+    channel_counts: dict | None = None
+    validation_issues: list[str] = field(default_factory=list)
 
     @property
     def itl_ms(self) -> list[float]:
@@ -415,24 +436,35 @@ def _record_end(tl: _Timeline, t_ns: int, reason: str | None = None) -> None:
 
 
 def _finalize(res: RunResult, tl: _Timeline, t0: float, t_end: float,
-              usage: dict | None) -> RunResult:
+              usage: dict | None, *, first_bundle_tokens: int | None = None
+              ) -> RunResult:
     chunk_times = tl.times
     res.clock_id = tl.clock_id
     res.events = list(tl.events)
     res.wall_ms = (t_end - t0) * 1000.0
     res.n_chunks = len(chunk_times)
+    issues: list[str] = []
+    raw_prompt = raw_comp = raw_cached = None
     if usage:
-        res.prompt_tokens = usage.get("prompt_tokens")
-        res.completion_tokens = usage.get("completion_tokens")
-        prompt_count = res.prompt_tokens
+        raw_prompt = usage.get("prompt_tokens")
+        raw_comp = usage.get("completion_tokens")
+        res.prompt_tokens = _valid_count(raw_prompt)
+        if raw_prompt is not None and res.prompt_tokens is None:
+            issues.append("prompt_tokens_invalid")
         res.prompt_token_source = (
-            "server_usage"
-            if isinstance(prompt_count, int) and not isinstance(prompt_count, bool)
-            and prompt_count >= 0 else None)
+            "server_usage" if res.prompt_tokens is not None else None)
+        res.completion_tokens = _valid_count(raw_comp)
+        if raw_comp is not None and res.completion_tokens is None:
+            issues.append("completion_tokens_invalid")
         det = usage.get("prompt_tokens_details") or {}
-        res.cached_tokens = det.get("cached_tokens")
+        if isinstance(det, dict):
+            raw_cached = det.get("cached_tokens")
+            res.cached_tokens = _valid_count(raw_cached)
+            if raw_cached is not None and res.cached_tokens is None:
+                issues.append("cached_tokens_invalid")
     if res.n_chunks == 0:
         res.error = res.error or "no content chunks received"
+        res.validation_issues = issues
         return res
     if res.finish_reason in ABORT_FINISH_REASONS:
         res.ok = False
@@ -440,15 +472,12 @@ def _finalize(res: RunResult, tl: _Timeline, t0: float, t_end: float,
             f"non-normal finish_reason={res.finish_reason} "
             f"({ABORT_FINISH_REASONS[res.finish_reason]})"
         )
+        res.validation_issues = issues
         return res
 
-    # Provenance must match the token population actually aggregated
-    # (comp = completion_tokens or n_chunks below): a zero-token usage record
-    # with chunks is counted from chunks, i.e. a local fallback.
-    res.token_source = ("server_usage"
-                        if isinstance(res.completion_tokens, int)
-                        and not isinstance(res.completion_tokens, bool)
-                        and res.completion_tokens > 0
+    # Provenance describes the validated count; missing/invalid usage leaves
+    # chunks as updates_only evidence, never promoted to token counts.
+    res.token_source = ("server_usage" if res.completion_tokens is not None
                         else "local_fallback")
     res.ttft_ms = (chunk_times[0] - t0) * 1000.0
     # Prompt-processing throughput: prompt tokens / TTFT. TTFT includes a small
@@ -460,52 +489,85 @@ def _finalize(res: RunResult, tl: _Timeline, t0: float, t_end: float,
     res.update_gaps_ms = [(chunk_times[i] - chunk_times[i - 1]) * 1000.0
                           for i in range(1, len(chunk_times))]
 
-    # One normalized token count for classification, split and rates: a
-    # truthy-but-invalid usage count (e.g. JSON true) must not leak through.
-    comp = (res.completion_tokens
-            if isinstance(res.completion_tokens, int)
-            and not isinstance(res.completion_tokens, bool)
-            and res.completion_tokens > 0
-            else res.n_chunks)
+    # Validated output count: observed zero stays zero; invalid/missing stays
+    # None. Chunks/updates are never substituted for tokens.
+    comp = res.completion_tokens if res.completion_tokens is not None else 0
     # Classify on deliveries, not SSE messages: a burst of single-token
     # messages that arrived together is several tokens per update.
     n_deliveries = res.n_chunks - (len(res.update_gaps_ms)
                                    - len(delivery_gaps(res.update_gaps_ms)))
-    # Classification keeps the upstream rule: without a trustworthy usage
-    # count the chunking stays "unknown" instead of guessing from chunks.
     _valid = (res.completion_tokens
-              if isinstance(res.completion_tokens, int)
-              and not isinstance(res.completion_tokens, bool)
+              if res.completion_tokens is not None
               and res.completion_tokens > 0 else None)
     res.chunking, res.tokens_per_update = classify_chunking(_valid,
                                                             n_deliveries)
     res.chunk_token_mismatch = (res.chunking == "batched")   # kept for old readers
     _resolve_split(res, tl, t0, comp)
+
+    b = None
+    if first_bundle_tokens is not None:
+        b = _valid_count(first_bundle_tokens)
+        if b is None or b == 0:
+            issues.append("first_bundle_tokens_invalid")
+            b = None
+    res.first_bundle_tokens = b
+
     details = usage.get("completion_tokens_details") if usage else None
-    if isinstance(details, dict):
-        rt = details.get("reasoning_tokens")
-        comp_tok = _valid
-        if (
-            isinstance(rt, int) and not isinstance(rt, bool)
-            and isinstance(comp_tok, int) and not isinstance(comp_tok, bool)
-            and 0 <= rt <= comp_tok
-        ):
+    if isinstance(details, dict) and "reasoning_tokens" in details:
+        rt = _valid_count(details.get("reasoning_tokens"))
+        comp_tok = res.completion_tokens
+        if rt is None or comp_tok is None or rt > comp_tok:
+            issues.append("reasoning_tokens_invalid")
+        else:
             res.reasoning_tokens = rt
             res.answer_tokens = comp_tok - rt
             res.reasoning_tokens_source = EXACT_REASONING_SOURCE
 
-    # Decode wall is first-to-last DELIVERY. With a single delivery (one
-    # burst flush) there is no inter-token gap to measure, and the tiny wall
-    # would fabricate an implausible decode rate; such runs keep total_tps.
+    # Decode wall is first-to-last update. With a single update (one burst
+    # flush) there is no inter-token gap to measure; such runs keep total_tps.
     if n_deliveries > 1:
         decode_wall = chunk_times[-1] - chunk_times[0]
         if decode_wall > 0:
             res.decode_wall_ms = decode_wall * 1000.0
         if decode_wall > 0 and comp > 1:
-            res.decode_tps = (comp - 1) / decode_wall  # first token belongs to TTFT
+            # Compatibility proxy: assumes first bundle = 1. v4 incremental
+            # rate below uses the observed b when known and otherwise stays null.
+            res.decode_tps = (comp - 1) / decode_wall
+            res.decode_tps_basis = "compatibility_proxy_first_bundle_1"
+    if (res.completion_tokens is not None and b is not None
+            and b <= res.completion_tokens and res.decode_wall_ms
+            and res.decode_wall_ms > 0):
+        delta = res.completion_tokens - b
+        if delta > 0:
+            res.incremental_decode_tps = delta / (res.decode_wall_ms / 1000.0)
     total_wall = t_end - t0
     if total_wall > 0 and comp:
         res.total_tps = comp / total_wall
+    res.validation_issues = issues
+    res.channel_counts = {
+        "content_updates": tl.content_chunks,
+        "reasoning_updates": tl.chan_chunks,
+        "content_chars": tl.content_chars,
+        "reasoning_chars": tl.chan_chars,
+        "reasoning_tokens": res.reasoning_tokens,
+        "answer_tokens": res.answer_tokens,
+    }
+    res.token_evidence = {
+        "output_tokens": res.completion_tokens,
+        "output_source": ("server_usage"
+                          if res.completion_tokens is not None
+                          else ("updates_only" if chunk_times else "unknown")),
+        "first_bundle_tokens": b,
+        "incremental_tokens": (res.completion_tokens - b
+                               if res.completion_tokens is not None
+                               and b is not None and b <= res.completion_tokens
+                               else None),
+        "incremental_decode_tps": res.incremental_decode_tps,
+        "updates": len(chunk_times),
+        "prompt_tokens": res.prompt_tokens,
+        "cached_tokens": res.cached_tokens,
+        "issues": list(issues),
+    }
     res.ok = True
     return res
 
@@ -697,7 +759,17 @@ def stream_chat_sync(base_url: str, model: str, messages: list[dict], *,
                 if not isinstance(reasoning, str) or not reasoning:
                     reasoning = None
                 if content is not None or reasoning is not None:
-                    tl.add(content, reasoning)
+                    delta_tokens = None
+                    token_ids = delta.get("token_ids")
+                    if isinstance(token_ids, list) and token_ids:
+                        delta_tokens = len(token_ids)
+                    else:
+                        raw_dt = delta.get("delta_tokens")
+                        if (isinstance(raw_dt, int)
+                                and not isinstance(raw_dt, bool)
+                                and raw_dt >= 0):
+                            delta_tokens = raw_dt
+                    tl.add(content, reasoning, delta_tokens=delta_tokens)
                     if content and capture_text:
                         text_parts.append(content)
             if frame_usage:
@@ -726,7 +798,8 @@ def stream_chat_sync(base_url: str, model: str, messages: list[dict], *,
     t_end_ns = tl._now_ns()
     t_end = t_end_ns / 1e9
     _record_end(tl, t_end_ns)
-    res = _finalize(res, tl, t0, t_end, usage)
+    res = _finalize(res, tl, t0, t_end, usage,
+                    first_bundle_tokens=tl.first_bundle_tokens)
     if engine_seen:
         res.engine = engine_seen
     if timings_seen is not None:

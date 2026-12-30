@@ -76,7 +76,8 @@ def test_missing_usage_is_unknown_not_assumed(server):
     assert r.tokens_per_update is None
     assert r.itl_ms == []                 # we do not guess a ratio we cannot see
     assert r.update_gaps_ms                # ...but the measurement still stands
-    assert r.decode_tps is not None        # and throughput still reports
+    # Pin update (M03): missing usage is updates_only, never chunk-promoted t/s.
+    assert r.decode_tps is None
 
 
 def test_itl_stays_out_of_the_serialised_record(server):

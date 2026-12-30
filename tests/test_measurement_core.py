@@ -55,7 +55,86 @@ def test_token_source_local_fallback_without_usage():
     assert res.ok
     assert res.token_source == "local_fallback"
     assert res.completion_tokens is None      # the guess is named, not stored
-    assert res.decode_tps is not None
+    # Pin update (M03): chunks are updates_only evidence, not token rates.
+    assert res.decode_tps is None
+    assert res.token_evidence["output_source"] == "updates_only"
+
+
+def test_finalize_invalid_or_missing_counts_never_promote_chunks():
+    from betterbench.runner import _effective_tokens
+    for bad in (True, False, -1, "10"):
+        tl = _timeline(5)
+        res = _finalize(RunResult(ok=False), tl, tl.times[0], tl.times[-1],
+                        {"completion_tokens": bad})
+        assert res.ok
+        assert res.completion_tokens is None
+        assert res.decode_tps is None
+        assert res.total_tps is None
+        assert res.token_evidence["output_tokens"] is None
+        assert res.token_evidence["output_source"] == "updates_only"
+        assert "completion_tokens_invalid" in res.validation_issues
+        assert _effective_tokens(res) == 0
+    tl = _timeline(5)
+    res0 = _finalize(RunResult(ok=False), tl, tl.times[0], tl.times[-1],
+                     {"completion_tokens": 0})
+    assert res0.ok and res0.completion_tokens == 0
+    assert res0.token_evidence["output_tokens"] == 0
+    assert res0.token_evidence["output_source"] == "server_usage"
+    assert res0.decode_tps is None and res0.incremental_decode_tps is None
+    assert _effective_tokens(res0) == 0
+    tl = _timeline(5)
+    resm = _finalize(RunResult(ok=False), tl, tl.times[0], tl.times[-1], None)
+    assert resm.completion_tokens is None
+    assert resm.token_evidence["output_source"] == "updates_only"
+    assert resm.decode_tps is None
+    assert _effective_tokens(resm) == 0
+
+
+def test_first_bundle_incremental_rate_and_unknown_bundle():
+    tl = _timeline(6, gap_s=0.12)             # decode span h = 0.6 s
+    res = _finalize(RunResult(ok=False), tl, tl.times[0], tl.times[-1],
+                    {"completion_tokens": 10}, first_bundle_tokens=4)
+    assert res.decode_wall_ms == pytest.approx(600.0, abs=0.5)
+    assert res.incremental_decode_tps == pytest.approx(10.0, rel=0.01)
+    assert res.token_evidence["first_bundle_tokens"] == 4
+    assert res.token_evidence["incremental_tokens"] == 6
+    assert res.decode_tps_basis == "compatibility_proxy_first_bundle_1"
+    # Unknown b must stay null; never assume b=1 for the incremental rate.
+    res_unknown = _finalize(RunResult(ok=False), tl, tl.times[0], tl.times[-1],
+                            {"completion_tokens": 10})
+    assert res_unknown.first_bundle_tokens is None
+    assert res_unknown.incremental_decode_tps is None
+    assert res_unknown.token_evidence["incremental_tokens"] is None
+    for bad in (True, -1, 0):
+        r = _finalize(RunResult(ok=False), tl, tl.times[0], tl.times[-1],
+                      {"completion_tokens": 10}, first_bundle_tokens=bad)
+        assert r.first_bundle_tokens is None
+        assert r.incremental_decode_tps is None
+        assert "first_bundle_tokens_invalid" in r.validation_issues
+
+
+def test_channel_token_counts_validated_and_contradictions_flagged():
+    tl = _timeline(5)
+    bad = _finalize(RunResult(ok=False), tl, tl.times[0], tl.times[-1], {
+        "completion_tokens": 10,
+        "completion_tokens_details": {"reasoning_tokens": 12}})
+    assert bad.reasoning_tokens is None and bad.answer_tokens is None
+    assert "reasoning_tokens_invalid" in bad.validation_issues
+    good = _finalize(RunResult(ok=False), tl, tl.times[0], tl.times[-1], {
+        "completion_tokens": 10,
+        "completion_tokens_details": {"reasoning_tokens": 4}})
+    assert good.reasoning_tokens == 4 and good.answer_tokens == 6
+    assert good.channel_counts["reasoning_tokens"] == 4
+    assert good.channel_counts["answer_tokens"] == 6
+
+
+def test_effective_tokens_never_promotes_chunks():
+    from betterbench.runner import _effective_tokens
+    for bad in (None, True, False, -1, 0, "10"):
+        r = RunResult(ok=True, completion_tokens=bad, n_chunks=100)
+        assert _effective_tokens(r) == 0
+    r = RunResult(ok=True, completion_tokens=10, n_chunks=100)
+    assert _effective_tokens(r) == 10
 
 
 def test_timeline_injected_clock_simultaneous_events_keep_seq_and_bounds():
