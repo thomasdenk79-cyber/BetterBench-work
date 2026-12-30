@@ -1198,6 +1198,93 @@ def test_http_error_without_chunks_has_no_timings(server):
     assert res.timings is None
 
 
+# --------------------------------------------------------------------------- #
+# G1-Auflagen (Glimmer/Hy41): Semantik fest gepinnt + Negativfaelle
+# --------------------------------------------------------------------------- #
+
+def test_stream_chat_sync_timings_zero_overrides_earlier_contract(server):
+    """G1/Spec A contract: last non-None wins per field, including 0/0.0/False."""
+    url = server(tokens=8,
+                 timings_by_chunk={1: {"predicted_ms": 42.0, "decode_windows": 3,
+                                       "prompt_ms": 9.0}},
+                 timings={"predicted_ms": 0.0, "decode_windows": 0,
+                          "draft_n_accepted": False})
+    res = stream_chat_sync(url, "mock", [{"role": "user", "content": "hi"}],
+                           max_tokens=8, temperature=0.0)
+    assert res.ok
+    # 0/0.0/False are valid non-None values and must override (no falsy-filter).
+    assert res.timings["predicted_ms"] == 0.0
+    assert res.timings["decode_windows"] == 0
+    assert res.timings["draft_n_accepted"] is False
+    # untouched earlier field survives
+    assert res.timings["prompt_ms"] == 9.0
+
+
+def test_stream_chat_sync_timings_empty_dict_is_noop(server):
+    """G1/Spec A: an empty timings dict carries no fields and must not delete existing ones."""
+    url = server(tokens=8,
+                 timings_by_chunk={1: {"prompt_ms": 10.0, "predicted_ms": 1.0}},
+                 timings={})
+    res = stream_chat_sync(url, "mock", [{"role": "user", "content": "hi"}],
+                           max_tokens=8, temperature=0.0)
+    assert res.ok
+    assert res.timings == {"prompt_ms": 10.0, "predicted_ms": 1.0}
+
+
+def test_stream_chat_sync_missing_done_no_timings_is_none(server):
+    """G1/Auflage 2+3: missing [DONE] (clean EOF) with no timings -> honest None, no invention."""
+    url = server(tokens=8, no_done=True)
+    res = stream_chat_sync(url, "mock", [{"role": "user", "content": "hi"}],
+                           max_tokens=8, temperature=0.0, timeout=10.0)
+    # Stream ended without [DONE]; timings were never sent -> must stay None.
+    assert res.timings is None
+    assert res.as_dict()["timings"] is None
+
+
+def test_stream_chat_sync_missing_done_preserves_seen_timings(server):
+    """G1/Auflage 2: missing [DONE] (clean EOF) preserves real timings, invents none."""
+    url = server(tokens=8,
+                 timings_by_chunk={1: {"prompt_ms": 7.0, "predicted_ms": 3.0}},
+                 no_done=True)
+    res = stream_chat_sync(url, "mock", [{"role": "user", "content": "hi"}],
+                           max_tokens=8, temperature=0.0, timeout=10.0)
+    # Real seen timings must survive EOF-without-DONE; no fields invented.
+    assert res.timings == {"prompt_ms": 7.0, "predicted_ms": 3.0}
+    assert set(res.timings.keys()) == {"prompt_ms", "predicted_ms"}
+
+
+def test_stream_chat_sync_broken_stream_no_timings_is_none(server):
+    """G1/Auflage 2+3: broken/aborted stream with no timings -> honest None."""
+    url = server(tokens=8, abort_after_chunks=1)
+    res = stream_chat_sync(url, "mock", [{"role": "user", "content": "hi"}],
+                           max_tokens=8, temperature=0.0, timeout=10.0)
+    assert not res.ok
+    assert res.error is not None
+    assert res.timings is None
+
+
+def test_stream_chat_sync_hang_timeout_preserves_timings(server):
+    """G1/Auflage 2+3: non-terminating stream (timeout) keeps already-seen timings."""
+    url = server(tokens=8,
+                 timings_by_chunk={1: {"prompt_ms": 10.0, "predicted_ms": 42.0}},
+                 hang_after_chunks=1, hang_s=2.0)
+    res = stream_chat_sync(url, "mock", [{"role": "user", "content": "hi"}],
+                           max_tokens=8, temperature=0.0, timeout=0.5)
+    assert not res.ok
+    assert res.error is not None
+    assert res.timings == {"prompt_ms": 10.0, "predicted_ms": 42.0}
+
+
+def test_stream_chat_sync_hang_timeout_no_timings_is_none(server):
+    """G1/Auflage 2+3: non-terminating stream with no timings -> honest None, no invention."""
+    url = server(tokens=8, hang_after_chunks=1, hang_s=2.0)
+    res = stream_chat_sync(url, "mock", [{"role": "user", "content": "hi"}],
+                           max_tokens=8, temperature=0.0, timeout=0.5)
+    assert not res.ok
+    assert res.error is not None
+    assert res.timings is None
+
+
 def _make_adapter():
     from betterbench.server_adapter import SCHEMA_ID
     return {
