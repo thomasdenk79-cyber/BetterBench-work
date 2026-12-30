@@ -869,8 +869,10 @@ def main(argv=None):
     ab.add_argument("--endpoint-a", required=True); ab.add_argument("--endpoint-b", required=True)
     ab.add_argument("--model", required=True)
     ab.add_argument("--config"); ab.add_argument("--corpus"); ab.add_argument("--categories", nargs="*")
-    ab.add_argument("--mde", type=float, default=1.0, help="target minimum detectable effect %%")
-    ab.add_argument("--max-pairs", type=int, default=200)
+    ab.add_argument("--mde", type=float, default=None,
+                    help="target minimum detectable effect %% (default: config, else 1.0)")
+    ab.add_argument("--max-pairs", type=int, default=None,
+                    help="maximum paired samples (default: config, else 200)")
     ab.add_argument("--seed", type=int)
     ab.add_argument("--sampled", action="store_true", help="keep sampling (default greedy)")
     ab.add_argument("--abba", action="store_true",

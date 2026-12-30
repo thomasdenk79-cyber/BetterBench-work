@@ -2,6 +2,11 @@
 the throughput row directly above it, and its CI bounds back to front."""
 from __future__ import annotations
 
+import json
+
+from betterbench.cli import _load, main
+from betterbench.client import RunResult
+from betterbench.config import Config
 from betterbench.metrics import paired_compare
 from betterbench.report import render_ab_markdown
 
@@ -43,3 +48,63 @@ def test_ab_markdown_uses_the_configured_mde_and_confidence():
     assert "99% CI" in md            # was hardcoded to 95%
     assert "lower is better" in md
     assert "Stream-update gap" in md
+
+
+def _fake_ab_stream(monkeypatch):
+    calls = []
+
+    async def fake(endpoint, model, messages, **kwargs):
+        calls.append(endpoint)
+        r = RunResult(ok=True, category="prose", prompt_id="p1")
+        r.ttft_ms = 5.0
+        r.decode_tps = 100.0
+        r.decode_wall_ms = 70.0
+        r.n_chunks = 8
+        r.update_gaps_ms = [10.0] * 7
+        r.completion_tokens = 8
+        r.prompt_tokens = 4
+        r.token_source = "server_usage"
+        r.temperature = 0.0
+        r.finish_reason = "stop"
+        return r
+
+    monkeypatch.setattr("betterbench.runner.stream_chat", fake)
+    return calls
+
+
+def test_cli_ab_config_pairs_are_not_overridden_by_cli_defaults(monkeypatch, tmp_path):
+    calls = _fake_ab_stream(monkeypatch)
+    cfg = tmp_path / "cfg.json"
+    cfg.write_text(json.dumps({"warmup": 0, "ab_min_pairs": 1,
+                               "ab_max_pairs": 2, "target_mde_pct": 2.5}))
+    out = tmp_path / "ab.json"
+    main(["ab", "--endpoint-a", "http://a.test/v1",
+          "--endpoint-b", "http://b.test/v1", "--model", "mock",
+          "--config", str(cfg), "--out", str(out)])
+    ab = json.loads(out.read_text())
+    assert len(calls) == 4                 # 2 pairs x 2 endpoints, no warmup
+    assert ab["config"]["ab_max_pairs"] == 2
+    assert ab["config"]["target_mde_pct"] == 2.5
+
+
+def test_cli_ab_explicit_flags_override_config(monkeypatch, tmp_path):
+    calls = _fake_ab_stream(monkeypatch)
+    cfg = tmp_path / "cfg.json"
+    cfg.write_text(json.dumps({"warmup": 0, "ab_min_pairs": 1,
+                               "ab_max_pairs": 5, "target_mde_pct": 2.5}))
+    out = tmp_path / "ab.json"
+    main(["ab", "--endpoint-a", "http://a.test/v1",
+          "--endpoint-b", "http://b.test/v1", "--model", "mock",
+          "--config", str(cfg), "--max-pairs", "1", "--mde", "0.5",
+          "--out", str(out)])
+    ab = json.loads(out.read_text())
+    assert len(calls) == 2                 # CLI max-pairs=1 wins over config 5
+    assert ab["config"]["ab_max_pairs"] == 1
+    assert ab["config"]["target_mde_pct"] == 0.5
+
+
+def test_cli_ab_absent_flags_keep_config_defaults():
+    cfg = _load(None, {"target_mde_pct": None, "ab_max_pairs": None})
+    assert cfg.target_mde_pct == 1.0
+    assert cfg.ab_max_pairs == 200
+    assert Config().ab_max_pairs == 200
