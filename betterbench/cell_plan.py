@@ -78,6 +78,11 @@ BUFFERED_ALLOWED_TOPICS: frozenset[str] = frozenset({
 })
 
 REQUIRED_LOAD_KEY_FIELDS: tuple[str, ...] = ("binary_sha", "pack_sha")
+# BBA-9 review fix (Hy41): accept aliases used elsewhere (server_adapter.py).
+LOAD_KEY_ALIASES: dict[str, tuple[str, ...]] = {
+    "binary_sha": ("binary_sha", "binary_sha256"),
+    "pack_sha": ("pack_sha", "pack_sha256"),
+}
 
 BUFFERED_EXCEPTION_FIELDS: tuple[str, ...] = ("reason", "task_id", "cells", "expires_at")
 
@@ -105,7 +110,7 @@ def load_key(cell: Mapping[str, Any]) -> dict[str, Any]:
     """Compute the BBA-8 load key for a cell (stable, JSON-safe)."""
     key: dict[str, Any] = {}
     for field in LOAD_KEY_FIELDS:
-        value = cell.get(field)
+        value = _resolve_load_field(cell, field)
         if field == "engine_flags":
             key[field] = _normalize_engine_flags(value)
         else:
@@ -119,11 +124,24 @@ def load_key_id(key: Mapping[str, Any]) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
 
+def _resolve_load_field(cell: Mapping[str, Any], field: str) -> Any:
+    """Resolve a load-key field, honoring known aliases (BBA-9 review fix)."""
+    for name in LOAD_KEY_ALIASES.get(field, (field,)):
+        value = cell.get(name)
+        if value is None:
+            continue
+        if isinstance(value, str) and not value.strip():
+            continue
+        return value
+    # fall back to canonical (may be None/empty) for stable key shape
+    return cell.get(field)
+
+
 def _missing_required_load_keys(cell: Mapping[str, Any]) -> list[str]:
     """BBA-8 review fix: required load-key fields must not be missing/empty."""
     missing: list[str] = []
     for field in REQUIRED_LOAD_KEY_FIELDS:
-        value = cell.get(field)
+        value = _resolve_load_field(cell, field)
         if value is None or (isinstance(value, str) and not value.strip()):
             missing.append(field)
     return missing
@@ -237,8 +255,16 @@ def evaluate_buffered(
         return BufferedDecision(True, "not buffered")
 
     # Entitled by explicit flag or by allowed topic/mode.
+    # BBA-9 review fix (Hy41): buffered_entitled requires a task_id proof
+    # (analog to buffered_exception) - topic alone is not sufficient.
     if cell.get("buffered_entitled") is True:
-        return BufferedDecision(True, f"buffered allowed: buffered_entitled for topic {topic_s!r}")
+        task_id = cell.get("buffered_entitled_task_id", cell.get("task_id"))
+        if not _is_text(task_id):
+            return BufferedDecision(
+                False,
+                f"buffered_entitled missing task_id for topic {topic_s!r} (task_id required; analog buffered_exception)",
+            )
+        return BufferedDecision(True, f"buffered allowed: buffered_entitled for topic {topic_s!r} task_id={str(task_id).strip()!r}")
     if _topic_allowed_for_buffered(topic_s):
         return BufferedDecision(True, f"buffered allowed for topic {topic_s!r}")
 

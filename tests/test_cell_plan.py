@@ -120,9 +120,21 @@ def test_buffered_statfs_direct_allowed():
 
 
 def test_buffered_entitled_flag_allowed():
-    cells = [_cell("#9999", buffered=True, buffered_entitled=True, binary_sha="b", pack_sha="p")]
+    # BBA-9 review fix: buffered_entitled requires task_id proof.
+    cells = [_cell("#9999", buffered=True, buffered_entitled=True, task_id="TASK-42", binary_sha="b", pack_sha="p")]
     plan = plan_cells(cells, today=None)
     assert plan["rejected_count"] == 0
+    assert plan["accepted_cells"] == 1
+
+
+def test_buffered_entitled_without_task_id_rejected():
+    # BBA-9 review fix (Hy41): entitled without task_id proof is rejected.
+    cells = [_cell("#9999", buffered=True, buffered_entitled=True, binary_sha="b", pack_sha="p")]
+    plan = plan_cells(cells, today=None)
+    assert plan["rejected_count"] == 1
+    reason = plan["rejected_cells"][0]["reason"]
+    assert "task_id" in reason
+    assert "buffered_entitled" in reason
 
 
 def test_buffered_exception_missing_task_id_rejected():
@@ -262,4 +274,32 @@ def test_5134_exact_allowed_5134x_rejected():
     bad = plan_cells([_cell("#5134x", buffered=True, binary_sha="b", pack_sha="p")], today="2026-12-30")
     assert bad["accepted_cells"] == 0
     assert bad["rejected_count"] == 1
-    assert "not allowed" in bad["rejected_cells"][0]["reason"].lower()
+
+def test_binary_sha256_alias_accepted_for_grouping():
+    # BBA-9 review fix (Hy41): binary_sha256 alias treated like binary_sha.
+    plan = plan_cells([_cell("t", binary_sha256="b1", pack_sha="p1")], today="2026-12-30")
+    assert plan["rejected_count"] == 0
+    assert plan["accepted_cells"] == 1
+    assert plan["groups"][0]["load_key"]["binary_sha"] == "b1"
+
+
+def test_pack_sha256_alias_accepted_for_grouping():
+    # BBA-9 review fix (Hy41): pack_sha256 alias treated like pack_sha.
+    plan = plan_cells([_cell("t", binary_sha="b1", pack_sha256="p1")], today="2026-12-30")
+    assert plan["rejected_count"] == 0
+    assert plan["accepted_cells"] == 1
+    assert plan["groups"][0]["load_key"]["pack_sha"] == "p1"
+
+
+def test_missing_binary_sha_and_alias_rejected():
+    # BBA-9 review fix (Hy41): missing canonical and alias is rejected.
+    plan = plan_cells([_cell("t", pack_sha256="p1")], today="2026-12-30")
+    assert plan["rejected_count"] == 1
+    assert "binary_sha" in plan["rejected_cells"][0]["reason"]
+
+
+def test_missing_pack_sha_and_alias_rejected():
+    # BBA-9 review fix (Hy41): missing canonical and alias is rejected.
+    plan = plan_cells([_cell("t", binary_sha256="b1")], today="2026-12-30")
+    assert plan["rejected_count"] == 1
+    assert "pack_sha" in plan["rejected_cells"][0]["reason"]

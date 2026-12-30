@@ -104,15 +104,61 @@ loaded 47.2GiB 12.9s
     assert ev["loader_path"] == "unknown"  # no O_DIRECT/page-cache evidence line
 
 
-def test_conflicting_path_markers_ambiguous():
-    # Conflicting evidence without time window -> ambiguous (conservative).
+def test_cache_diagnostic_plus_odirect_same_start_is_direct():
+    # BBA-9 review fix (Hy41): cache diagnostic ("available covers") + O_DIRECT
+    # opens in the same start means the loader opened O_DIRECT; the page-cache
+    # line is diagnostic, not a buffered loader decision.
     text = """\
 using OS page cache (117.4 GiB available covers 30.3 GiB read + 22.5 GiB host)
 open(O_DIRECT) something
 loaded 41.7GiB 110.0s
 """
     ev = parse_load_evidence(text)
+    assert ev["loader_path"] == "direct"
+    assert ev["load_seconds"] == 110.0
+    assert any("O_DIRECT" in line for line in ev["evidence_lines"])
+    assert any("available covers" in line for line in ev["evidence_lines"])
+    assert "diagnostic" in (ev.get("loader_path_reason") or "").lower()
+
+
+def test_real_conflicting_loader_decisions_ambiguous():
+    # Real conflict: a buffered loader decision (not the "available covers"
+    # diagnostic) and O_DIRECT in the same section => ambiguous with reason.
+    text = """\
+using OS page cache
+open(O_DIRECT) something
+loaded 41.7GiB 110.0s
+"""
+    ev = parse_load_evidence(text)
     assert ev["loader_path"] == "ambiguous"
+    assert "conflicting" in (ev.get("loader_path_reason") or "").lower()
+
+
+def test_multi_shard_odirect_single_start_is_direct():
+    # BBA-9 review fix (Hy41): multiple O_DIRECT opens (one per shard/file) in a
+    # single start are ONE direct mode, not ambiguous.
+    text = """\
+open(O_DIRECT) /m/weights/shard-00001.gguf
+open(O_DIRECT) /m/weights/shard-00002.gguf
+open(O_DIRECT) /m/weights/shard-00003.gguf
+loaded 47.2GiB 12.9s
+"""
+    ev = parse_load_evidence(text)
+    assert ev["loader_path"] == "direct"
+    assert ev["loaded_gib"] == 47.2
+    assert ev["load_seconds"] == 12.9
+    assert ev["serve_ple_io"] is None
+
+
+def test_start_window_separates_own_start():
+    # BBA-9 review fix: optional start/stop markers let caller slice own start.
+    two_starts = VIRTIOFS_BUFFERED + "\n=== MY START ===\n" + EXT4_DIRECT
+    ev_all = parse_load_evidence(two_starts)
+    assert ev_all["loader_path"] == "ambiguous"  # without window: ambiguous
+    ev_own = parse_load_evidence(two_starts, start_after="=== MY START ===")
+    assert ev_own["loader_path"] == "direct"
+    assert ev_own["loaded_gib"] == 47.2
+    assert ev_own["load_seconds"] == 12.9
 
 
 def test_parse_engine_log_unchanged():
