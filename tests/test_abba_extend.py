@@ -196,7 +196,8 @@ def test_abba_extended_significance_only_full_preplanned(monkeypatch):
     assert res["summary"]["significant"] is None
     assert "Multiple looks" in res["extension"]["multiple_testing_note"]
 
-    # full preplanned count reached (CI stayed wide after 2 cycles) => eligible.
+    # planned==3, full preplanned count reached (CI stayed wide after 2 cycles):
+    # adaptive 3rd-cycle gate was crossed (data-dependent) => no boolean significance.
     calls["n"] = 0
     seq2 = [_fake_cycle(2.0), _fake_cycle(2.1), _fake_cycle(1.9)]
     async def fake_abba2(*a, **k):
@@ -208,8 +209,29 @@ def test_abba_extended_significance_only_full_preplanned(monkeypatch):
         log=lambda *a: None, max_cycles=3))
     assert res2["extension"]["cycles_run"] == 3
     assert res2["extension"]["stopped_early"] is False
-    assert res2["summary"]["significance_eligible"] is True
-    assert res2["summary"]["significant"] is True
+    assert res2["summary"]["significance_eligible"] is False
+    assert res2["summary"]["significant"] is None
+    assert "descriptive only" in res2["extension"]["multiple_testing_note"].lower()
+
+
+def test_abba_extended_nonadaptive_full_plan_keeps_boolean_significance(monkeypatch):
+    # planned==2 is non-adaptive: cycle 2 runs deterministically (no CI gate before it).
+    # Full preplanned 2-cycle run keeps the existing boolean significance behavior.
+    calls = {"n": 0}
+    seq = [_fake_cycle(2.0), _fake_cycle(2.1)]
+    async def fake_abba(*a, **k):
+        i = calls["n"]; calls["n"] += 1; return seq[i]
+    monkeypatch.setattr("betterbench.runner.abba_ab", fake_abba)
+    res = asyncio.run(abba_ab_extended(
+        "ea", "eb", "m", {"cat1": [_prompt()]},
+        Config(warmup=0, abba_repetitions=1, conf=0.95, target_mde_pct=0.5),
+        log=lambda *a: None, max_cycles=2))
+    assert res["extension"]["planned_cycles"] == 2
+    assert res["extension"]["cycles_run"] == 2
+    assert res["extension"]["stopped_early"] is False
+    assert res["summary"]["significance_eligible"] is True
+    assert res["summary"]["significant"] is True
+    assert isinstance(res["summary"]["significant"], bool)
 
 
 def test_abba_extended_invalid_max_cycles():
@@ -261,6 +283,40 @@ def test_abba_extended_rejects_implausible_ci_width_threshold(monkeypatch):
             "ea", "eb", "m", {"cat1": [_prompt()]},
             Config(warmup=0, abba_repetitions=1), log=lambda *a: None,
             max_cycles=2, ci_width_pct=0.0))
+    # NaN/inf must be rejected (NaN compares falsely with <=/>= guards).
+    with pytest.raises(ValueError, match="abba_ci_width_pct must be in"):
+        asyncio.run(abba_ab_extended(
+            "ea", "eb", "m", {"cat1": [_prompt()]},
+            Config(warmup=0, abba_repetitions=1), log=lambda *a: None,
+            max_cycles=2, ci_width_pct=float("nan")))
+    with pytest.raises(ValueError, match="abba_ci_width_pct must be in"):
+        asyncio.run(abba_ab_extended(
+            "ea", "eb", "m", {"cat1": [_prompt()]},
+            Config(warmup=0, abba_repetitions=1), log=lambda *a: None,
+            max_cycles=2, ci_width_pct=float("inf")))
+    with pytest.raises(ValueError, match="abba_ci_width_pct must be in"):
+        asyncio.run(abba_ab_extended(
+            "ea", "eb", "m", {"cat1": [_prompt()]},
+            Config(warmup=0, abba_repetitions=1), log=lambda *a: None,
+            max_cycles=2, ci_width_pct=float("-inf")))
+
+
+def test_abba_extended_accepts_boundary_100(monkeypatch):
+    # 100 pp is the documented hard upper bound and is allowed (not clamped).
+    from betterbench.runner import abba_ab_extended
+    from betterbench.config import Config
+    from betterbench.corpus import Prompt
+    seq = [_fake_cycle(1.0), _fake_cycle(1.0)]
+    calls = {"n": 0}
+    async def fake_abba(*a, **k):
+        i = calls["n"]; calls["n"] += 1; return seq[i]
+    monkeypatch.setattr("betterbench.runner.abba_ab", fake_abba)
+    res = asyncio.run(abba_ab_extended(
+        "ea", "eb", "m", {"cat1": [_prompt()]},
+        Config(warmup=0, abba_repetitions=1, conf=0.95),
+        log=lambda *a: None, max_cycles=2, ci_width_pct=100.0))
+    assert res["extension"]["ci_width_pct_threshold"] == 100.0
+    assert res["extension"]["cycles_run"] == 2
 
 
 def test_abba_extended_early_stop_warning_contains_width_and_remaining(monkeypatch):
