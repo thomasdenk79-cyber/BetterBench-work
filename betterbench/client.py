@@ -34,6 +34,7 @@ import hashlib
 import http.client
 import json
 import os
+import re
 import threading
 import time
 import urllib.parse
@@ -94,6 +95,16 @@ def _valid_count(value) -> int | None:
     if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
         return value
     return None
+
+
+def _sanitize_error(text, limit: int = 300) -> str:
+    """Collapse control whitespace and redact bearer tokens in error text."""
+    if not isinstance(text, str):
+        text = str(text)
+    text = re.sub(r"(?i)(bearer\s+)[A-Za-z0-9._\-]+",
+                  r"\1<redacted>", text)
+    text = " ".join(text.split())
+    return text[:limit]
 
 
 def delivery_gaps(gaps_ms: list[float]) -> list[float]:
@@ -176,6 +187,8 @@ class _Timeline:
     seq: int = 0
     events: list[dict] = field(default_factory=list)
     first_bundle_tokens: int | None = None
+    tool_chunks: int = 0
+    tool_chars: int = 0
 
     @property
     def saw_reasoning_channel(self) -> bool:
@@ -205,12 +218,14 @@ class _Timeline:
 
     def add(self, content: str | None, reasoning: str | None, *,
             now_ns: int | None = None, role: str | None = None,
-            delta_tokens: int | None = None) -> None:
+            delta_tokens: int | None = None, tool: int | None = None) -> None:
+        if not (content or reasoning or tool):
+            return
         t = self._now_ns() if now_ns is None else int(now_ns)
         idx = len(self.times)
         self.times.append(t / 1e9)
         bundle = _valid_count(delta_tokens)
-        if idx == 0 and (content or reasoning) and bundle and bundle > 0:
+        if idx == 0 and bundle and bundle > 0:
             self.first_bundle_tokens = bundle
         if reasoning:
             self.chan_chars += len(reasoning)
@@ -218,10 +233,14 @@ class _Timeline:
         if content:
             self.content_chars += len(content)
             self.content_chunks += 1
+        if tool:
+            self.tool_chunks += 1
+            self.tool_chars += int(tool)
         channel = ("mixed" if content and reasoning
                    else "reasoning" if reasoning
-                   else "content" if content else "meta")
-        if idx == 0 and (content or reasoning):
+                   else "content" if content
+                   else "tool" if tool else "meta")
+        if idx == 0:
             self.record("first_semantic", t_ns=t, channel=channel,
                         source="stream_delta", delta_tokens=bundle)
         self.record("update", t_ns=t, channel=channel, role=role,
@@ -348,6 +367,15 @@ class RunResult:
     token_evidence: dict | None = None
     channel_counts: dict | None = None
     validation_issues: list[str] = field(default_factory=list)
+    # v4 stream status (M04): one terminal status plus partial evidence.
+    terminal_status: str | None = None
+    completed: bool | None = None
+    partial: bool = False
+    partial_updates: int = 0
+    partial_output_tokens: int | None = None
+    tool_only: bool = False
+    tool_call_chunks: int = 0
+    tool_calls: list[dict] = field(default_factory=list)
 
     @property
     def itl_ms(self) -> list[float]:
@@ -436,8 +464,8 @@ def _record_end(tl: _Timeline, t_ns: int, reason: str | None = None) -> None:
 
 
 def _finalize(res: RunResult, tl: _Timeline, t0: float, t_end: float,
-              usage: dict | None, *, first_bundle_tokens: int | None = None
-              ) -> RunResult:
+              usage: dict | None, *, first_bundle_tokens: int | None = None,
+              saw_done: bool | None = None) -> RunResult:
     chunk_times = tl.times
     res.clock_id = tl.clock_id
     res.events = list(tl.events)
@@ -464,6 +492,9 @@ def _finalize(res: RunResult, tl: _Timeline, t0: float, t_end: float,
                 issues.append("cached_tokens_invalid")
     if res.n_chunks == 0:
         res.error = res.error or "no content chunks received"
+        res.terminal_status = "protocol_error"
+        res.completed = False
+        res.partial = False
         res.validation_issues = issues
         return res
     if res.finish_reason in ABORT_FINISH_REASONS:
@@ -472,6 +503,11 @@ def _finalize(res: RunResult, tl: _Timeline, t0: float, t_end: float,
             f"non-normal finish_reason={res.finish_reason} "
             f"({ABORT_FINISH_REASONS[res.finish_reason]})"
         )
+        res.terminal_status = "cancelled"
+        res.completed = False
+        res.partial = bool(chunk_times) or res.completion_tokens is not None
+        res.partial_updates = len(chunk_times)
+        res.partial_output_tokens = res.completion_tokens
         res.validation_issues = issues
         return res
 
@@ -547,8 +583,10 @@ def _finalize(res: RunResult, tl: _Timeline, t0: float, t_end: float,
     res.channel_counts = {
         "content_updates": tl.content_chunks,
         "reasoning_updates": tl.chan_chunks,
+        "tool_updates": tl.tool_chunks,
         "content_chars": tl.content_chars,
         "reasoning_chars": tl.chan_chars,
+        "tool_chars": tl.tool_chars,
         "reasoning_tokens": res.reasoning_tokens,
         "answer_tokens": res.answer_tokens,
     }
@@ -568,7 +606,26 @@ def _finalize(res: RunResult, tl: _Timeline, t0: float, t_end: float,
         "cached_tokens": res.cached_tokens,
         "issues": list(issues),
     }
-    res.ok = True
+    if saw_done is False:
+        res.ok = False
+        res.terminal_status = "protocol_error"
+        res.error = res.error or "malformed EOF: missing [DONE]"
+    elif res.finish_reason is not None and res.finish_reason not in {
+            "stop", "tool_calls", "length", "function_call"}:
+        res.ok = False
+        res.terminal_status = "unsupported"
+        res.error = res.error or f"unsupported finish_reason={res.finish_reason}"
+    else:
+        res.ok = True
+        res.terminal_status = ("length"
+                               if res.finish_reason == "length" else "ok")
+    res.completed = res.terminal_status == "ok"
+    res.partial = (res.terminal_status not in ("ok", "length")
+                   and (bool(chunk_times) or res.completion_tokens is not None))
+    res.partial_updates = len(chunk_times)
+    res.partial_output_tokens = res.completion_tokens
+    res.tool_only = bool(tl.tool_chunks and not tl.content_chunks
+                         and not tl.chan_chunks)
     return res
 
 
@@ -655,6 +712,9 @@ def stream_chat_sync(base_url: str, model: str, messages: list[dict], *,
     usage: dict | None = None
     engine_seen: dict | None = None
     timings_seen: dict | None = None
+    saw_done = False
+    tool_acc: dict[int, dict] = {}
+    tool_call_chunks = 0
     t0_ns = tl._now_ns()
     tl.record("start", t_ns=t0_ns, source="client")
     t0 = t0_ns / 1e9
@@ -679,7 +739,13 @@ def stream_chat_sync(base_url: str, model: str, messages: list[dict], *,
             resp = conn.getresponse()
         if resp.status != 200:
             now_ns = tl._now_ns()
-            res.error = f"HTTP {resp.status}: {resp.read()[:300].decode('utf-8','replace')}"
+            body_text = resp.read()[:300].decode("utf-8", "replace")
+            res.error = _sanitize_error(f"HTTP {resp.status}: {body_text}")
+            res.terminal_status = ("context_limit"
+                                   if is_context_length_error(res.error)
+                                   else "transport_error")
+            res.completed = False
+            res.partial = False
             tl.record("error", t_ns=now_ns, source="client", reason=res.error)
             _record_end(tl, now_ns, reason=res.error)
             res.wall_ms = (now_ns / 1e9 - t0) * 1000.0
@@ -692,6 +758,7 @@ def stream_chat_sync(base_url: str, model: str, messages: list[dict], *,
                 continue
             data = line[5:].strip()
             if data == "[DONE]":
+                saw_done = True
                 tl.record("terminator", source="client")
                 break
             try:
@@ -718,8 +785,16 @@ def stream_chat_sync(base_url: str, model: str, messages: list[dict], *,
                 else:
                     detail = json.dumps(err, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
                 now_ns = tl._now_ns()
+                detail = _sanitize_error(detail)
                 res.ok = False
                 res.error = f"SSE error event: {detail}"
+                res.terminal_status = "protocol_error"
+                res.completed = False
+                res.partial = bool(tl.times) or bool(usage)
+                res.partial_updates = len(tl.times)
+                res.partial_output_tokens = (
+                    _valid_count(usage.get("completion_tokens"))
+                    if isinstance(usage, dict) else None)
                 tl.record("error", t_ns=now_ns, source="client", reason=detail)
                 _record_end(tl, now_ns, reason=detail)
                 res.wall_ms = (now_ns / 1e9 - t0) * 1000.0
@@ -758,7 +833,30 @@ def stream_chat_sync(base_url: str, model: str, messages: list[dict], *,
                     content = None
                 if not isinstance(reasoning, str) or not reasoning:
                     reasoning = None
-                if content is not None or reasoning is not None:
+                tool_calls = delta.get("tool_calls")
+                tool_chars = 0
+                if isinstance(tool_calls, list):
+                    for tc in tool_calls:
+                        if not isinstance(tc, dict):
+                            continue
+                        idx = tc.get("index", 0)
+                        if not isinstance(idx, int) or isinstance(idx, bool):
+                            idx = 0
+                        entry = tool_acc.setdefault(
+                            idx, {"id": None, "name": None,
+                                  "argument_chars": 0})
+                        if isinstance(tc.get("id"), str) and tc["id"]:
+                            entry["id"] = tc["id"]
+                        fn = tc.get("function")
+                        if isinstance(fn, dict):
+                            if isinstance(fn.get("name"), str) and fn["name"]:
+                                entry["name"] = fn["name"]
+                            args = fn.get("arguments")
+                            if isinstance(args, str):
+                                entry["argument_chars"] += len(args)
+                                tool_chars += len(args)
+                        tool_call_chunks += 1
+                if content is not None or reasoning is not None or tool_calls:
                     delta_tokens = None
                     token_ids = delta.get("token_ids")
                     if isinstance(token_ids, list) and token_ids:
@@ -769,7 +867,8 @@ def stream_chat_sync(base_url: str, model: str, messages: list[dict], *,
                                 and not isinstance(raw_dt, bool)
                                 and raw_dt >= 0):
                             delta_tokens = raw_dt
-                    tl.add(content, reasoning, delta_tokens=delta_tokens)
+                    tl.add(content, reasoning, delta_tokens=delta_tokens,
+                           tool=tool_chars if tool_calls else None)
                     if content and capture_text:
                         text_parts.append(content)
             if frame_usage:
@@ -778,7 +877,17 @@ def stream_chat_sync(base_url: str, model: str, messages: list[dict], *,
                           completion_tokens=frame_usage.get("completion_tokens"))
     except Exception as e:  # noqa: BLE001
         now_ns = tl._now_ns()
-        res.error = f"{type(e).__name__}: {e}"
+        res.error = _sanitize_error(f"{type(e).__name__}: {e}")
+        res.terminal_status = ("timeout"
+                               if isinstance(e, TimeoutError)
+                               or "timed out" in res.error.lower()
+                               else "transport_error")
+        res.completed = False
+        res.partial = bool(tl.times) or bool(usage)
+        res.partial_updates = len(tl.times)
+        res.partial_output_tokens = (
+            _valid_count(usage.get("completion_tokens"))
+            if isinstance(usage, dict) else None)
         tl.record("error", t_ns=now_ns, source="client", reason=res.error)
         _record_end(tl, now_ns, reason=res.error)
         res.wall_ms = (now_ns / 1e9 - t0) * 1000.0
@@ -793,13 +902,16 @@ def stream_chat_sync(base_url: str, model: str, messages: list[dict], *,
             conn.close()
         except Exception:
             pass
+    res.tool_call_chunks = tool_call_chunks
+    res.tool_calls = [tool_acc[i] for i in sorted(tool_acc)]
     # Do not include an optional tokenization probe in the measured wall time.
     # Finalize first: failed, aborted and empty streams must not trigger a probe.
     t_end_ns = tl._now_ns()
     t_end = t_end_ns / 1e9
     _record_end(tl, t_end_ns)
     res = _finalize(res, tl, t0, t_end, usage,
-                    first_bundle_tokens=tl.first_bundle_tokens)
+                    first_bundle_tokens=tl.first_bundle_tokens,
+                    saw_done=saw_done)
     if engine_seen:
         res.engine = engine_seen
     if timings_seen is not None:

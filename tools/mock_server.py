@@ -40,6 +40,10 @@ def make_handler(ttft_ms: float, itl_ms: float, tokens: int, max_ctx: int = 0, *
                  timings_prefill_tps: float | None = None,
                  no_done: bool = False,
                  emit_role: bool = False,
+                 tool_only: bool = False,
+                 malformed_eof: bool = False,
+                 http_error_status: int = 0,
+                 http_error_body: str = "upstream error",
                  hang_after_chunks: int = 0,
                  hang_s: float = 0.0):
     """Build the request handler.
@@ -147,6 +151,16 @@ def make_handler(ttft_ms: float, itl_ms: float, tokens: int, max_ctx: int = 0, *
                 return
             length = int(self.headers.get("Content-Length", 0))
             body = json.loads(self.rfile.read(length) or b"{}")
+            if http_error_status:
+                err = http_error_body.encode("utf-8", "replace")
+                self.send_response(http_error_status)
+                self.send_header("Content-Type", "text/plain")
+                self.send_header("Connection", "close")
+                self.send_header("Content-Length", str(len(err)))
+                self.end_headers()
+                self.wfile.write(err)
+                self.close_connection = True
+                return
             if self.path.rstrip("/").endswith("/messages/count_tokens"):
                 if count_tokens is None:
                     self.send_error(404)
@@ -246,17 +260,33 @@ def make_handler(ttft_ms: float, itl_ms: float, tokens: int, max_ctx: int = 0, *
                 k = min(per, n - emitted)
                 # Which channel do the tokens in this update belong to?
                 in_think = emitted < n_think
-                text = "x " * k
-                if reasoning == "channel" and in_think:
-                    delta = {"reasoning_content": text}
-                elif reasoning == "inline":
-                    if in_think and not opened:
-                        text, opened = "<think>" + text, True
-                    elif not in_think and opened:
-                        text, opened = "</think>" + text, False
-                    delta = {"content": text}
+                if tool_only:
+                    if chunk_i == 0:
+                        args = '{"q":'
+                    elif emitted + k >= n:
+                        args = '"x"}'
+                    else:
+                        args = ""
+                    if chunk_i == 0:
+                        tc = {"index": 0, "id": "call_1", "type": "function",
+                              "function": {"name": "lookup",
+                                           "arguments": args}}
+                    else:
+                        tc = {"index": 0,
+                              "function": {"arguments": args}}
+                    delta = {"tool_calls": [tc]}
                 else:
-                    delta = {"content": text}
+                    text = "x " * k
+                    if reasoning == "channel" and in_think:
+                        delta = {"reasoning_content": text}
+                    elif reasoning == "inline":
+                        if in_think and not opened:
+                            text, opened = "<think>" + text, True
+                        elif not in_think and opened:
+                            text, opened = "</think>" + text, False
+                        delta = {"content": text}
+                    else:
+                        delta = {"content": text}
                 emitted += k
                 chunk_i += 1
                 held = burst > 1 and chunk_i % burst and emitted < n
@@ -296,7 +326,14 @@ def make_handler(ttft_ms: float, itl_ms: float, tokens: int, max_ctx: int = 0, *
                     if stall_every and chunk_i % stall_every == 0:
                         gap += stall_ms
                     time.sleep(gap / 1000.0)
-            last = {"choices": [{"delta": {}, "finish_reason": finish_reason}]}
+            if malformed_eof:
+                self.wfile.flush()
+                self.close_connection = True
+                return
+            finish_out = ("tool_calls"
+                          if tool_only and finish_reason == "stop"
+                          else finish_reason)
+            last = {"choices": [{"delta": {}, "finish_reason": finish_out}]}
             if not no_usage:
                 comp = n + usage_extra_tokens
                 last["usage"] = {"completion_tokens": comp}

@@ -1356,26 +1356,28 @@ def test_stream_chat_sync_timings_empty_dict_is_noop(server):
 
 
 def test_stream_chat_sync_missing_done_no_timings_is_none(server):
-    """G1/Auflage 2+3: missing [DONE] (clean EOF) with no timings -> honest None, no invention."""
+    """M04 pin update: EOF without [DONE] is malformed/incomplete, timings stay None."""
     url = server(tokens=8, no_done=True)
     res = stream_chat_sync(url, "mock", [{"role": "user", "content": "hi"}],
                            max_tokens=8, temperature=0.0, timeout=10.0)
-    # Stream ended without [DONE]; timings were never sent -> must stay None.
-    # Clean EOF with chunks/finish_reason is still a completed stream (ok=True).
-    assert res.ok
+    assert not res.ok
+    assert res.terminal_status == "protocol_error"
+    assert res.partial is True
+    assert "missing [DONE]" in (res.error or "")
     assert res.timings is None
     assert res.as_dict()["timings"] is None
 
 
 def test_stream_chat_sync_missing_done_preserves_seen_timings(server):
-    """G1/Auflage 2: missing [DONE] (clean EOF) preserves real timings, invents none."""
+    """M04 pin update: EOF without [DONE] is incomplete but keeps seen timings."""
     url = server(tokens=8,
                  timings_by_chunk={1: {"prompt_ms": 7.0, "predicted_ms": 3.0}},
                  no_done=True)
     res = stream_chat_sync(url, "mock", [{"role": "user", "content": "hi"}],
                            max_tokens=8, temperature=0.0, timeout=10.0)
-    # Clean EOF without [DONE] with real chunks is ok=True (code semantics).
-    assert res.ok
+    assert not res.ok
+    assert res.terminal_status == "protocol_error"
+    assert res.partial is True
     # Real seen timings must survive EOF-without-DONE; no fields invented.
     assert res.timings == {"prompt_ms": 7.0, "predicted_ms": 3.0}
     assert set(res.timings.keys()) == {"prompt_ms", "predicted_ms"}
@@ -1444,7 +1446,7 @@ def test_stream_chat_sync_sse_error_without_timings_is_none():
 
 
 def test_stream_chat_sync_multi_chunk_no_done_merges_last_non_none(server):
-    """Hy41 edge: multiple timings chunks plus missing [DONE] keep merge/N-One rules."""
+    """M04 pin update: timings merge stays, but missing [DONE] is incomplete."""
     url = server(
         tokens=4,
         no_done=True,
@@ -1455,7 +1457,8 @@ def test_stream_chat_sync_multi_chunk_no_done_merges_last_non_none(server):
     )
     res = stream_chat_sync(url, "mock", [{"role": "user", "content": "hi"}],
                            max_tokens=4, temperature=0.0, timeout=10.0)
-    assert res.ok
+    assert not res.ok
+    assert res.terminal_status == "protocol_error"
     # Later non-None wins (including 0); explicit None does not delete.
     assert res.timings == {
         "prompt_ms": 5.0,
@@ -1492,8 +1495,58 @@ def test_stream_chat_sync_hang_timeout_no_timings_is_none(server):
     res = stream_chat_sync(url, "mock", [{"role": "user", "content": "hi"}],
                            max_tokens=8, temperature=0.0, timeout=0.5)
     assert not res.ok
+    assert res.terminal_status == "timeout"
+    assert res.partial is True and res.partial_updates >= 1
     assert res.error is not None
     assert res.timings is None
+
+
+def test_stream_tool_only_is_semantic_without_answer_text(server):
+    url = server(tokens=4, tool_only=True)
+    res = stream_chat_sync(url, "mock", [{"role": "user", "content": "hi"}],
+                           max_tokens=4, temperature=0.0, timeout=10.0)
+    assert res.ok and res.terminal_status == "ok" and res.completed is True
+    assert res.tool_only is True
+    assert res.tool_call_chunks == 4
+    assert res.tool_calls == [{"id": "call_1", "name": "lookup",
+                               "argument_chars": 9}]
+    assert res.answer_chars == 0 and res.reasoning_source == "none"
+    assert res.ttft_ms is not None and res.ttft_ms > 0
+
+
+def test_stream_length_is_generated_work_not_completed(server):
+    url = server(tokens=4, finish_reason="length")
+    res = stream_chat_sync(url, "mock", [{"role": "user", "content": "hi"}],
+                           max_tokens=4, temperature=0.0, timeout=10.0)
+    assert res.ok and res.terminal_status == "length"
+    assert res.completed is False and res.partial is False
+
+
+def test_stream_abort_timeout_malformed_error_statuses(server):
+    abort = stream_chat_sync(server(tokens=4, finish_reason="abort"), "mock",
+                             [{"role": "user", "content": "hi"}], max_tokens=4,
+                             temperature=0.0, timeout=10.0)
+    assert not abort.ok and abort.terminal_status == "cancelled"
+    assert abort.partial is True and abort.partial_updates >= 1
+    malformed = stream_chat_sync(server(tokens=4, malformed_eof=True), "mock",
+                                 [{"role": "user", "content": "hi"}], max_tokens=4,
+                                 temperature=0.0, timeout=10.0)
+    assert not malformed.ok and malformed.terminal_status == "protocol_error"
+    assert malformed.partial is True and malformed.partial_updates >= 1
+    assert "malformed EOF" in (malformed.error or "")
+    sse = stream_chat_sync(server(tokens=4, sse_error_after_chunks=1), "mock",
+                           [{"role": "user", "content": "hi"}], max_tokens=4,
+                           temperature=0.0, timeout=10.0)
+    assert not sse.ok and sse.terminal_status == "protocol_error"
+    assert sse.partial is True
+    http = stream_chat_sync(server(http_error_status=500,
+                                   http_error_body="upstream boom\nBearer secret-123"),
+                            "mock", [{"role": "user", "content": "hi"}],
+                            max_tokens=4, temperature=0.0, timeout=10.0)
+    assert not http.ok and http.terminal_status == "transport_error"
+    assert "HTTP 500" in http.error and "upstream boom" in http.error
+    assert "secret-123" not in http.error and "\n" not in http.error
+    assert http.events[-1]["kind"] == "end"
 
 
 def _make_adapter():
