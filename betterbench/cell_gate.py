@@ -145,6 +145,11 @@ class CellGateResult:
     headline_eligible: bool
     thermal_label: str
     reasons: tuple[str, ...] = ()
+    # BBA-4 doc fields (free-form result metadata; not smart_schema enums).
+    attempt_index: int | None = None
+    attempt_nonces: tuple[str, ...] = ()
+    diagnostic_median: float | None = None
+    diagnostic_median_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -157,6 +162,9 @@ class CascadeDecision:
     new_nonce_required: bool
     aborted: bool
     reasons: tuple[str, ...] = ()
+    # BBA-4 doc fields (both attempts/nonces must be visible in caller record).
+    attempt_index: int | None = None
+    attempt_nonces: tuple[str, ...] = ()
 
 
 def _is_number(value: Any) -> bool:
@@ -165,6 +173,27 @@ def _is_number(value: Any) -> bool:
 
 def _mean(values: Sequence[float]) -> float:
     return sum(values) / len(values)
+
+
+def _parse_pid_start_instance_id(value: str) -> tuple[int, str] | None:
+    """Parse required engine identity evidence: pid:<pid>@<start_time>.
+
+    Audit BBA-4: "Gleiche Instanz-ID (PID plus Startzeit aus dem Server-Adapter)".
+    Opaque session/run IDs without this proof are rejected so they cannot be
+    reported as warm_verified.
+    """
+    if not value.startswith("pid:"):
+        return None
+    rest = value[4:]
+    pid_str, sep, start = rest.partition("@")
+    if sep != "@" or not start.strip():
+        return None
+    if not pid_str.isdigit():
+        return None
+    pid = int(pid_str)
+    if pid <= 0:
+        return None
+    return pid, start.strip()
 
 
 def sample_cv(values: Sequence[Any], *, metric: str = "metric") -> CVResult:
@@ -202,13 +231,18 @@ def resolve_engine_instance_id(evidence: WarmupEvidence) -> str | None:
     """Return a stable engine instance id or None when proof is missing.
 
     Audit BBA-4: "Gleiche Instanz-ID (PID plus Startzeit aus dem Server-Adapter)".
+    An opaque string is accepted only when it carries parseable PID+start_time
+    evidence (format pid:<pid>@<start_time>); plain session/run IDs are rejected.
     """
-    if evidence.engine_instance_id and str(evidence.engine_instance_id).strip():
-        return str(evidence.engine_instance_id).strip()
     pid = evidence.engine_pid
     start = evidence.engine_start_time
     if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0 and isinstance(start, str) and start.strip():
         return f"pid:{pid}@{start.strip()}"
+    raw = evidence.engine_instance_id
+    if isinstance(raw, str) and raw.strip():
+        candidate = raw.strip()
+        if _parse_pid_start_instance_id(candidate) is not None:
+            return candidate
     return None
 
 
@@ -286,8 +320,11 @@ def classify_prefix_state(
     not_reused; without cache_n => unknown.
     """
     if stage_index <= 0:
-        # S1: new session with own nonce => prefix-cold.
-        return PREFIX_COLD
+        # S1 aligned with growing.py: cold only when cache_n == 0; missing/non-zero
+        # cache_n is unknown (nonce/isolation anomaly must not pass as cold).
+        if _is_number(cache_n) and float(cache_n) == 0.0:
+            return PREFIX_COLD
+        return PREFIX_UNKNOWN
     if not _is_number(cache_n):
         return PREFIX_UNKNOWN
     cache_n_f = float(cache_n)
@@ -426,6 +463,9 @@ def evaluate_cv_gate(
     cv_acceptance_max: float = CV_ACCEPTANCE_MAX,
     cv_early_stop_max: float = CV_EARLY_STOP_MAX,
     acceptance_min_replicates: int = ACCEPTANCE_MIN_REPLICATES,
+    attempt_index: int | None = None,
+    attempt_nonces: Sequence[str] = (),
+    diagnostic_median: float | None = None,
 ) -> CellGateResult:
     """Evaluate BBA-4 CV gate for one cell.
 
@@ -437,6 +477,11 @@ def evaluate_cv_gate(
     - Adaptive: check only after complete replicate rounds. Stop before 5 only
       when both CV <= 2.5%. 3 runs => screening_pass (not pass). Acceptance
       always needs >=5. No run is discarded.
+
+    Audit-floor enforcement (BBA-4/Hy41): callers may not weaken audit [V]
+    thresholds. acceptance_min_replicates is floored to 5; cv_acceptance_max is
+    capped at 5%; cv_early_stop_max is capped at 2.5%. Stricter (smaller) CV
+    limits are allowed. completed_rounds must cover all measured replicates.
     """
     if not isinstance(variant, GateVariant):
         variant = GateVariant(str(variant))
@@ -445,12 +490,36 @@ def evaluate_cv_gate(
     n = max(n_decode, n_prefill, len(prefix_states))
     if completed_rounds is None:
         completed_rounds = n
+    else:
+        completed_rounds = int(completed_rounds)
 
     uniform, prefix_state = _uniform_prefix_state(prefix_states)
     thermal_label = warm_proof.thermal_label if warm_proof else THERMAL_UNKNOWN
     headline_eligible = bool(warm_proof and warm_proof.headline_eligible)
 
     reasons: list[str] = []
+    # --- audit floor enforcement (deterministic, no silent weakening) --------
+    if not _is_number(acceptance_min_replicates) or int(acceptance_min_replicates) < ACCEPTANCE_MIN_REPLICATES:
+        reasons.append("acceptance_min_replicates_floor_enforced")
+        acceptance_min_replicates = ACCEPTANCE_MIN_REPLICATES
+    else:
+        acceptance_min_replicates = int(acceptance_min_replicates)
+    if not _is_number(cv_acceptance_max) or float(cv_acceptance_max) > CV_ACCEPTANCE_MAX:
+        reasons.append("cv_acceptance_max_above_audit_ceiling_clamped")
+        cv_acceptance_max = CV_ACCEPTANCE_MAX
+    else:
+        cv_acceptance_max = float(cv_acceptance_max)
+    if not _is_number(cv_early_stop_max) or float(cv_early_stop_max) > CV_EARLY_STOP_MAX:
+        reasons.append("cv_early_stop_max_above_audit_ceiling_clamped")
+        cv_early_stop_max = CV_EARLY_STOP_MAX
+    else:
+        cv_early_stop_max = float(cv_early_stop_max)
+    if replicates_max < ACCEPTANCE_MIN_REPLICATES:
+        reasons.append("replicates_max_below_acceptance_floor")
+    if completed_rounds < n:
+        reasons.append("incomplete_replicate_round")
+    rounds_complete = completed_rounds >= n
+
     decode_cv = sample_cv(decode_rates, metric="decode_rate")
     prefill_cv = sample_cv(prefill_rates, metric="prefill_rate")
 
@@ -472,6 +541,10 @@ def evaluate_cv_gate(
             headline_eligible=False,
             thermal_label=thermal_label,
             reasons=tuple(reasons),
+            attempt_index=attempt_index,
+            attempt_nonces=tuple(str(x) for x in attempt_nonces),
+            diagnostic_median=diagnostic_median,
+            diagnostic_median_only=False,
         )
 
     # Variant A or single run: CV not supplied, smoke only. Never acceptance.
@@ -495,6 +568,10 @@ def evaluate_cv_gate(
             headline_eligible=False,
             thermal_label=thermal_label,
             reasons=tuple(reasons),
+            attempt_index=attempt_index,
+            attempt_nonces=tuple(str(x) for x in attempt_nonces),
+            diagnostic_median=diagnostic_median,
+            diagnostic_median_only=False,
         )
 
     # From here: Variant B with >=2 runs.
@@ -525,6 +602,10 @@ def evaluate_cv_gate(
             headline_eligible=False,
             thermal_label=thermal_label,
             reasons=tuple(reasons),
+            attempt_index=attempt_index,
+            attempt_nonces=tuple(str(x) for x in attempt_nonces),
+            diagnostic_median=diagnostic_median,
+            diagnostic_median_only=(status == STATUS_INCOMPLETE),
         )
 
     decode_ok = decode_cv.cv is not None and decode_cv.cv <= cv_acceptance_max
@@ -532,6 +613,30 @@ def evaluate_cv_gate(
     both_acceptance = decode_ok and prefill_ok
     both_early = (decode_cv.cv is not None and prefill_cv.cv is not None
                   and decode_cv.cv <= cv_early_stop_max and prefill_cv.cv <= cv_early_stop_max)
+
+    # Audit BBA-4: evaluation only after complete replicate rounds.
+    if not rounds_complete:
+        reasons.append("gate_blocked_incomplete_round")
+        return CellGateResult(
+            status=STATUS_INCOMPLETE,
+            variant=variant.value,
+            replicates_used=n,
+            replicates_min=replicates_min,
+            replicates_max=replicates_max,
+            prefix_state=prefix_state,
+            prefix_states_uniform=True,
+            decode_cv=decode_cv,
+            prefill_cv=prefill_cv,
+            can_stop_early=False,
+            acceptance_eligible=False,
+            headline_eligible=False,
+            thermal_label=thermal_label,
+            reasons=tuple(reasons),
+            attempt_index=attempt_index,
+            attempt_nonces=tuple(str(x) for x in attempt_nonces),
+            diagnostic_median=diagnostic_median,
+            diagnostic_median_only=True,
+        )
 
     # Acceptance requires >=5 and both CV <= 5%.
     if n >= acceptance_min_replicates and both_acceptance:
@@ -551,6 +656,10 @@ def evaluate_cv_gate(
             headline_eligible=headline_eligible,
             thermal_label=thermal_label,
             reasons=tuple(reasons),
+            attempt_index=attempt_index,
+            attempt_nonces=tuple(str(x) for x in attempt_nonces),
+            diagnostic_median=diagnostic_median,
+            diagnostic_median_only=False,
         )
 
     # Adaptive early stop before 5: only when both CV <= 2.5% after complete round.
@@ -572,6 +681,10 @@ def evaluate_cv_gate(
             headline_eligible=headline_eligible,
             thermal_label=thermal_label,
             reasons=tuple(reasons),
+            attempt_index=attempt_index,
+            attempt_nonces=tuple(str(x) for x in attempt_nonces),
+            diagnostic_median=diagnostic_median,
+            diagnostic_median_only=False,
         )
 
     # Not enough replicates yet / not stable enough yet.
@@ -594,6 +707,10 @@ def evaluate_cv_gate(
             headline_eligible=False,
             thermal_label=thermal_label,
             reasons=tuple(reasons),
+            attempt_index=attempt_index,
+            attempt_nonces=tuple(str(x) for x in attempt_nonces),
+            diagnostic_median=diagnostic_median,
+            diagnostic_median_only=True,
         )
 
     # Reached max replicates without meeting acceptance.
@@ -622,6 +739,10 @@ def evaluate_cv_gate(
         headline_eligible=False,
         thermal_label=thermal_label,
         reasons=tuple(reasons),
+        attempt_index=attempt_index,
+        attempt_nonces=tuple(str(x) for x in attempt_nonces),
+        diagnostic_median=diagnostic_median,
+        diagnostic_median_only=(status == STATUS_INCOMPLETE),
     )
 
 
@@ -659,6 +780,7 @@ def decide_after_stage_failure(
     max_restarts: int = MAX_SESSION_RESTARTS,
     engine_crash: bool = False,
     restart_detected: bool = False,
+    attempt_nonces: Sequence[str] = (),
 ) -> CascadeDecision:
     """Decide cascade/restart/abort after a stage failure.
 
@@ -668,6 +790,7 @@ def decide_after_stage_failure(
     - Engine crash => run aborted.
     - Restart detected => end session, repeat warmup, new session from S1.
     """
+    nonces = tuple(str(x) for x in attempt_nonces)
     if engine_crash:
         return CascadeDecision(
             status=STATUS_ABORTED,
@@ -676,6 +799,8 @@ def decide_after_stage_failure(
             new_nonce_required=False,
             aborted=True,
             reasons=("engine_crash_abort_run",),
+            attempt_index=attempt_index,
+            attempt_nonces=nonces,
         )
 
     reasons = ["stage_failed"]
@@ -693,6 +818,8 @@ def decide_after_stage_failure(
             new_nonce_required=True,
             aborted=False,
             reasons=tuple(reasons),
+            attempt_index=attempt_index,
+            attempt_nonces=nonces,
         )
     reasons.append("retry_budget_exhausted")
     return CascadeDecision(
@@ -702,6 +829,8 @@ def decide_after_stage_failure(
         new_nonce_required=False,
         aborted=False,
         reasons=tuple(reasons),
+        attempt_index=attempt_index,
+        attempt_nonces=nonces,
     )
 
 
@@ -750,14 +879,18 @@ def should_stop_adaptive(
     wenn beide CV ≤ 2,5 %. 3 Runs = screening_pass nicht pass. Acceptance immer
     >=5. Kein Run wird verworfen."
     """
+    completed_rounds = int(completed_rounds)
+    # Audit floor: do not stop on incomplete rounds / inconsistent counters.
     if completed_rounds < replicates_min:
         return False
+    if completed_rounds < gate.replicates_used:
+        return False
     if gate.status == STATUS_PASS:
-        return True
+        return completed_rounds >= gate.replicates_used
     if gate.status == STATUS_SCREENING_PASS and gate.can_stop_early:
         # Only allowed when computed after complete round and >=3 and <5 handled
         # by evaluate_cv_gate; also never stop below replicates_min.
-        return completed_rounds >= replicates_min
+        return completed_rounds >= replicates_min and completed_rounds >= gate.replicates_used
     if completed_rounds >= replicates_max:
         return True
     return False

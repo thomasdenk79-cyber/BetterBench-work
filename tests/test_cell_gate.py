@@ -511,3 +511,162 @@ def test_uniform_not_reused_prefix_is_not_mixed_but_not_warm_headline():
     assert wp.prefix_state == PREFIX_NOT_REUSED
     assert wp.headline_eligible is False
     assert "prefix_not_reused" in wp.issues
+
+# --- BBA-4 fix hardening (Hy41 review follow-up) ----------------------------
+
+def test_s1_prefix_cold_only_when_cache_n_zero():
+    # Aligned with growing.py: S1 cold only when cache_n == 0; missing/non-zero is unknown.
+    assert classify_prefix_state(stage_index=0, cache_n=0, prev_prompt_tokens=None) == PREFIX_COLD
+    assert classify_prefix_state(stage_index=0, cache_n=None, prev_prompt_tokens=None) == PREFIX_UNKNOWN
+    assert classify_prefix_state(stage_index=0, cache_n=128, prev_prompt_tokens=None) == PREFIX_UNKNOWN
+
+
+def test_opaque_engine_instance_id_without_pid_start_time_not_warm():
+    # Opaque session/run ID without pid@start_time evidence must not become warm_verified.
+    wp = evaluate_warm_proof(
+        warmup=WarmupEvidence(
+            warmup_passes=2,
+            warmup_decode_rates=(100.0, 101.0),
+            engine_instance_id="session-abc-123",  # no pid@start_time proof
+        ),
+        stage_index=0,
+        cache_n=0,
+        os_cache=OsCacheEvidence(1.0, 2.0, 3.0, 4.0),
+    )
+    assert wp.engine_state == ENGINE_UNKNOWN
+    assert wp.engine_instance_id is None
+    assert "engine_instance_id_missing" in wp.issues
+    assert wp.headline_eligible is False
+    assert wp.thermal_label == THERMAL_UNKNOWN
+
+
+def test_engine_instance_id_with_pid_start_time_format_is_accepted():
+    wp = evaluate_warm_proof(
+        warmup=WarmupEvidence(
+            warmup_passes=2,
+            warmup_decode_rates=(100.0, 101.0),
+            engine_instance_id="pid:123@2026-12-30T10:00:00Z",
+        ),
+        stage_index=0,
+        cache_n=0,
+        os_cache=OsCacheEvidence(1.0, 2.0, 3.0, 4.0),
+    )
+    assert wp.engine_state == ENGINE_PROCESS_WARM
+    assert wp.engine_instance_id == "pid:123@2026-12-30T10:00:00Z"
+    assert wp.headline_eligible is True
+
+
+def test_override_acceptance_min_replicates_1_cannot_pass():
+    # Attack: 2 stable runs with acceptance_min_replicates=1 would pass without floor.
+    gate = evaluate_cv_gate(
+        decode_rates=[100.0, 100.5],
+        prefill_rates=[500.0, 500.5],
+        prefix_states=[PREFIX_INCREMENTAL] * 2,
+        variant=GateVariant.ACCEPTANCE_B,
+        replicates_min=1,
+        replicates_max=5,
+        completed_rounds=2,
+        acceptance_min_replicates=1,  # attempted override
+    )
+    assert gate.status != STATUS_PASS
+    assert gate.status == STATUS_INCOMPLETE  # n=2 < floored 5; too few for screening_pass
+    assert gate.acceptance_eligible is False
+    assert "acceptance_min_replicates_floor_enforced" in gate.reasons
+
+
+def test_override_cv_acceptance_max_50pct_clamped_no_pass():
+    # Attack: CV ~10% would pass with 50% ceiling; audit ceiling clamps to 5%.
+    gate = evaluate_cv_gate(
+        decode_rates=[100.0, 115.0, 85.0, 110.0, 90.0],  # CV ~13%, above 5%
+        prefill_rates=[500.0, 500.0, 500.0, 500.0, 500.0],
+        prefix_states=[PREFIX_INCREMENTAL] * 5,
+        variant=GateVariant.ACCEPTANCE_B,
+        replicates_min=5,
+        replicates_max=5,
+        completed_rounds=5,
+        cv_acceptance_max=0.50,  # attempted 50% override
+    )
+    assert gate.status == STATUS_FAIL
+    assert gate.acceptance_eligible is False
+    assert "cv_acceptance_max_above_audit_ceiling_clamped" in gate.reasons
+
+
+def test_override_cv_early_stop_max_50pct_clamped_no_screening():
+    # Attack: unstable CV would get early screening_pass with loose early-stop limit.
+    gate = evaluate_cv_gate(
+        decode_rates=[100.0, 110.0, 90.0],  # CV 10% > 2.5%
+        prefill_rates=[500.0, 520.0, 480.0],  # CV 4% > 2.5%
+        prefix_states=[PREFIX_INCREMENTAL] * 3,
+        variant=GateVariant.ACCEPTANCE_B,
+        replicates_min=3,
+        replicates_max=5,
+        completed_rounds=3,
+        cv_early_stop_max=0.50,  # attempted override
+    )
+    assert gate.status != STATUS_SCREENING_PASS
+    assert gate.status == STATUS_INCOMPLETE  # not stable enough for early stop, can continue
+    assert gate.can_stop_early is False
+    assert "cv_early_stop_max_above_audit_ceiling_clamped" in gate.reasons
+
+
+def test_completed_rounds_too_low_blocks_pass_and_screening():
+    # 5 stable runs present, but completed_rounds claims only 2 complete rounds.
+    gate = evaluate_cv_gate(
+        decode_rates=[100.0, 101.0, 99.0, 100.0, 100.0],
+        prefill_rates=[500.0, 501.0, 499.0, 500.0, 500.0],
+        prefix_states=[PREFIX_INCREMENTAL] * 5,
+        variant=GateVariant.ACCEPTANCE_B,
+        replicates_min=5,
+        replicates_max=5,
+        completed_rounds=2,  # too low / inconsistent
+    )
+    assert gate.status == STATUS_INCOMPLETE
+    assert gate.acceptance_eligible is False
+    assert gate.can_stop_early is False
+    assert "incomplete_replicate_round" in gate.reasons
+    assert "gate_blocked_incomplete_round" in gate.reasons
+
+
+def test_should_stop_adaptive_rejects_incomplete_rounds():
+    gate = evaluate_cv_gate(
+        decode_rates=[100.0, 101.0, 99.0, 100.0, 100.0],
+        prefill_rates=[500.0, 501.0, 499.0, 500.0, 500.0],
+        prefix_states=[PREFIX_INCREMENTAL] * 5,
+        variant=GateVariant.ACCEPTANCE_B,
+        replicates_min=5,
+        replicates_max=5,
+        completed_rounds=5,
+    )
+    assert gate.status == STATUS_PASS
+    # But caller claims only 2 completed rounds -> must not stop.
+    assert should_stop_adaptive(gate, completed_rounds=2, replicates_min=5, replicates_max=5) is False
+    assert should_stop_adaptive(gate, completed_rounds=5, replicates_min=5, replicates_max=5) is True
+
+
+def test_gate_result_carries_attempt_and_diagnostic_fields():
+    gate = evaluate_cv_gate(
+        decode_rates=[100.0, 110.0, 90.0],
+        prefill_rates=[500.0, 505.0, 495.0],
+        prefix_states=[PREFIX_INCREMENTAL] * 3,
+        variant=GateVariant.ACCEPTANCE_B,
+        replicates_min=3,
+        replicates_max=5,
+        completed_rounds=3,
+        attempt_index=1,
+        attempt_nonces=("nonce-a", "nonce-b"),
+        diagnostic_median=100.0,
+    )
+    assert gate.attempt_index == 1
+    assert gate.attempt_nonces == ("nonce-a", "nonce-b")
+    assert gate.diagnostic_median == pytest.approx(100.0)
+    assert gate.diagnostic_median_only is True  # incomplete => median only diagnostic
+    assert gate.status == STATUS_INCOMPLETE
+
+
+def test_cascade_decision_carries_attempt_fields():
+    d = decide_after_stage_failure(
+        stages=["S1", "S2", "S3"], failed_stage="S2", attempt_index=0,
+        attempt_nonces=("nonce-a",))
+    # attempt_index reflects the attempt that failed (caller-owned); decision carries it through.
+    assert d.attempt_index == 0
+    assert d.attempt_nonces == ("nonce-a",)
