@@ -1,0 +1,167 @@
+# SMART-RUN contract
+
+Contract for the `smart-run/1` protocol and its supporting steps. The source of
+truth is `bundles/memory/betterbench-acceleration-audit-opus.md` (§BBA-1 to
+§BBA-10); this document states the implemented rules without inventing
+benchmark numbers. Mock tests prove wiring and honesty rules, not GPU
+performance.
+
+## Chain and commands
+
+1. **Plan** — `cell_plan.plan_cells()` / `betterbench plan` (read-only): groups
+   cells by load key, rotates cells inside a group, places control cells at
+   start and end, preserves ABBA blocks, and rejects inadmissible buffered
+   cells with a reason. No engine start/stop, SSH or systemctl.
+2. **Calibration** — `betterbench smart-run --calibrate-only` (BBA-5): warmup,
+   then cold 4k and 16k prefill probes with 128 output tokens; rates come only
+   from engine `timings`, probes never enter `sessions[]` or `cells[]`.
+3. **Run** — `betterbench smart-run` (BBA-3/-4): growing loop emitting one
+   `smart-run/1` document (`run` → `sessions[]` → `measurements[]`, plus
+   `cells[]` at the root). Checkpoint per completed session (BBA-6).
+4. **Resume** — `--resume` after an interrupt/timeout: only with equal profile
+   hash, model, endpoint, binary SHA-256 and pack SHA-256; missing identity
+   refuses resume. A fresh warmup runs first and `run.resumed` is `true`.
+5. **Validation** — `validate_smart_run(doc)` returns a list of defects;
+   `[]` means valid.
+
+## Tier profiles
+
+Strict loader (`smart_profile.py`): unknown keys and a missing rationale are
+errors; `Config.load()` is unchanged. Profile `ple_io` defaults to `direct`
+for solo references; it declares the serve mode only and does not prove the
+loader read path.
+
+| Profile | Stages | Output tokens | Replicates |
+|---|---:|---:|---:|
+| compact | 1k, 4k, 16k | 256 | 5 |
+| standard | 1k, 4k, 16k, 64k | 512 | 5 |
+| full | 1k, 4k, 16k, 64k, 250k | 1024 | 3 to 5 |
+
+`replicates_max: 1` is allowed and sets the CV gate to `not_supplied`.
+`request_timeout_s` in the configs (600/900/1200 s) is an uncalibrated
+assumption; the run gate requires `request_timeout_s > 2 × longest expected
+TTFT` from calibration. Parity corpora and their output limits are untouched.
+
+## States and statuses
+
+- `engine_state`: `first_after_load` | `process_warm` | `unknown`
+- `prefix_state`: `cold` | `incremental` | `not_reused` | `unknown`
+- `storage_state`: `verified_warm` | `unverified` | `unknown`
+- Cell/gate status: `pass`, `screening_pass`, `smoke_only`, `not_supplied`,
+  `fail`, `incomplete`, `aborted`, `not_attempted_upstream_invalid`
+- Thermal label: `warm_verified` or `unknown thermal state`
+
+A missing value is `null` plus an entry in `missing[]`; it is never zero or
+estimated from client clocks. `RC-fill` is per cell only the literal
+`not_supplied_until_basalt_change`; a cumulative number may exist at most once
+under `run`. PLE-hot is only a snapshot (`pre`/`post`/`delta`,
+`scope: "snapshot"`); without `pre`, `delta` stays empty.
+
+## Loop and evidence rules
+
+- Loop order is fixed: replicate (outer) → category (middle, rotated one
+  position per replicate) → stage (inner, ascending).
+- Each `(replicate, category)` session gets its own nonce, so S1 is
+  prefix-cold even on a warm engine. Assistant replies are replayed
+  byte-for-byte on the next turn.
+- Target growth aims at the stage context target; deviation above 5 % marks
+  the measurement `context_off_target`.
+- Prefix proof: S1 is `cold` only when `cache_n == 0` (non-zero is the
+  `anomaly_s1_prefix_reuse` status); from S2, `incremental` only when
+  `cache_n >= 0.95 × prompt_tokens of the previous stage`, below that
+  `not_reused`, without `cache_n` `unknown`.
+- Prefill rate column: S1 uses `prefill_tps`; S2+ uses
+  `incremental_prefill_tps` for the new `prompt_n` part, never
+  `prefill_16k_tps` or `prefill_64k_tps`.
+- Warm proof: same engine instance ID (canonical `pid:<pid>@<start_time>`
+  from the server adapter) and at least 2 warmup passes whose last two decode
+  rates differ by at most 5 %; otherwise `unknown` / `unknown thermal state`.
+  ARC/pagecache evidence alone never proves a warm engine.
+- CV: sample CV (`ddof=1`) per metric over replicates of one cell, separately
+  for decode and prefill rate; all replicates must share one `prefix_state`.
+  Acceptance requires ≥5 runs and CV ≤5 %; early stop before 5 only when both
+  CV ≤2.5 %; 3 stable runs yield `screening_pass`, never `pass`.
+- Cascade: a failed stage marks higher stages of the session
+  `not_attempted_upstream_invalid`; one retry with a new nonce from S1 is
+  visible with both attempts; engine crash stops with `aborted`.
+
+## Formulas (calibration)
+
+From engine `timings` only, per probe:
+`prefill_s = prompt_n / prompt_per_second`,
+`decode_s = predicted_ms / 1000` (or `predicted_n / predicted_per_second`),
+`fixed_s = wall_s − prefill_s − decode_s`.
+Across probes:
+`prefill_tps = Σ prompt_n / Σ prefill_s`,
+`decode_tps = Σ predicted_n / Σ decode_s`,
+`fixed_s = max(0, mean(fixed_s))`.
+Per stage: `estimated_s = fixed_s + target / prefill_tps + output_tokens / decode_tps`.
+Total: sum of stages × replicates × categories. Fixed cost is never scaled by
+a rate; stages above the largest calibrated context (16k) are marked
+`extrapolated: true`. Missing timings yield `estimate_unavailable`. An
+estimate above `--max-minutes` starts no session (no silent trimming); the
+estimate is re-computed after each calibration stage.
+
+## Buffered discipline
+
+Two axes are recorded separately: serve `--ple-io buffered|direct|ram`, and
+the loader read path proven from the engine log (`using OS page cache` or
+`O_DIRECT`; without the log line the path is `unknown`, not `direct`).
+
+Buffered is allowed only for buffered-entitled topics (`ple_io_mode`,
+`statfs_direct`, `#5134`) or `buffered_entitled: true`, or with a complete
+`buffered_exception` naming `reason`, `task_id`, `cells` (named cells only)
+and a non-expired `expires_at`. A topic is required; rejected cells are
+reported with a reason and never silently removed. This discipline applies to
+buffered topics/cells only and is not a justification for buffered runs
+elsewhere. A non-buffered cell that the loader heuristic still loads buffered
+gets `loader_path_violation`; its load time is invalid, and decode values are
+usable only when all arms had the same loader path.
+
+## Tool rule boundaries (BBA-10)
+
+Each cell has exactly one `tool`. BetterBench answers HTTP, context and peer
+questions; `basalt-bench` answers native window times and upstream
+comparisons. Both together require `tool_comparison: true`, a separate load
+per tool and a balanced alternating category order; odd category counts or a
+missing swap are rejected. Otherwise the document states
+`tool_comparison_allowed: false`. This is not called "ABBA logic"; the two
+tools cannot share one warm engine.
+
+## Peer boundaries (BBA-11)
+
+- `summary.agg_output_tps` is `sum(completion_tokens) / common wall seconds`
+  (first request start to last request end), never the engine-timing ratio.
+- `summary.engine_mean_single_request_rate_tps` is the engine-timing ratio
+  `1000 × Σ predicted_n / Σ predicted_ms`: a mean single-request rate, **not**
+  aggregate throughput (the definition field
+  `engine_mean_single_request_rate_definition` travels with the output).
+- Scaling requires the same `pair_id`, stage, valid cells, the slot rule, and
+  identical `template_sha256` and `parameters` between candidate and baseline.
+  Missing or differing compatibility fields refuse scaling with a reason; no
+  defaults are invented.
+- `queue_slots` models max-queue and is not inferred: before a real Ada peer
+  run, `--max-queue 2` must be supplied explicitly as `queue_slots: 2` in the
+  target, otherwise the queueing check sees only running slots.
+- BBA-11 evidence so far is mock-only; real two-host/GPU runs are still open
+  and peer execution belongs to the Task 107/108 gate.
+
+## Limits
+
+- Mock-only tests (`tests/test_smart_run_e2e.py`) prove the chain wiring,
+  checkpoint resume and validator; they are no GPU measurement and no
+  acceptance result.
+- Open before the first acceptance smart-run: `attempt_index` is still hard
+  coded to `0`; the cascade/repeat-session path with a new nonce (BBA-4) is not
+  implemented yet and needs its own gate decision.
+- `cell_plan.py` takes planner-native cells (`topic` plus 9 load-key fields).
+  Translating `smart-run/1` cells to planner input is not implemented because
+  `smart-run/1` cells carry `category`/`stage`, not `topic`; callers must
+  supply planner-native cells.
+- Incremental prefill is a separate measure and cannot feed the cold-prefill
+  community export (`cache_n == 0` is required there). Export (`BBA-15`) is
+  blocked; the provenance-gate connection (`BBA-14`) is not part of this
+  branch.
+- Calibration stages above 16k are extrapolated until real stages complete.
+  Real runs still need adapter warm/identity evidence, measured fixed costs,
+  and the G1/G2/G2b gates before acceptance claims.

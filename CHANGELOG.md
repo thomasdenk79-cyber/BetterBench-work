@@ -4,6 +4,11 @@
 
 ### Added
 
+- **Smart-run end-to-end mock test and contract documentation (BBA-13).**
+  `tests/test_smart_run_e2e.py` walks the mock-only chain plan → calibration →
+  compact smart-run → interrupt → resume → `validate_smart_run()` without
+  GPU claims; `docs/SMART-RUN.md` documents states, formulas, tier profiles,
+  buffered discipline, tool-rule boundaries and limits.
 - **Measurement provenance (results schema 3).** Fresh results carry a
   `measurement` block (timing source, tokenization source per run, and the
   comparability caveat), a full 64-hex `corpus_hash` over the corpus content
