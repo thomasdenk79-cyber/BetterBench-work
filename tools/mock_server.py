@@ -37,7 +37,10 @@ def make_handler(ttft_ms: float, itl_ms: float, tokens: int, max_ctx: int = 0, *
                  timings_prefix_reuse: bool = False,
                  timings_cache_n: int | None = None,
                  timings_prompt_n: int | None = None,
-                 timings_prefill_tps: float | None = None):
+                 timings_prefill_tps: float | None = None,
+                 no_done: bool = False,
+                 hang_after_chunks: int = 0,
+                 hang_s: float = 0.0):
     """Build the request handler.
 
     Beyond the fixed-timing defaults (one token per chunk, which is what the
@@ -277,6 +280,13 @@ def make_handler(ttft_ms: float, itl_ms: float, tokens: int, max_ctx: int = 0, *
                         pass
                     self.close_connection = True
                     return
+                if hang_after_chunks and chunk_i >= hang_after_chunks:
+                    self.wfile.flush()
+                    # Simulate a non-terminating / stuck stream: keep the
+                    # connection open without [DONE] so the client times out.
+                    time.sleep(max(0.0, hang_s))
+                    self.close_connection = True
+                    return
                 if emitted < n and not held:
                     gap = itl_ms * k * max(1, burst)
                     if stall_every and chunk_i % stall_every == 0:
@@ -327,7 +337,8 @@ def make_handler(ttft_ms: float, itl_ms: float, tokens: int, max_ctx: int = 0, *
             if timings_out is not None:
                 last["timings"] = timings_out
             sse(last)
-            self.wfile.write(b"data: [DONE]\n\n")
+            if not no_done:
+                self.wfile.write(b"data: [DONE]\n\n")
             self.wfile.flush()
             self.close_connection = True
 
