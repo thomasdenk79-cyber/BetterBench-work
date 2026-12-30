@@ -1237,6 +1237,8 @@ def test_stream_chat_sync_missing_done_no_timings_is_none(server):
     res = stream_chat_sync(url, "mock", [{"role": "user", "content": "hi"}],
                            max_tokens=8, temperature=0.0, timeout=10.0)
     # Stream ended without [DONE]; timings were never sent -> must stay None.
+    # Clean EOF with chunks/finish_reason is still a completed stream (ok=True).
+    assert res.ok
     assert res.timings is None
     assert res.as_dict()["timings"] is None
 
@@ -1248,9 +1250,94 @@ def test_stream_chat_sync_missing_done_preserves_seen_timings(server):
                  no_done=True)
     res = stream_chat_sync(url, "mock", [{"role": "user", "content": "hi"}],
                            max_tokens=8, temperature=0.0, timeout=10.0)
+    # Clean EOF without [DONE] with real chunks is ok=True (code semantics).
+    assert res.ok
     # Real seen timings must survive EOF-without-DONE; no fields invented.
     assert res.timings == {"prompt_ms": 7.0, "predicted_ms": 3.0}
     assert set(res.timings.keys()) == {"prompt_ms", "predicted_ms"}
+
+
+def _run_single_sse_json_test(payload_chunks):
+    """Serve one SSE stream with arbitrary JSON chunks; return stream_chat_sync result."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            self.rfile.read(length)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            for obj in payload_chunks:
+                self.wfile.write(
+                    ("data: " + json.dumps(obj) + "\n\n").encode("utf-8"))
+                self.wfile.flush()
+            self.wfile.write(b"data: [DONE]\n\n")
+            self.wfile.flush()
+
+        def log_message(self, *args):
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        base = f"http://127.0.0.1:{srv.server_address[1]}/v1"
+        return stream_chat_sync(
+            base, "mock", [{"role": "user", "content": "hi"}],
+            max_tokens=8, temperature=0.0, timeout=10.0)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        t.join(timeout=5)
+
+
+def test_stream_chat_sync_sse_error_with_timings_same_chunk_preserves_timings():
+    """Glimmer edge: error and timings in the SAME SSE chunk."""
+    res = _run_single_sse_json_test([{
+        "choices": [{"delta": {"content": "hi"}, "finish_reason": None}],
+        "timings": {"prompt_ms": 12.5, "predicted_ms": 4.0},
+        "error": {"type": "server_error", "message": "boom same chunk"},
+    }])
+    assert not res.ok
+    assert "SSE error event" in (res.error or "")
+    assert "boom same chunk" in res.error
+    # Code semantics (client.py): timings are merged before the error return.
+    assert res.timings == {"prompt_ms": 12.5, "predicted_ms": 4.0}
+    assert res.as_dict()["timings"] == {"prompt_ms": 12.5, "predicted_ms": 4.0}
+
+
+def test_stream_chat_sync_sse_error_without_timings_is_none():
+    """Glimmer edge: SSE error without any timings field -> honest None."""
+    res = _run_single_sse_json_test([{
+        "error": {"type": "server_error", "message": "boom no timings"},
+    }])
+    assert not res.ok
+    assert "SSE error event" in (res.error or "")
+    assert res.timings is None
+    assert res.as_dict()["timings"] is None
+
+
+def test_stream_chat_sync_multi_chunk_no_done_merges_last_non_none(server):
+    """Hy41 edge: multiple timings chunks plus missing [DONE] keep merge/N-One rules."""
+    url = server(
+        tokens=4,
+        no_done=True,
+        timings_by_chunk={
+            1: {"prompt_ms": 5.0, "predicted_ms": 1.0, "decode_windows": 2},
+            2: {"prompt_ms": None, "predicted_ms": 7.0, "decode_windows": 0},
+        },
+    )
+    res = stream_chat_sync(url, "mock", [{"role": "user", "content": "hi"}],
+                           max_tokens=4, temperature=0.0, timeout=10.0)
+    assert res.ok
+    # Later non-None wins (including 0); explicit None does not delete.
+    assert res.timings == {
+        "prompt_ms": 5.0,
+        "predicted_ms": 7.0,
+        "decode_windows": 0,
+    }
 
 
 def test_stream_chat_sync_broken_stream_no_timings_is_none(server):
