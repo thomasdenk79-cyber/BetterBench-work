@@ -147,26 +147,34 @@ def _fsync_dir(directory: Path) -> None:
         os.close(fd)
 
 
-def append_session(path: str | Path, session: dict, identity: dict) -> None:
-    """Append one completed session as a single JSON line, flush + fsync.
+def append_session_timed(path: str | Path, session: dict,
+                         identity: dict) -> float:
+    """Append one completed session; return non-negative persist time in ms.
 
     When the checkpoint file is newly created, its directory entry is fsynced
     once as well; otherwise a crash could lose the filename even though the
     file data was fsynced, breaking the "crash costs at most the running
     session" guarantee for session 1.
     """
+    import time
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
     created = not p.exists()
     record = {"identity": identity, "session": session}
     line = json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n"
+    t_start = time.perf_counter()
     with open(p, "a", encoding="utf-8") as f:
         f.write(line)
         f.flush()
         os.fsync(f.fileno())
     if created:
         _fsync_dir(p.parent)
+    return max(0.0, (time.perf_counter() - t_start) * 1000.0)
 
+
+def append_session(path: str | Path, session: dict, identity: dict) -> None:
+    """Append one completed session as a single JSON line, flush + fsync."""
+    append_session_timed(path, session, identity)
 
 def read_checkpoint(path: str | Path) -> tuple[list[dict], list[str], dict | None]:
     """Read complete sessions, warnings and the stored identity.

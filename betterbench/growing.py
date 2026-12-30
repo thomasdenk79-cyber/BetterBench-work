@@ -247,6 +247,8 @@ async def run_growing(endpoint: str, model: str, stages: list[int],
                       pack_sha256: str | None = None,
                       checkpoint_path: str | Path | None = None,
                       resume: bool = False,
+                      measure_client_overhead: bool = False,
+                      sampler=None,
                       rng: random.Random | None = None,
                       log=None) -> dict:
     """Run the BBA-3 growing loop and return a ``smart-run/1`` document."""
@@ -325,6 +327,18 @@ async def run_growing(endpoint: str, model: str, stages: list[int],
         },
         "resumed": resumed,
     }
+    if measure_client_overhead:
+        sampler_overhead = None
+        if sampler is not None:
+            try:
+                sampler_overhead = sampler.summary().get("overhead")
+            except Exception:
+                sampler_overhead = None
+        doc["run"]["client_overhead"] = {
+            "sampler_overhead": sampler_overhead,
+            "render_ms": None,
+        }
+    prev_end_mono: float | None = None
 
     for replicate in range(1, replicates + 1):
         for category in rotated_categories(cats, replicate):
@@ -368,7 +382,10 @@ async def run_growing(endpoint: str, model: str, stages: list[int],
                 messages.append({"role": "user", "content": body})
                 request_chars = _content_chars(messages)
 
-                start_ms = time.monotonic() * 1000.0
+                req_start_mono = time.monotonic()
+                start_ms = req_start_mono * 1000.0
+                between_ms = (max(0.0, (req_start_mono - prev_end_mono) * 1000.0)
+                              if prev_end_mono is not None else None)
                 result = await stream_chat(
                     endpoint, model, list(messages),
                     max_tokens=output_tokens, temperature=temperature,
@@ -377,8 +394,12 @@ async def run_growing(endpoint: str, model: str, stages: list[int],
                     prompt_id=f"{session_id}-{label}",
                     extra_body=extra_body, timeout=timeout, api_key=api_key,
                     capture_text=True,
+                    **({"measure_overhead": True}
+                       if measure_client_overhead else {}),
                 )
-                end_ms = max(start_ms, time.monotonic() * 1000.0)
+                req_end_mono = time.monotonic()
+                prev_end_mono = req_end_mono
+                end_ms = max(start_ms, req_end_mono * 1000.0)
 
                 if not result.ok:
                     reason = ("context_limit"
@@ -484,6 +505,10 @@ async def run_growing(endpoint: str, model: str, stages: list[int],
                     "missing": sorted(missing),
                     rate_col: prefill_rate,
                 }
+                if measure_client_overhead:
+                    ov = dict(getattr(result, "client_overhead", None) or {})
+                    ov["between_requests_ms"] = between_ms
+                    measurement["client_overhead"] = ov
                 measurements.append(measurement)
                 all_measurements.append(measurement)
 
@@ -504,10 +529,19 @@ async def run_growing(endpoint: str, model: str, stages: list[int],
             }
             if stopped is not None:
                 session["stopped"] = stopped
-            sessions.append(session)
             if checkpoint_path is not None:
                 # Only after the whole session finished; never mid-request.
-                checkpoint_mod.append_session(checkpoint_path, session, identity)
+                if measure_client_overhead:
+                    persist_ms = checkpoint_mod.append_session_timed(
+                        checkpoint_path, session, identity)
+                    session["client_overhead"] = {
+                        "persist_ms": persist_ms,
+                        "render_ms": None,
+                    }
+                else:
+                    checkpoint_mod.append_session(
+                        checkpoint_path, session, identity)
+            sessions.append(session)
 
     doc["sessions"] = sessions
 

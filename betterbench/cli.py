@@ -564,6 +564,7 @@ def cmd_smart_run(args):
             pack_sha256=args.pack_sha256,
             checkpoint_path=checkpoint_path,
             resume=args.resume,
+            measure_client_overhead=args.measure_client_overhead,
         ))
     except checkpoint_mod.ResumeRefused as e:
         sys.exit(str(e))
@@ -814,6 +815,8 @@ def main(argv=None):
                          "(default: beside --out)")
     sr.add_argument("--resume", action="store_true",
                     help="resume a run from its checkpoint when identity matches")
+    sr.add_argument("--measure-client-overhead", action="store_true",
+                    help="record client-side overhead timings per request")
     sr.add_argument("--calibrate-only", action="store_true",
                     help="run calibration probes and write the estimate only")
     sr.add_argument("--max-minutes", type=float, default=None,

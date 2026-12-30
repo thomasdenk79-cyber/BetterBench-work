@@ -272,6 +272,10 @@ class RunResult:
     # through unchanged when present. None = not provided. Not interpreted,
     # not normalised, not derived from client clocks.
     timings: dict | None = None
+    # Optional client-side overhead measurements (BBA-7). None unless the
+    # caller explicitly requests them via ``measure_overhead=True``. Never
+    # mixed into server/engine timings and never used to adjust TTFT.
+    client_overhead: dict | None = None
 
     @property
     def itl_ms(self) -> list[float]:
@@ -488,13 +492,27 @@ def _json_headers(api_key: str | None) -> dict[str, str]:
     return {"Accept": "application/json", **_auth_headers(api_key)}
 
 
+CLIENT_OVERHEAD_FIELDS = (
+    "serialize_ms", "connect_ms", "response_headers_ms", "persist_ms",
+    "between_requests_ms", "render_ms", "sampler_overhead",
+)
+
+
+def _elapsed_ms(start: float, end: float | None = None) -> float:
+    """Non-negative elapsed milliseconds, clamped for clock granularity."""
+    if end is None:
+        end = time.perf_counter()
+    return max(0.0, (end - start) * 1000.0)
+
+
 def stream_chat_sync(base_url: str, model: str, messages: list[dict], *,
                      max_tokens: int, temperature: float, top_p: float = 0.95,
                      top_k: int | None = 20, seed: int | None = None,
                      category: str = "", prompt_id: str = "",
                      extra_body: dict | None = None,
                      timeout: float = 600.0, api_key: str | None = None,
-                     capture_text: bool = False) -> RunResult:
+                     capture_text: bool = False,
+                     measure_overhead: bool = False) -> RunResult:
     """One streamed request, timed. With `capture_text` the streamed *content*
     (never the reasoning deltas — an agent replays messages, not thoughts)
     arrives as `res.text` for the caller to replay; see RunResult.as_dict."""
@@ -504,6 +522,10 @@ def stream_chat_sync(base_url: str, model: str, messages: list[dict], *,
                              temperature=temperature, top_p=top_p, top_k=top_k,
                              seed=seed, extra_body=extra_body)
     res = RunResult(ok=False, category=category, prompt_id=prompt_id)
+    overhead: dict | None = None
+    if measure_overhead:
+        overhead = {name: None for name in CLIENT_OVERHEAD_FIELDS}
+        res.client_overhead = overhead
     ConnCls = (http.client.HTTPSConnection if u.scheme == "https"
                else http.client.HTTPConnection)
     conn = ConnCls(u.hostname, u.port or (443 if u.scheme == "https" else 80),
@@ -516,9 +538,23 @@ def stream_chat_sync(base_url: str, model: str, messages: list[dict], *,
     t0 = time.perf_counter()
     try:
         path = u.path + (("?" + u.query) if u.query else "")
-        conn.request("POST", path, json.dumps(payload),
-                     _stream_headers(api_key))
-        resp = conn.getresponse()
+        if overhead is not None:
+            # t0 stays above: serialize/connect/header timings are measured
+            # inside the existing window and never shift the TTFT origin.
+            t_ser = time.perf_counter()
+            body = json.dumps(payload)
+            overhead["serialize_ms"] = _elapsed_ms(t_ser)
+            t_conn = time.perf_counter()
+            conn.connect()
+            overhead["connect_ms"] = _elapsed_ms(t_conn)
+            conn.request("POST", path, body, _stream_headers(api_key))
+            t_hdr = time.perf_counter()
+            resp = conn.getresponse()
+            overhead["response_headers_ms"] = _elapsed_ms(t_hdr)
+        else:
+            conn.request("POST", path, json.dumps(payload),
+                         _stream_headers(api_key))
+            resp = conn.getresponse()
         if resp.status != 200:
             res.error = f"HTTP {resp.status}: {resp.read()[:300].decode('utf-8','replace')}"
             return res
