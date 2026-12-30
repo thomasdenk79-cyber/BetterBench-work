@@ -19,10 +19,8 @@ def _ok_result(*, decode_tps=10.0, ttft_ms=5.0):
     r.decode_tps = decode_tps
     r.ttft_ms = ttft_ms
     r.decode_wall_ms = 1000.0
-    r.wall_s = 1.0
     r.n_chunks = 8
     r.update_gaps_ms = [10.0] * 7
-    r.itl_ms = [10.0] * 7
     r.completion_tokens = 8
     r.prompt_tokens = 4
     return r
@@ -198,14 +196,15 @@ def test_abba_extended_significance_only_full_preplanned(monkeypatch):
     assert res["summary"]["significant"] is None
     assert "Multiple looks" in res["extension"]["multiple_testing_note"]
 
-    # full preplanned count, stable positive diffs => eligible
+    # full preplanned count reached (CI stayed wide after 2 cycles) => eligible.
     calls["n"] = 0
+    seq2 = [_fake_cycle(2.0), _fake_cycle(2.1), _fake_cycle(1.9)]
     async def fake_abba2(*a, **k):
-        i = calls["n"]; calls["n"] += 1; return seq[i]
+        i = calls["n"]; calls["n"] += 1; return seq2[i]
     monkeypatch.setattr("betterbench.runner.abba_ab", fake_abba2)
     res2 = asyncio.run(abba_ab_extended(
         "ea", "eb", "m", {"cat1": [_prompt()]},
-        Config(warmup=0, abba_repetitions=1, conf=0.95, target_mde_pct=0.0001),
+        Config(warmup=0, abba_repetitions=1, conf=0.95, target_mde_pct=0.5),
         log=lambda *a: None, max_cycles=3))
     assert res2["extension"]["cycles_run"] == 3
     assert res2["extension"]["stopped_early"] is False

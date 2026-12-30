@@ -92,6 +92,14 @@ class Config:
     # block one pass over the whole corpus, repeated ``abba_repetitions`` times
     # per block.  Order is fixed; interleaved paired A/B is untouched.
     abba_repetitions: int = 1
+    # BBA-12: blockwise ABBA extension. 1 = current behavior (one cycle, no CI).
+    # 2..3 = run up to N full A1/B1/B2/A2 cycles, stopping early only when the
+    # pre-set t-confidence interval over per-cycle B-A differences is narrow enough.
+    abba_max_cycles: int = 1
+    # CI width threshold (percentage points) for abba_max_cycles > 1.
+    # None => use target_mde_pct. Assumption (audit left threshold open): MDE is
+    # the smallest effect the operator cares about, so a CI wider than MDE is "unclear".
+    abba_ci_width_pct: float | None = None
 
     # misc
     timeout_s: float = 600.0
