@@ -983,21 +983,29 @@ def render_ab_markdown(ab: dict) -> str:
     return "\n".join(L)
 
 
+REPORT_DETAILS = ("full", "standard", "compact")
+
+
+def resolve_detail(results: dict, detail: str | None = None) -> str:
+    """Unified detail grade resolution: explicit arg, then run config, then
+    full (Owner report pattern; standard/compact are explicit reductions)."""
+    from .hardening import normalize_detail
+    d = detail or (results.get("config") or {}).get("report_detail") or "full"
+    return normalize_detail(d)
+
+
 def render_markdown(results: dict, detail: str | None = None,
                     source_path: str | None = None) -> str:
     """Render markdown with a hardening detail grade (full|standard|compact).
 
     Legacy envelopes without hardening keys keep their existing native report
     under the default ``full`` grade; fresh runs (machine/system/cold_warm/
-    engine_fields present) get the §1–§6 pattern followed by the native
-    BetterBench sections. ``standard`` renders §3+§4+§6 and ``compact`` only
-    the §4 core rows plus the full-report pointer.
+    engine_fields present) get the native BetterBench sections plus the §1–§6
+    pattern. ``standard`` renders §3+§4+§6 and ``compact`` only the §4 core
+    rows plus the full-report pointer.
     """
-    from .hardening import (hardening_present, normalize_detail,
-                            render_hardening_markdown)
-    resolved = detail or (results.get("config") or {}).get(
-        "report_detail") or "full"
-    resolved = normalize_detail(resolved)
+    from .hardening import hardening_present, render_hardening_markdown
+    resolved = resolve_detail(results, detail)
     if resolved == "full" and not hardening_present(results):
         return _render_native_markdown(results)
     hard = render_hardening_markdown(results, resolved, source_path=source_path)

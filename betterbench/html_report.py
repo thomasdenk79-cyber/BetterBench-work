@@ -697,13 +697,15 @@ def render_document(sections: dict) -> str:
     return page
 
 
-def render_html(results: dict, detail: str | None = None) -> str:
-    from .hardening import (hardening_present, normalize_detail,
+def render_html(results: dict, detail: str | None = None,
+                source_path: str | None = None) -> str:
+    from .hardening import (hardening_present,
                             render_hardening_markdown)
-    resolved = normalize_detail(
-        detail or (results.get("config") or {}).get("report_detail") or "full")
+    from .report import resolve_detail
+    resolved = resolve_detail(results, detail)
     if resolved != "full":
-        md = render_hardening_markdown(results, resolved)
+        md = render_hardening_markdown(results, resolved,
+                                       source_path=source_path)
         title = _esc(f'BetterBench — {results.get("env", {}).get("model", "run")}'
                      f' ({resolved})')
         return ("<!doctype html><html><head><meta charset=\"utf-8\">"

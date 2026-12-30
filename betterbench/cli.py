@@ -27,7 +27,7 @@ from .runner import concurrency_sweep, paired_ab, prefill_sweep, single_stream
 from .multiturn import cache_sweep, multiturn_descriptor
 from .prefill import prefill_descriptor
 from .runs import allocate_run_dir, betterbench_home, RUNS_SUBDIR
-from .sampler import SystemSampler
+from .sysmetrics import SystemSampler
 from . import update
 
 
@@ -79,8 +79,9 @@ def _load(cfg_path, overrides: dict) -> Config:
         cfg.report_detail = normalize_detail(cfg.report_detail)
     except ValueError as e:
         sys.exit(str(e))
-    if not isinstance(cfg.sampler_interval_s, (int, float)) or cfg.sampler_interval_s < 0.1:
-        sys.exit("sampler_interval_s must be a number >= 0.1")
+    if (not isinstance(cfg.system_sample_interval_s, (int, float))
+            or cfg.system_sample_interval_s < 0.1):
+        sys.exit("system_sample_interval_s must be a number >= 0.1")
     return cfg
 
 
@@ -209,8 +210,10 @@ def cmd_run(args):
         "prefill_cacheable": args.prefill_cacheable or None,
         "chat_template_kwargs": args.chat_template_kwargs,
         "report_detail": args.report_detail,
-        "sampler_enabled": False if args.no_sampler else None,
-        "sampler_interval_s": args.sampler_interval,
+        "system_sampling": args.system_sampling,
+        "system_sample_interval_s": (args.system_sample_interval
+                                     if args.system_sample_interval is not None
+                                     else args.sampler_interval),
         **_phase_overrides(args),
     })
     phases = [name for name, field in PHASES.items() if getattr(cfg, field)]
@@ -318,8 +321,8 @@ def cmd_run(args):
     # one being measured.
     update.settle()
 
-    sampler = SystemSampler(interval_s=cfg.sampler_interval_s,
-                            enabled=cfg.sampler_enabled)
+    sampler = SystemSampler(interval=cfg.system_sample_interval_s,
+                            enabled=cfg.system_sampling)
     sampler.start()
     try:
         if cfg.run_single_stream:
@@ -344,8 +347,8 @@ def cmd_run(args):
                 cache_sweep(args.endpoint, args.model, cfg, max_ctx=max_ctx,
                             api_key=api_key))
     finally:
-        sampler.stop()
-    results["system"] = sampler.summary()
+        summary = sampler.stop()
+    results["system"] = summary
 
     # Persist which percentiles are under-sampled, so the report's footnote is
     # a recorded fact rather than a claim recomputed at render time.
@@ -390,7 +393,8 @@ def cmd_report(args):
     detail = normalize_detail(detail)
     if args.html:
         path = _html_path(args.results, args.out)
-        _atomic_write(path, render_html(results, detail=detail))
+        _atomic_write(path, render_html(results, detail=detail,
+                                        source_path=args.results))
         print(f"wrote {path}")
         print(f"    file://{path.resolve()}")
         return
@@ -567,16 +571,27 @@ def main(argv=None):
     r.add_argument("--note", action="append", type=_kv, metavar="KEY=VALUE",
                    help='free-form metadata recorded in results.json, e.g. --note image=v0.9.3 --note quant=mxfp4 --note tp=2. Repeatable. These are the details that decide whether two results are comparable at all, and there was no way to record them.')
     r.add_argument("--report-detail", choices=DETAILS, default=None,
-                   help="report detail grade: full (all sections), standard "
-                        "(§3+§4+§6), compact (§4 rows + full-report pointer)")
+                   help="report detail grade: full (all §1–§6 sections, default), "
+                        "standard (§3+§4+§6), compact (§4 rows + full-report "
+                        "pointer)")
     r.add_argument("--server-meta", default=None, metavar="JSON",
                    help="JSON file with server-adapter fields (host/guest_vm/"
                         "gpu0/driver_cuda/power_limit/pool_params/...) for the "
                         "machine block; missing fields stay 'not supplied'")
-    r.add_argument("--no-sampler", action="store_true",
-                   help="disable the background system sampler")
+    _sys = r.add_mutually_exclusive_group()
+    _sys.add_argument("--system-sampling", dest="system_sampling",
+                      action="store_true", default=None,
+                      help="sample client system metrics per phase (default on)")
+    _sys.add_argument("--no-system-sampling", dest="system_sampling",
+                      action="store_false", default=None,
+                      help="disable the background system sampler")
+    _sys.add_argument("--no-sampler", dest="system_sampling",
+                      action="store_false", default=None, help=argparse.SUPPRESS)
+    r.add_argument("--system-sample-interval", type=float, default=None,
+                   metavar="SEC",
+                   help="system sampler poll interval (default 1.0 s)")
     r.add_argument("--sampler-interval", type=float, default=None,
-                   metavar="SEC", help="system sampler poll interval (default 1.0)")
+                   metavar="SEC", help=argparse.SUPPRESS)
     r.add_argument("--out", default=None,
                    help="explicit output path; default: a versioned directory "
                         "under $BETTERBENCH_HOME (default ~/.betterbench)/runs/ — "
@@ -589,7 +604,8 @@ def main(argv=None):
     rep = sub.add_parser("report", help="render a results.json as markdown", parents=[common])
     rep.add_argument("results"); rep.add_argument("--out")
     rep.add_argument("--report-detail", choices=DETAILS, default=None,
-                     help="report detail grade: full | standard | compact")
+                     help="report detail grade: full | standard | compact "
+                          "(default: run config/report_detail, else full)")
     rep.add_argument("--html", action="store_true",
                      help="render the standalone HTML report instead of markdown")
     rep.set_defaults(func=cmd_report)

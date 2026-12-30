@@ -143,6 +143,7 @@ def analyze_cold_warm(results: dict) -> dict:
     cfg = results.get("config") or {}
     hits = _warm_hits(results)
     reasons: list[str] = []
+    contaminated_reasons: list[str] = []
     preconditions: dict[str, dict] = {}
 
     if results.get("single_stream"):
@@ -152,12 +153,15 @@ def analyze_cold_warm(results: dict) -> dict:
             "warmup": warmup, "required_warmup": 2, "met": ok_n,
         }
         if not ok_n:
-            reasons.append(
-                f"single_stream warmup={warmup!r} < 2 (warm precondition missing)")
+            msg = (f"single_stream warmup={warmup!r} < 2 "
+                   "(warm precondition missing)")
+            reasons.append(msg)
+            contaminated_reasons.append(msg)
         if cfg.get("unique_nonce") is True and hits.get("single_stream", 0):
-            reasons.append(
-                f"{hits['single_stream']} single_stream requests served from "
-                "prefix cache despite unique_nonce (cold-contaminated)")
+            msg = (f"{hits['single_stream']} single_stream requests served "
+                   "from prefix cache despite unique_nonce")
+            reasons.append(msg)
+            contaminated_reasons.append(msg)
 
     if results.get("prefill"):
         pw = cfg.get("prefill_warmup")
@@ -166,13 +170,16 @@ def analyze_cold_warm(results: dict) -> dict:
             "prefill_warmup": pw, "required_warmup": 2, "met": ok_n,
         }
         if not ok_n:
-            reasons.append(
-                f"prefill_warmup={pw!r} < 2 (warm precondition missing)")
+            msg = (f"prefill_warmup={pw!r} < 2 "
+                   "(warm precondition missing)")
+            reasons.append(msg)
+            contaminated_reasons.append(msg)
         cacheable = cfg.get("prefill_cacheable")
         if cacheable is not True and hits.get("prefill", 0):
-            reasons.append(
-                f"{hits['prefill']} prefill requests served from prefix cache "
-                "on an intended-cold sweep (cold-contaminated)")
+            msg = (f"{hits['prefill']} prefill requests served from prefix "
+                   "cache on an intended-cold sweep")
+            reasons.append(msg)
+            contaminated_reasons.append(msg)
         if cacheable is True:
             reasons.append(
                 "prefill_cacheable=true: prefill sweep deliberately measures a "
@@ -180,9 +187,10 @@ def analyze_cold_warm(results: dict) -> dict:
 
     if results.get("concurrency") and cfg.get("concurrency_multiturn") is not True:
         if hits.get("concurrency", 0) and cfg.get("unique_nonce") is True:
-            reasons.append(
-                f"{hits['concurrency']} concurrency requests served from "
-                "prefix cache despite unique_nonce (cold-contaminated)")
+            msg = (f"{hits['concurrency']} concurrency requests served from "
+                   "prefix cache despite unique_nonce")
+            reasons.append(msg)
+            contaminated_reasons.append(msg)
 
     server_verified = _truthy(_server_value(results, "warm_verified"))
     arc_state = _server_value(results, "arc_state")
@@ -198,8 +206,10 @@ def analyze_cold_warm(results: dict) -> dict:
             "source": "server_adapter",
             "arc_state": arc_state if arc_state is not None else MISSING,
         }
-        reasons.append("server adapter reports warm_verified=false "
-                       "(ARC/pagecache cold)")
+        msg = ("server adapter reports warm_verified=false "
+               "(ARC/pagecache cold)")
+        reasons.append(msg)
+        contaminated_reasons.append(msg)
     else:
         verification = {
             "status": "client_preconditions_only",
@@ -209,7 +219,7 @@ def analyze_cold_warm(results: dict) -> dict:
                      "from an HTTP client; requires a server-adapter field"),
         }
 
-    contaminated = any("cold-contaminated" in r for r in reasons)
+    contaminated = bool(contaminated_reasons)
     return {
         "definition": COLD_WARM_DEFINITION,
         "headline": "warm",
@@ -217,7 +227,7 @@ def analyze_cold_warm(results: dict) -> dict:
         "prefix_cache_hits": hits,
         "warm_verification": verification,
         "cold_contaminated": contaminated,
-        "contaminated_reasons": [r for r in reasons if "cold-contaminated" in r],
+        "contaminated_reasons": contaminated_reasons,
         "reasons": reasons,
         "cold": build_cold_block(results),
     }
@@ -349,8 +359,8 @@ def _gpu_cell(results: dict) -> str:
 def _system_section(results: dict) -> list[str]:
     system = results.get("system") if isinstance(results.get("system"), dict) else {}
     cw = results.get("cold_warm") or analyze_cold_warm(results)
-    out = ["## 2. System state per cell (mean during measurement)", "",
-           "| Cell | RAM free (GiB) | Swap / zram (GiB) | ARC (GiB) | "
+    out = ["## 2. System state per cell/phase (client, mean during measurement)", "",
+           "| Cell/phase | RAM free (GiB) | Swap / zram compr. (GiB) | ARC (GiB) | "
            "Load 1m | CPU % | IO read MB/s | IO write MB/s | PCIe/TB |",
            "|---|---:|---:|---:|---:|---:|---:|---:|---|"]
     if not system.get("enabled"):
@@ -372,7 +382,7 @@ def _system_section(results: dict) -> list[str]:
     for phase, agg in rows:
         mem = agg.get("mem_free_gib") or {}
         swap = agg.get("swap_used_gib") or {}
-        zram = agg.get("zram_used_gib") or {}
+        zram = agg.get("zram_compr_gib") or {}
         arc = agg.get("arc_gib") or {}
         load = agg.get("load1") or {}
         cpu = agg.get("cpu_pct") or {}
@@ -390,7 +400,7 @@ def _system_section(results: dict) -> list[str]:
         arc_txt = m(arc, 1)
         if arc.get("n") == 0:
             arc_txt = "—"
-        cold = phase in ("cold", "cold_first_prefill", "load", "run")
+        cold = phase in ("cold", "cold_first_prefill", "load")
         tag = f"{phase} ({'COLD' if cold else 'warm'})"
         if cw.get("cold_contaminated") and not cold:
             tag += " ⚠ cold_contaminated"
@@ -494,15 +504,47 @@ def _core_section(results: dict) -> list[str]:
                      and r.get("prompt_tokens") and r.get("ttft_ms"))
         return (tok / ttft_s) if ttft_s > 0 else None
 
+    STUFE_A_KEYS = ("ttft_p95", "tpot_p50_ms", "tpot_p95_ms",
+                    "ms_per_window", "passes_per_s", "pp_p95",
+                    "scaling_efficiency", "per_request_retention",
+                    "error_rate", "window_basis")
+
+    def _with_raw(row: dict, raw: dict | None) -> dict:
+        """Generic None-safe merge of a report row with its raw result row.
+
+        Stufe A fields (p95/TPOT/ms-window/passes-s/scaling) may be computed
+        by the row builder or already present in the raw row after merge; the
+        renderer reads whichever exists, never invents a value.
+        """
+        out = dict(row)
+        if isinstance(raw, dict):
+            for key in STUFE_A_KEYS:
+                if out.get(key) is None and raw.get(key) is not None:
+                    out[key] = raw.get(key)
+        return out
+
+    def _raw_by(rows_key: str, match_key: str, value):
+        for raw in results.get(rows_key) or []:
+            if isinstance(raw, dict) and raw.get(match_key) == value:
+                return raw
+        return None
+
+    def _a_val(row: dict, *keys):
+        for key in keys:
+            v = row.get(key)
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                return v
+        return None
+
     for r in single_rows(results):
         e = _engine_cells(results, "single_stream", eng)
         pre_tps = r.get("pp_tps_med")
         if pre_tps is None:
             pre_tps = _prefill_tps(r["category"])
-        ms_win = r.get("ms_per_window")
-        passes = r.get("passes_per_s")
-        ttft95 = r.get("ttft_p95")
-        tpot95 = r.get("tpot_p95_ms")
+        ms_win = _a_val(r, "ms_per_window")
+        passes = _a_val(r, "passes_per_s")
+        ttft95 = _a_val(r, "ttft_p95")
+        tpot95 = _a_val(r, "tpot_p95_ms", "tpot_p50_ms")
         out.append(
             f"| {cell} | TP1 solo | {r['category']} | "
             f"{_fmt_or_dash(pre_tps, 1) if pre_tps is not None else MISSING} | "
@@ -516,18 +558,46 @@ def _core_section(results: dict) -> list[str]:
     for d in prefill_rows(results):
         if d.get("skipped"):
             continue
+        raw = _raw_by("prefill", "target_depth", d.get("target_depth"))
+        d = _with_raw(d, raw)
         e = _engine_cells(results, "prefill", eng)
+        ms_win = _a_val(d, "ms_per_window")
+        passes = _a_val(d, "passes_per_s")
+        ttft95 = _a_val(d, "ttft_p95")
+        tpot95 = _a_val(d, "tpot_p95_ms", "tpot_p50_ms")
         out.append(
             f"| {cell} | warm | prefill ~{d['target_depth']} | "
-            f"{_fmt_or_dash(d.get('pp_med'), 1)} | — | {MISSING} | {MISSING} | "
-            f"{MISSING} | {MISSING} | {e['expert']} | {e['rc']} |")
+            f"{_fmt_or_dash(d.get('pp_med'), 1)} | — | "
+            f"{_fmt_or_dash(ms_win, 2) if ms_win is not None else MISSING} | "
+            f"{_fmt_or_dash(passes, 1) if passes is not None else MISSING} | "
+            f"{_fmt_or_dash(ttft95, 1) if ttft95 is not None else MISSING} | "
+            f"{_fmt_or_dash(tpot95, 2) if tpot95 is not None else MISSING} | "
+            f"{e['expert']} | {e['rc']} |")
         rows_added += 1
     for c in concurrency_rows(results):
+        raw = _raw_by("concurrency", "level", c.get("level"))
+        c = _with_raw(c, raw)
         e = _engine_cells(results, "concurrency", eng)
+        ms_win = _a_val(c, "ms_per_window")
+        passes = _a_val(c, "passes_per_s")
+        ttft95 = _a_val(c, "ttft_p95")
+        tpot95 = _a_val(c, "tpot_p95_ms", "tpot_p50_ms")
+        extra = []
+        scale = _a_val(c, "scaling_efficiency")
+        ret = _a_val(c, "per_request_retention")
+        if scale is not None:
+            extra.append(f"scale {scale:.2f}x")
+        if ret is not None:
+            extra.append(f"retain {ret:.2f}")
+        mode = f"C{c['level']}" + (f" ({', '.join(extra)})" if extra else "")
         out.append(
-            f"| {cell} | C{c['level']} | decode | — | "
-            f"{_fmt_or_dash(c.get('aggregate_decode_tps'), 1)} | {MISSING} | "
-            f"{MISSING} | {MISSING} | {MISSING} | {e['expert']} | {e['rc']} |")
+            f"| {cell} | {mode} | decode | — | "
+            f"{_fmt_or_dash(c.get('aggregate_decode_tps'), 1)} | "
+            f"{_fmt_or_dash(ms_win, 2) if ms_win is not None else MISSING} | "
+            f"{_fmt_or_dash(passes, 1) if passes is not None else MISSING} | "
+            f"{_fmt_or_dash(ttft95, 1) if ttft95 is not None else MISSING} | "
+            f"{_fmt_or_dash(tpot95, 2) if tpot95 is not None else MISSING} | "
+            f"{e['expert']} | {e['rc']} |")
         rows_added += 1
     if not rows_added:
         out.append(f"| {cell} | — | {MISSING} | {MISSING} | {MISSING} | "
@@ -537,6 +607,10 @@ def _core_section(results: dict) -> list[str]:
                "cannot observe or fields owned by Stufe A (Glimmer: p95/TPOT/"
                "ms/window/passes/s); they are read here when present and never "
                "estimated.*")
+    out.append("*Definitions: Expert-VRAM-Hit = share of expert lookups served "
+               "from VRAM in the window; PLE-RC Hit/Füll = row-cache hit share "
+               "and occupancy of capacity; only explicit server/adapter values "
+               "are accepted (never derived from HTTP timings).*")
     out.append("")
     return out
 
@@ -584,8 +658,22 @@ def _details_section(results: dict) -> list[str]:
         out.append(f"- System sampler: {MISSING} / disabled")
     out.append(f"- Parity output-hash / drift-control: {MISSING} "
                "(not readable by HTTP client; server adapter field)")
-    out.append("- ABBA run order across tools: see parallel protocol in the "
-               "hardening concept; ABBA CLI mode is owned by Stufe A (Glimmer)")
+    if results.get("mode") == "abba" or results.get("order") or results.get("blocks"):
+        out.append(f"- ABBA order: {results.get('order', MISSING)}")
+        for b in results.get("blocks") or []:
+            if not isinstance(b, dict):
+                continue
+            out.append(
+                f"  - block `{b.get('label', MISSING)}` side `{b.get('side', MISSING)}`: "
+                f"decode med {_fmt_or_dash(b.get('decode_tps_med'), 1)} t/s · "
+                f"TTFT p95 {_fmt_or_dash(b.get('ttft_p95'), 1)} ms · "
+                f"TPOT p50 {_fmt_or_dash(b.get('tpot_p50_ms'), 2)} ms · "
+                f"ms/window {_fmt_or_dash(b.get('ms_per_window'), 2)} · "
+                f"passes/s {_fmt_or_dash(b.get('passes_per_s'), 1)}")
+    else:
+        out.append("- ABBA run order across tools: see parallel protocol in the "
+                   "hardening concept; ABBA CLI mode is owned by Stufe A (Glimmer) "
+                   f"(no ABBA block in this results file: {MISSING})")
     out.append(f"- Raw paths: results JSON + HTML beside it; "
                f"cold first-prefill rows: {cw.get('cold', {}).get('first_prefill_status', MISSING)}")
     out.append("")

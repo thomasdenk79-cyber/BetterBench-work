@@ -11,8 +11,9 @@ from betterbench.engine_fields import (MISSING, extract_engine_fields,
 from betterbench.hardening import (analyze_cold_warm, build_cold_block,
                                    normalize_detail)
 from betterbench.machine import collect_machine
-from betterbench.report import render_markdown
-from betterbench.sampler import SystemSampler
+from betterbench.report import render_markdown, resolve_detail
+from betterbench.sysmetrics import (SystemSampler, parse_diskstats, snapshot,
+                                    summarise)
 
 
 def test_machine_block_separates_client_local_and_server_adapter():
@@ -36,24 +37,65 @@ def test_machine_block_separates_client_local_and_server_adapter():
 
 
 def test_sampler_collects_phases_overhead_and_missing_fields():
-    s = SystemSampler(interval_s=0.1)
+    s = SystemSampler(interval=0.1)
     s.start()
     s.set_phase("single_stream")
     time.sleep(0.25)
     s.set_phase("prefill")
     time.sleep(0.15)
-    s.stop()
-    summary = s.summary()
+    summary = s.stop()
     assert summary["enabled"] is True
     assert summary["samples"] >= 2
     assert "single_stream" in summary["per_phase"]
     for key in ("load1", "cpu_pct", "mem_free_gib", "swap_used_gib",
-                "io_read_mb_s", "io_write_mb_s"):
+                "zram_compr_gib", "io_read_mb_s", "io_write_mb_s"):
         assert key in summary["fields"]
-    assert "poll_ms_max" in summary["overhead"]
     assert summary["overhead"]["limits"]["poll_ms_max"] == 100.0
     assert "pcie_tx_rx" in summary["missing"]
     assert isinstance(summary["warnings"], list)
+    # Unified sysmetrics legacy keys remain available for Stufe A consumers.
+    assert "cpu_pct_mean" in summary and "io_read_mbps_mean" in summary
+    assert summary["fields"]["io_read_mb_s"]["n"] >= 1
+    assert summary["fields"]["io_write_mb_s"]["n"] >= 1
+    assert summary["io_read_mbps_mean"] is not None
+
+
+def test_io_mb_s_from_synthetic_diskstats_delta():
+    a = parse_diskstats("   8 0 sda 0 0 100 0 0 0 200 0\n"
+                        "   7 0 loop0 0 0 999 0 0 0 999 0\n")
+    b = parse_diskstats("   8 0 sda 0 0 600 0 0 0 400 0\n")
+    assert a == {"io_read_bytes": 100 * 512, "io_write_bytes": 200 * 512}
+    assert b == {"io_read_bytes": 600 * 512, "io_write_bytes": 400 * 512}
+    summary = summarise([{"ts": 10.0, **a}, {"ts": 12.0, **b}])
+    exp_r = (600 - 100) * 512 / 2.0 / 1e6
+    exp_w = (400 - 200) * 512 / 2.0 / 1e6
+    assert summary["io_read_mbps_mean"] == pytest.approx(exp_r)
+    assert summary["io_write_mbps_mean"] == pytest.approx(exp_w)
+    assert summary["io_read_mbps_mean"] is not None
+    assert summary["io_write_mbps_mean"] > 0
+    assert summary["fields"]["io_read_mb_s"]["mean"] == pytest.approx(exp_r)
+    assert summary["fields"]["io_write_mb_s"]["mean"] == pytest.approx(exp_w)
+    assert summary["fields"]["io_read_mb_s"]["n"] == 1
+
+
+def test_snapshot_window_ts_drives_io_delta(tmp_path):
+    proc = tmp_path / "proc"
+    proc.mkdir()
+    (proc / "loadavg").write_text("1.0 2.0 3.0 1/2 3\n")
+    (proc / "stat").write_text("cpu  100 0 100 800 0 0 0\n")
+    (proc / "meminfo").write_text(
+        "MemTotal: 1000 kB\nMemAvailable: 400 kB\nSwapTotal: 200 kB\n"
+        "SwapFree: 50 kB\n")
+    (proc / "diskstats").write_text("   8 0 sda 0 0 100 0 0 0 200 0\n")
+    s1 = snapshot(proc, sample_gpu=False, sample_zram=False)
+    assert isinstance(s1.get("ts"), float)
+    assert s1["io_read_bytes"] == 100 * 512
+    (proc / "diskstats").write_text("   8 0 sda 0 0 600 0 0 0 400 0\n")
+    s2 = snapshot(proc, sample_gpu=False, sample_zram=False)
+    s2["ts"] = s1["ts"] + 2.0          # deterministic 2 s window
+    summary = summarise([s1, s2])
+    assert summary["io_read_mbps_mean"] == pytest.approx(500 * 512 / 2.0 / 1e6)
+    assert summary["io_write_mbps_mean"] == pytest.approx(200 * 512 / 2.0 / 1e6)
 
 
 def test_sampler_disabled_summary_is_explicit():
@@ -93,48 +135,58 @@ def test_engine_fields_summary_marks_missing_never_zero():
     assert s2["phases"]["prefill"]["ple_rc_hit_pct"]["sources"] == ["engine_log"]
 
 
-def test_cold_warm_marks_contamination_and_server_verification():
-    res = {
+def _clean_cw_input():
+    return {
         "config": {"warmup": 2, "prefill_warmup": 2, "unique_nonce": True,
                    "prefill_cacheable": False},
-        "single_stream": {"prose": [{"ok": True, "cached_tokens": 0},
-                                     {"ok": True, "cached_tokens": 12}]},
+        "single_stream": {"prose": [{"ok": True, "cached_tokens": 0}]},
         "prefill": [{"target_depth": 8000, "skipped": False,
-                     "cached_tokens": [0, 0], "cold_first": {
+                     "cached_tokens": [0], "cold_first": {
                          "prompt_tokens": 8000, "ttft_ms": 2000.0,
                          "pp_tps": 4000.0, "cached_share": 0.0}}],
     }
+
+
+def test_cold_contaminated_cache_hit_trigger():
+    res = _clean_cw_input()
+    res["single_stream"]["prose"].append({"ok": True, "cached_tokens": 12})
     cw = analyze_cold_warm(res)
-    assert cw["headline"] == "warm"
     assert cw["cold_contaminated"] is True
-    assert any("single_stream" in r for r in cw["contaminated_reasons"])
+    assert any("prefix cache" in r for r in cw["contaminated_reasons"])
     assert cw["warm_verification"]["status"] == "client_preconditions_only"
+
+
+def test_cold_contaminated_warmup_trigger():
+    res = _clean_cw_input()
+    res["config"]["warmup"] = 1
+    cw = analyze_cold_warm(res)
+    assert cw["cold_contaminated"] is True
+    assert any("warmup" in r for r in cw["contaminated_reasons"])
+
+
+def test_cold_contaminated_warm_verified_false_trigger():
+    res = _clean_cw_input()
+    res["server_adapter"] = {"warm_verified": False}
+    cw = analyze_cold_warm(res)
+    assert cw["cold_contaminated"] is True
+    assert cw["warm_verification"]["status"] == "server_reports_cold"
+    assert any("warm_verified=false" in r for r in cw["contaminated_reasons"])
+
+
+def test_cold_warm_clean_has_no_flag():
+    res = _clean_cw_input()
+    res["server_adapter"] = {"warm_verified": True, "arc_state": "warm"}
+    cw = analyze_cold_warm(res)
+    assert cw["cold_contaminated"] is False
+    assert cw["contaminated_reasons"] == []
+    assert cw["warm_verification"]["status"] == "server_verified"
+    # Conditions met without server adapter: unverified status, still clean.
+    cw2 = analyze_cold_warm(_clean_cw_input())
+    assert cw2["cold_contaminated"] is False
+    assert cw2["warm_verification"]["status"] == "client_preconditions_only"
     cold = build_cold_block(res)
     assert cold["load_s"] == MISSING
     assert cold["first_prefill"][0]["pp_tps"] == 4000.0
-
-    verified = dict(res)
-    verified["prefill"] = [{"target_depth": 8000, "skipped": False,
-                            "cached_tokens": [0]}]
-    verified["single_stream"] = {"prose": [{"ok": True, "cached_tokens": 0}]}
-    verified["server_adapter"] = {"warm_verified": True,
-                                  "arc_state": "warm"}
-    cw2 = analyze_cold_warm(verified)
-    assert cw2["cold_contaminated"] is False
-    assert cw2["warm_verification"]["status"] == "server_verified"
-
-
-def test_cold_warm_flags_short_warmup_and_prefill_cache_hits():
-    res = {
-        "config": {"warmup": 0, "prefill_warmup": 0,
-                   "unique_nonce": True, "prefill_cacheable": False},
-        "single_stream": {"prose": [{"ok": True}]},
-        "prefill": [{"target_depth": 8000, "cached_tokens": [100]}],
-    }
-    cw = analyze_cold_warm(res)
-    assert cw["cold_contaminated"] is True
-    assert any("warmup" in r for r in cw["reasons"])
-    assert any("prefill" in r for r in cw["contaminated_reasons"])
 
 
 def _fresh_results():
@@ -171,7 +223,7 @@ def _fresh_results():
                        "samples": 2,
                        "mem_free_gib": {"mean": 60.0},
                        "swap_used_gib": {"mean": 0.0},
-                       "zram_used_gib": {"mean": 5.8},
+                       "zram_compr_gib": {"mean": 5.8},
                        "arc_gib": {"mean": 39.0},
                        "load1": {"mean": 8.2},
                        "cpu_pct": {"mean": 34.0},
@@ -215,13 +267,52 @@ def test_report_detail_grades_full_standard_compact():
         normalize_detail("verbose")
 
 
-def test_report_detail_renders_stufe_a_fields_when_present():
+def test_report_detail_renders_stufe_a_fields_for_prefill_and_concurrency():
     res = _fresh_results()
+    res["prefill"][0].update({
+        "ttft_p95": 111.1, "tpot_p95_ms": 4.44, "ms_per_window": 12.34,
+        "passes_per_s": 81.0, "pp_p95": 250.0,
+    })
+    res["concurrency"] = [{
+        "level": 1, "ok": 5, "requests": 5, "aggregate_tps": 100.0,
+        "aggregate_decode_tps": 120.0, "ttft_ms": [10.0] * 5,
+        "decode_tps": [100.0] * 5, "ttft_p95": 222.2, "tpot_p95_ms": 6.66,
+        "ms_per_window": 7.77, "passes_per_s": 128.7,
+        "scaling_efficiency": 3.2, "per_request_retention": 0.8,
+    }]
     res["cold_warm"] = analyze_cold_warm(res)
     out = render_markdown(res, detail="standard")
-    # Row fields from Stufe A (Glimmer) are rendered when present, not invented.
-    assert "6.1" in out or "ms/window" in out
+    for token in ("111.1", "4.44", "12.34", "81.0",
+                  "222.2", "6.66", "7.77", "128.7",
+                  "scale 3.20x", "retain 0.80"):
+        assert token in out, token
     assert "TPOT p95" in out
+
+
+def test_report_detail_default_is_full_everywhere():
+    from betterbench.config import Config
+    from betterbench.hardening import DETAILS
+    from betterbench.report import REPORT_DETAILS
+    assert DETAILS == ("full", "standard", "compact")
+    assert REPORT_DETAILS == DETAILS
+    assert Config().report_detail == "full"
+    assert Config().system_sampling is True
+    assert resolve_detail({}) == "full"
+    assert resolve_detail({"config": {"report_detail": "compact"}}) == "compact"
+    assert SystemSampler().interval == 1.0
+
+
+def test_abba_block_rendered_when_present():
+    res = _fresh_results()
+    res["cold_warm"] = analyze_cold_warm(res)
+    res["mode"] = "abba"
+    res["order"] = ["A1", "B1", "B2", "A2"]
+    res["blocks"] = [{"label": "A1", "side": "A", "decode_tps_med": 100.5,
+                      "ttft_p95": 55.5, "tpot_p50_ms": 9.99,
+                      "ms_per_window": 6.6, "passes_per_s": 151.5}]
+    out = render_markdown(res, detail="full")
+    for token in ("A1", "100.5", "55.5", "9.99", "6.6", "151.5"):
+        assert token in out
 
 
 def test_compact_html_is_standalone_minimal():
@@ -253,11 +344,12 @@ def test_cli_run_persists_hardening_blocks_and_cold_first(server, tmp_path):
     out = tmp_path / "r.json"
     main(["run", "--endpoint", server(), "--model", "mock",
           "--config", str(cfg_path), "--out", str(out), "--no-html",
-          "--no-sampler", "--report-detail", "compact"])
+          "--no-system-sampling", "--report-detail", "compact"])
     res = json.loads(out.read_text())
     assert res["machine"]["machine"]["source"] == "client_local"
     assert res["machine"]["server"]["values"]["pool_params"] == MISSING
     assert res["system"]["enabled"] is False
+    assert res["config"]["system_sampling"] is False
     assert res["cold_warm"]["headline"] == "warm"
     assert res["prefill"][0]["cold_first"]["pp_tps"] is not None
     assert "expert_vram_hit_pct" in res["engine_fields"]["missing"]
