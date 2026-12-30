@@ -515,8 +515,17 @@ def _load_profile_arg(value):
 
 
 def cmd_smart_run(args):
-    from .growing import CATEGORY_TASKS, parse_stage_tokens, smart_run
+    from .growing import (
+        CATEGORY_TASKS, canonical_engine_instance_id, parse_stage_tokens,
+        smart_run,
+    )
     from . import calibrate, checkpoint as checkpoint_mod
+    if args.engine_instance_id not in (None, "unknown"):
+        canon = canonical_engine_instance_id(args.engine_instance_id)
+        if not canon.startswith("pid:") or "@" not in canon:
+            sys.exit("smart-run: --engine-instance-id must be 'unknown' or "
+                     "the canonical cell_gate format pid:<pid>@<start_time>")
+        args.engine_instance_id = canon
     cfg = Config.load(args.config)
     key = _api_key(args.api_key)
     stages = [parse_stage_tokens(s) for s in args.stages]

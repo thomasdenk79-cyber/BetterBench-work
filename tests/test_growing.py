@@ -298,7 +298,7 @@ def test_adapter_evidence_is_accepted_without_signature_break(server):
         },
         rng=random.Random(7)))
     m = _measurements(doc)[0]
-    assert m["engine_instance_id"] == "pid-4242-start-20261230T101500Z"
+    assert m["engine_instance_id"] == "pid:4242@20261230T101500Z"
     assert m["engine_state"] == "process_warm"
     assert m["storage_state"] == "verified_warm"
     default_doc = _run(server)
@@ -344,3 +344,125 @@ def test_cascade_cell_without_measurement_validates():
     assert validate_smart_run(doc) == []
     doc["cells"][1]["statuses"] = ["ok"]
     assert any("has no measurement" in i for i in validate_smart_run(doc))
+
+
+# --- BBA-4 integration fixes (I1 id format + cell_gate wiring) --------------
+
+def test_adapter_evidence_pid_start_reaches_warm_verified_end_to_end():
+    from betterbench.cell_gate import (
+        ENGINE_PROCESS_WARM,
+        THERMAL_UNKNOWN,
+        THERMAL_VERIFIED,
+        OsCacheEvidence,
+        WarmupEvidence,
+        evaluate_warm_proof,
+    )
+
+    eid, _, _ = growing.resolve_adapter_evidence({
+        "pid": 4242,
+        "start_time": "2026-12-30T10:00:00Z",
+        "engine_state": "process_warm",
+        "storage_state": "verified_warm",
+    })
+    assert eid == "pid:4242@2026-12-30T10:00:00Z"
+    wp = evaluate_warm_proof(
+        warmup=WarmupEvidence(
+            warmup_passes=2,
+            warmup_decode_rates=(100.0, 101.0),
+            engine_instance_id=eid,
+        ),
+        stage_index=1,
+        cache_n=960,
+        prev_prompt_tokens=1000,
+        os_cache=OsCacheEvidence(1.0, 2.0, 3.0, 4.0),
+    )
+    assert wp.engine_state == ENGINE_PROCESS_WARM
+    assert wp.engine_instance_id == eid
+    assert wp.thermal_label == THERMAL_VERIFIED
+    assert wp.headline_eligible is True
+    assert wp.issues == ()
+    opaque, _, _ = growing.resolve_adapter_evidence({
+        "engine_instance_id": "run-20261230-001"})
+    wp2 = evaluate_warm_proof(
+        warmup=WarmupEvidence(
+            warmup_passes=2,
+            warmup_decode_rates=(100.0, 101.0),
+            engine_instance_id=opaque,
+        ),
+        stage_index=0,
+        cache_n=0,
+        os_cache=OsCacheEvidence(1.0, 2.0, 3.0, 4.0),
+    )
+    assert wp2.engine_state == "unknown"
+    assert wp2.thermal_label == THERMAL_UNKNOWN
+    assert wp2.headline_eligible is False
+    assert "engine_instance_id_missing" in wp2.issues
+
+
+def test_cli_rejects_opaque_engine_instance_id(tmp_path):
+    from betterbench import cli
+
+    with pytest.raises(SystemExit) as exc:
+        cli.main([
+            "smart-run", "--endpoint", "http://127.0.0.1:1/v1",
+            "--model", "mock", "--stages", "1k",
+            "--engine-instance-id", "opaque-run-id",
+            "--out", str(tmp_path / "smart.json"),
+        ])
+    assert "engine-instance-id" in str(exc.value)
+
+
+def test_three_stable_runs_yield_screening_pass_in_cells(server):
+    base = server(ttft_ms=1.0, itl_ms=10.0, tokens=16,
+                  timings_tokens=True)
+    doc = asyncio.run(run_growing(
+        base, "mock", [1024], ["prose"], replicates=3,
+        output_tokens=16, rng=random.Random(7),
+        adapter_evidence={
+            "pid": 4242, "start_time": "2026-12-30T10:00:00Z",
+            "warmup_passes": 2, "warmup_decode_rates": [100.0, 101.0],
+            "os_cache": {
+                "arc_pre_gib": 1.0, "arc_post_warmup_gib": 2.0,
+                "pagecache_pre_gib": 3.0, "pagecache_post_warmup_gib": 4.0,
+            },
+        }))
+    assert validate_smart_run(doc) == []
+    cell = doc["cells"][0]
+    assert cell["replicate_count"] == 3
+    assert cell["status"] == "screening_pass"
+    assert cell["gate"]["status"] == "screening_pass"
+    assert "screening_pass_early_stop" in cell["gate_reasons"]
+    assert cell["attempt_index"] == 0
+    assert len(cell["attempt_nonces"]) == 3
+    assert len(set(cell["attempt_nonces"])) == 3
+    assert cell["thermal_label"] == "warm_verified"
+
+
+def test_mixed_prefix_states_are_refused_in_cells(monkeypatch):
+    from betterbench.client import RunResult
+
+    calls = {"n": 0}
+
+    async def fake(endpoint, model, messages, **kw):
+        calls["n"] += 1
+        cache_n = 0 if calls["n"] % 2 == 1 else 64
+        r = RunResult(
+            ok=True, prompt_tokens=1024, completion_tokens=16,
+            finish_reason="stop", ttft_ms=1.0, wall_ms=2.0,
+            timings={"cache_n": cache_n, "prompt_n": 1024 - cache_n,
+                     "prompt_per_second": 1000.0,
+                     "predicted_n": 16, "predicted_ms": 160.0},
+        )
+        r.text = "x"
+        return r
+
+    monkeypatch.setattr(growing, "stream_chat", fake)
+    doc = asyncio.run(run_growing(
+        "http://unused/v1", "mock", [1024], ["prose"], replicates=2,
+        output_tokens=16, rng=random.Random(1)))
+    assert validate_smart_run(doc) == []
+    cell = doc["cells"][0]
+    assert cell["prefix_state"] == "mixed"
+    assert cell["prefix_states_uniform"] is False
+    assert cell["status"] == "fail"
+    assert "mixed_prefix_states_refused" in cell["gate_reasons"]

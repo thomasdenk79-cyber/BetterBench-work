@@ -30,10 +30,22 @@ import hashlib
 import json
 import math
 import random
+import re
 import time
 from pathlib import Path
 
 from . import checkpoint as checkpoint_mod
+from . import cell_gate as gate_mod
+from .cell_gate import (
+    ACCEPTANCE_MIN_REPLICATES,
+    SCREENING_MIN_REPLICATES,
+    GateVariant,
+    OsCacheEvidence,
+    WarmupEvidence,
+    evaluate_cv_gate,
+    evaluate_warm_proof,
+    median_diagnostic,
+)
 from .client import is_context_length_error, stream_chat
 from .corpus import nonce as make_nonce
 from .prefill import _filler, format_nonce_tag
@@ -172,6 +184,31 @@ def _approx_context_tokens(messages: list[dict]) -> int:
     return _content_chars(messages) // _CHARS_PER_TOKEN
 
 
+_CANONICAL_INSTANCE_RE = re.compile(r"^pid:(\d+)@(.+)$")
+_LEGACY_INSTANCE_RE = re.compile(r"^pid-(\d+)-start-(.+)$")
+
+
+def canonical_engine_instance_id(value) -> str:
+    """Normalise an engine instance id to the cell_gate contract.
+
+    ``cell_gate._parse_pid_start_instance_id`` accepts only
+    ``pid:<pid>@<start_time>`` with pid > 0 and a non-empty start time.  The
+    older growing-side spelling ``pid-<pid>-start-<start_time>`` is converted
+    to that canonical form; opaque strings are left untouched so the gate can
+    reject them honestly instead of treating them as warm evidence.
+    """
+    if not isinstance(value, str) or not value.strip():
+        return "unknown"
+    text = value.strip()
+    m = _CANONICAL_INSTANCE_RE.fullmatch(text)
+    if m and int(m.group(1)) > 0 and m.group(2).strip():
+        return f"pid:{int(m.group(1))}@{m.group(2).strip()}"
+    m = _LEGACY_INSTANCE_RE.fullmatch(text)
+    if m and int(m.group(1)) > 0 and m.group(2).strip():
+        return f"pid:{int(m.group(1))}@{m.group(2).strip()}"
+    return text
+
+
 def resolve_adapter_evidence(adapter_evidence: dict | None,
                              engine_instance_id: str = "unknown",
                              engine_state: str = "unknown",
@@ -179,23 +216,25 @@ def resolve_adapter_evidence(adapter_evidence: dict | None,
     """Resolve BBA-4 adapter evidence into honest smart-run/1 state fields.
 
     ``adapter_evidence=None`` keeps today's explicit defaults (all ``unknown``
-    unless the caller supplied one).  A future BBA-4 call site can pass the
-    server-adapter snapshot here without changing the signature: known keys are
-    ``engine_instance_id``, ``engine_state``, ``storage_state``; the instance id
-    may alternatively be supplied as ``pid`` plus ``start_time``/``started_at``.
+    unless the caller supplied one).  Known keys are ``engine_instance_id``,
+    ``engine_state``, ``storage_state``; the instance id may alternatively be
+    supplied as ``pid`` plus ``start_time``/``started_at`` and is emitted in
+    the canonical cell_gate format ``pid:<pid>@<start_time>``.
     Unrecognised or invalid states stay ``unknown`` rather than being invented.
     """
     if not isinstance(adapter_evidence, dict):
-        return engine_instance_id, engine_state, storage_state
+        return canonical_engine_instance_id(engine_instance_id), engine_state, storage_state
     ev = adapter_evidence
     eid = ev.get("engine_instance_id")
     if not isinstance(eid, str) or not eid.strip():
         pid = ev.get("pid")
         start = ev.get("start_time") or ev.get("started_at")
-        if pid is not None and isinstance(start, str) and start.strip():
-            eid = f"pid-{pid}-start-{start.strip()}"
+        if (isinstance(pid, int) and not isinstance(pid, bool) and pid > 0
+                and isinstance(start, str) and start.strip()):
+            eid = f"pid:{pid}@{start.strip()}"
         else:
             eid = engine_instance_id
+    eid = canonical_engine_instance_id(eid)
     est = ev.get("engine_state")
     if est not in _ENGINE_STATES:
         est = engine_state if engine_state in _ENGINE_STATES else "unknown"
@@ -203,6 +242,73 @@ def resolve_adapter_evidence(adapter_evidence: dict | None,
     if sst not in _STORAGE_STATES:
         sst = storage_state if storage_state in _STORAGE_STATES else "unknown"
     return eid, est, sst
+
+
+def _warmup_evidence_from_adapter(adapter_evidence: dict | None,
+                                  instance_id: str,
+                                  *,
+                                  restart_detected: bool = False) -> WarmupEvidence:
+    """Build WarmupEvidence from adapter evidence; missing fields stay absent."""
+    ev = adapter_evidence if isinstance(adapter_evidence, dict) else {}
+    passes = ev.get("warmup_passes", 0)
+    if not isinstance(passes, int) or isinstance(passes, bool) or passes < 0:
+        passes = 0
+    raw_rates = ev.get("warmup_decode_rates") or ()
+    rates: list[float] = []
+    if isinstance(raw_rates, (list, tuple)):
+        for v in raw_rates:
+            if (isinstance(v, (int, float)) and not isinstance(v, bool)
+                    and math.isfinite(float(v))):
+                rates.append(float(v))
+    eid = instance_id if instance_id and instance_id != "unknown" else None
+    return WarmupEvidence(
+        warmup_passes=passes,
+        warmup_decode_rates=tuple(rates),
+        engine_instance_id=eid,
+        restart_detected=bool(ev.get("restart_detected", False) or restart_detected),
+    )
+
+
+def _os_cache_evidence_from_adapter(adapter_evidence: dict | None) -> OsCacheEvidence | None:
+    if not isinstance(adapter_evidence, dict):
+        return None
+    nested = adapter_evidence.get("os_cache")
+    src = nested if isinstance(nested, dict) else adapter_evidence
+    keys = (
+        ("arc_pre_gib", "arc_post_warmup_gib", "pagecache_pre_gib",
+         "pagecache_post_warmup_gib"),
+        ("arc_pre_gib", "arc_post_gib", "pagecache_pre_gib", "pagecache_post_gib"),
+    )
+    for names in keys:
+        if all(isinstance(src.get(k), (int, float))
+               and not isinstance(src.get(k), bool) for k in names):
+            return OsCacheEvidence(*(float(src[k]) for k in names))
+    return None
+
+
+def _decode_rate_from_timings(timings) -> float | None:
+    if not isinstance(timings, dict):
+        return None
+    pn, pm = timings.get("predicted_n"), timings.get("predicted_ms")
+    if (isinstance(pn, (int, float)) and not isinstance(pn, bool)
+            and isinstance(pm, (int, float)) and not isinstance(pm, bool)
+            and math.isfinite(float(pn)) and math.isfinite(float(pm))
+            and float(pn) > 0 and float(pm) > 0):
+        return 1000.0 * float(pn) / float(pm)
+    return None
+
+
+def _cv_result_dict(cv) -> dict | None:
+    if cv is None:
+        return None
+    return {
+        "metric": cv.metric,
+        "n": cv.n,
+        "mean": cv.mean,
+        "sample_std_ddof1": cv.sample_std_ddof1,
+        "cv": cv.cv,
+        "status": cv.status,
+    }
 
 
 def _rate_column(stage_index: int) -> str:
@@ -270,8 +376,14 @@ async def run_growing(endpoint: str, model: str, stages: list[int],
     if len(set(labels)) != len(labels):
         raise ValueError("stage labels collide; choose distinct token counts")
 
+    instance_change_events: list[dict] = []
+    evidence_provider = adapter_evidence if callable(adapter_evidence) else None
+    initial_evidence = evidence_provider() if evidence_provider else adapter_evidence
     engine_instance_id, engine_state, storage_state = resolve_adapter_evidence(
-        adapter_evidence, engine_instance_id, engine_state, storage_state)
+        initial_evidence, engine_instance_id, engine_state, storage_state)
+    current_engine_instance_id = engine_instance_id
+    os_cache_evidence = _os_cache_evidence_from_adapter(
+        initial_evidence if isinstance(initial_evidence, dict) else None)
     identity_profile = profile_obj if profile_obj is not None else profile
     identity = checkpoint_mod.build_identity(
         profile=identity_profile, model=model, endpoint=endpoint,
@@ -346,6 +458,24 @@ async def run_growing(endpoint: str, model: str, stages: list[int],
         for category in rotated_categories(cats, replicate):
             if (replicate, category) in done_sessions:
                 continue
+            if evidence_provider is not None:
+                ev_now = evidence_provider()
+                new_eid, engine_state, storage_state = resolve_adapter_evidence(
+                    ev_now, current_engine_instance_id, engine_state, storage_state)
+                if new_eid != current_engine_instance_id:
+                    instance_change_events.append({
+                        "session_id": f"r{replicate}-{category}",
+                        "replicate": replicate,
+                        "category": category,
+                        "from": current_engine_instance_id,
+                        "to": new_eid,
+                    })
+                current_engine_instance_id = new_eid
+                ev_os = _os_cache_evidence_from_adapter(
+                    ev_now if isinstance(ev_now, dict) else None)
+                if ev_os is not None:
+                    os_cache_evidence = ev_os
+                adapter_evidence = ev_now if isinstance(ev_now, dict) else adapter_evidence
             session_nonce = make_nonce(rng)
             session_id = f"r{replicate}-{category}"
             task = CATEGORY_TASKS[category]
@@ -499,7 +629,7 @@ async def run_growing(endpoint: str, model: str, stages: list[int],
                     "timings": timings,
                     "start_monotonic_ms": start_ms,
                     "end_monotonic_ms": end_ms,
-                    "engine_instance_id": engine_instance_id,
+                    "engine_instance_id": current_engine_instance_id,
                     "engine_state": engine_state,
                     "prefix_state": prefix_state,
                     "storage_state": storage_state,
@@ -527,6 +657,8 @@ async def run_growing(endpoint: str, model: str, stages: list[int],
                 "replicate": replicate,
                 "category": category,
                 "nonce": session_nonce,
+                "attempt_index": 0,
+                "engine_instance_id": current_engine_instance_id,
                 "measurements": measurements,
             }
             if stopped is not None:
@@ -545,12 +677,22 @@ async def run_growing(endpoint: str, model: str, stages: list[int],
                         checkpoint_path, session, identity)
             sessions.append(session)
 
+    doc["run"]["instance_changes"] = list(instance_change_events)
     doc["sessions"] = sessions
 
+    # Map every session nonce so a cell's attempt metadata is traceable.
+    session_nonces_by_measurement = {}
+    for session in sessions:
+        sid = session.get("session_id")
+        session_nonces_by_measurement[sid] = session.get("nonce")
+
     # cells[] lives at the ROOT of the document (BBA-1), aggregating replicate
-    # measurements per (category, stage).
+    # measurements per (category, stage). BBA-4 gate evaluation is wired here:
+    # the cell status/reasons come from cell_gate.evaluate_cv_gate, never from
+    # a locally invented verdict.
     cells: list[dict] = []
     for category in cats:
+        prev_prompt_by_stage: dict[int, int | None] = {}
         for stage_index, (target, label) in enumerate(
                 zip(parsed_stages, labels)):
             group = [m for m in all_measurements
@@ -559,20 +701,96 @@ async def run_growing(endpoint: str, model: str, stages: list[int],
                 continue
             col = _rate_column(stage_index)
             states = [m["prefix_state"] for m in group]
-            common_state = states[0] if len(set(states)) == 1 else "unknown"
+            decode_rates = [_decode_rate_from_timings(m.get("timings"))
+                            for m in group]
+            prefill_rates = [m.get(col) for m in group]
+            distinct_instances = {m.get("engine_instance_id") for m in group}
+            instance_changed = len(distinct_instances) > 1
+            warmup_ev = _warmup_evidence_from_adapter(
+                adapter_evidence if isinstance(adapter_evidence, dict) else None,
+                current_engine_instance_id,
+                restart_detected=instance_changed)
+            first = group[0]
+            prev_prompt = prev_prompt_by_stage.get(stage_index - 1)
+            warm_proof = evaluate_warm_proof(
+                warmup=warmup_ev,
+                stage_index=stage_index,
+                cache_n=first.get("cache_n"),
+                prev_prompt_tokens=prev_prompt,
+                os_cache=os_cache_evidence,
+                observed_instance_id=(
+                    first.get("engine_instance_id")
+                    if first.get("engine_instance_id") not in (None, "unknown")
+                    else None),
+            )
+            variant = (GateVariant.SMOKE_A if len(group) <= 1
+                       else GateVariant.ACCEPTANCE_B)
+            replicates_min = (SCREENING_MIN_REPLICATES
+                              if len(group) >= SCREENING_MIN_REPLICATES
+                              else len(group))
+            replicates_max = max(ACCEPTANCE_MIN_REPLICATES, len(group))
+            attempt_nonces = tuple(
+                session_nonces_by_measurement.get(m.get("session_id")) or ""
+                for m in group)
+            gate = evaluate_cv_gate(
+                decode_rates=decode_rates,
+                prefill_rates=prefill_rates,
+                prefix_states=states,
+                warm_proof=warm_proof,
+                variant=variant,
+                replicates_min=replicates_min,
+                replicates_max=replicates_max,
+                completed_rounds=len(group),
+                attempt_index=0,
+                attempt_nonces=attempt_nonces,
+                diagnostic_median=median_diagnostic(decode_rates),
+            )
+            gate_reasons = list(gate.reasons)
+            if instance_changed:
+                gate_reasons.append("engine_instance_change_detected")
             cells.append({
                 "category": category,
                 "stage": label,
                 "target_context_tokens": target,
                 "replicate_count": len(group),
                 "rc_fill": RC_FILL_SENTINEL,
-                "prefix_state": common_state,
+                "prefix_state": gate.prefix_state,
+                "prefix_states_uniform": gate.prefix_states_uniform,
                 "prompt_tokens": [m["prompt_tokens"] for m in group],
                 "cache_n": [m["cache_n"] for m in group],
                 "prompt_n": [m["prompt_n"] for m in group],
                 col: [m.get(col) for m in group],
                 "statuses": [m["status"] for m in group],
+                "status": gate.status,
+                "gate_reasons": gate_reasons,
+                "attempt_index": gate.attempt_index,
+                "attempt_nonces": list(gate.attempt_nonces),
+                "instance_change_detected": instance_changed,
+                "gate": {
+                    "status": gate.status,
+                    "variant": gate.variant,
+                    "replicates_used": gate.replicates_used,
+                    "replicates_min": gate.replicates_min,
+                    "replicates_max": gate.replicates_max,
+                    "prefix_state": gate.prefix_state,
+                    "prefix_states_uniform": gate.prefix_states_uniform,
+                    "decode_cv": _cv_result_dict(gate.decode_cv),
+                    "prefill_cv": _cv_result_dict(gate.prefill_cv),
+                    "can_stop_early": gate.can_stop_early,
+                    "acceptance_eligible": gate.acceptance_eligible,
+                    "headline_eligible": gate.headline_eligible,
+                    "thermal_label": gate.thermal_label,
+                    "reasons": gate_reasons,
+                    "attempt_index": gate.attempt_index,
+                    "attempt_nonces": list(gate.attempt_nonces),
+                    "diagnostic_median": gate.diagnostic_median,
+                    "diagnostic_median_only": gate.diagnostic_median_only,
+                },
+                "engine_state": warm_proof.engine_state,
+                "thermal_label": warm_proof.thermal_label,
+                "headline_eligible": gate.headline_eligible,
             })
+            prev_prompt_by_stage[stage_index] = first.get("prompt_tokens")
     doc["cells"] = cells
     return doc
 
