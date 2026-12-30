@@ -258,6 +258,10 @@ Decode throughput (B vs A)
 - B is 1.34% faster — SIGNIFICANT
 ```
 
+Explicit CLI flags take precedence over `--config`: `--mde` and `--max-pairs`
+override the config file only when supplied on the command line. When omitted,
+the config values apply (defaults: `1.0`% MDE and `200` max pairs).
+
 ## The HTML report
 
 Each `betterbench run` saves an offline HTML report alongside the JSON results.
