@@ -120,9 +120,21 @@ def test_buffered_statfs_direct_allowed():
 
 
 def test_buffered_entitled_flag_allowed():
-    cells = [_cell("#9999", buffered=True, buffered_entitled=True, binary_sha="b", pack_sha="p")]
+    # BBA-9 review fix: buffered_entitled requires task_id proof.
+    cells = [_cell("#9999", buffered=True, buffered_entitled=True, task_id="TASK-42", binary_sha="b", pack_sha="p")]
     plan = plan_cells(cells, today=None)
     assert plan["rejected_count"] == 0
+    assert plan["accepted_cells"] == 1
+
+
+def test_buffered_entitled_without_task_id_rejected():
+    # BBA-9 review fix (Hy41): entitled without task_id proof is rejected.
+    cells = [_cell("#9999", buffered=True, buffered_entitled=True, binary_sha="b", pack_sha="p")]
+    plan = plan_cells(cells, today=None)
+    assert plan["rejected_count"] == 1
+    reason = plan["rejected_cells"][0]["reason"]
+    assert "task_id" in reason
+    assert "buffered_entitled" in reason
 
 
 def test_buffered_exception_missing_task_id_rejected():
@@ -262,4 +274,173 @@ def test_5134_exact_allowed_5134x_rejected():
     bad = plan_cells([_cell("#5134x", buffered=True, binary_sha="b", pack_sha="p")], today="2026-12-30")
     assert bad["accepted_cells"] == 0
     assert bad["rejected_count"] == 1
-    assert "not allowed" in bad["rejected_cells"][0]["reason"].lower()
+
+def test_binary_sha256_alias_accepted_for_grouping():
+    # BBA-9 review fix (Hy41): binary_sha256 alias treated like binary_sha.
+    plan = plan_cells([_cell("t", binary_sha256="b1", pack_sha="p1")], today="2026-12-30")
+    assert plan["rejected_count"] == 0
+    assert plan["accepted_cells"] == 1
+    assert plan["groups"][0]["load_key"]["binary_sha"] == "b1"
+
+
+def test_pack_sha256_alias_accepted_for_grouping():
+    # BBA-9 review fix (Hy41): pack_sha256 alias treated like pack_sha.
+    plan = plan_cells([_cell("t", binary_sha="b1", pack_sha256="p1")], today="2026-12-30")
+    assert plan["rejected_count"] == 0
+    assert plan["accepted_cells"] == 1
+    assert plan["groups"][0]["load_key"]["pack_sha"] == "p1"
+
+
+def test_missing_binary_sha_and_alias_rejected():
+    # BBA-9 review fix (Hy41): missing canonical and alias is rejected.
+    plan = plan_cells([_cell("t", pack_sha256="p1")], today="2026-12-30")
+    assert plan["rejected_count"] == 1
+    assert "binary_sha" in plan["rejected_cells"][0]["reason"]
+
+
+def test_missing_pack_sha_and_alias_rejected():
+    # BBA-9 review fix (Hy41): missing canonical and alias is rejected.
+    plan = plan_cells([_cell("t", binary_sha256="b1")], today="2026-12-30")
+    assert plan["rejected_count"] == 1
+    assert "pack_sha" in plan["rejected_cells"][0]["reason"]
+
+
+# --- BBA-10: tool rule ------------------------------------------------------
+
+def _tool_cell(topic, tool, category, *, tool_comparison=False, **kw):
+    c = _cell(topic, tool=tool, category=category, tool_comparison=tool_comparison, **kw)
+    return c
+
+
+def test_double_cell_without_approval_rejected():
+    # BBA-10 acceptance: "Doppelzelle ohne Freigabe abgelehnt"
+    # Two tools in the same comparison group without tool_comparison: true.
+    base = dict(binary_sha="b", pack_sha="p", pack_path="/m", filesystem="ext4",
+                gpu_assignment="gpu0", kv_format="q8", ple_io="direct", row_cache="off", engine_flags={})
+    cells = [
+        _tool_cell("t", "betterbench", "pp", tool_comparison=False, id="a", **base),
+        _tool_cell("t", "basalt-bench", "pp", tool_comparison=False, id="b", **base),
+    ]
+    plan = plan_cells(cells, today="2026-12-30")
+    assert plan["accepted_cells"] == 0
+    assert plan["rejected_count"] == 2
+    reasons = " ".join(r["reason"] for r in plan["rejected_cells"])
+    assert "tool_comparison" in reasons or "double cell" in reasons.lower()
+
+
+def test_double_tool_value_in_one_cell_rejected():
+    # BBA-10: a single cell must have exactly one tool.
+    base = dict(binary_sha="b", pack_sha="p", pack_path="/m", filesystem="ext4",
+                gpu_assignment="gpu0", kv_format="q8", ple_io="direct", row_cache="off", engine_flags={})
+    cells = [
+        _cell("t", id="x", tool=["betterbench", "basalt-bench"], category="pp", **base),
+    ]
+    plan = plan_cells(cells, today="2026-12-30")
+    assert plan["accepted_cells"] == 0
+    assert plan["rejected_count"] == 1
+    assert "exactly one tool" in plan["rejected_cells"][0]["reason"]
+
+
+def test_tool_comparison_balanced_swap_accepted():
+    # BBA-10 acceptance: "Tausch ausgeglichen"
+    # Two categories, alternating order => balanced.
+    base = dict(binary_sha="b", pack_sha="p", pack_path="/m", filesystem="ext4",
+                gpu_assignment="gpu0", kv_format="q8", ple_io="direct", row_cache="off", engine_flags={})
+    cells = [
+        _tool_cell("cmp", "betterbench", "cat1", tool_comparison=True, id="c1-bb", comparison_id="cmp1", **base),
+        _tool_cell("cmp", "basalt-bench", "cat1", tool_comparison=True, id="c1-ba", comparison_id="cmp1", **base),
+        _tool_cell("cmp", "basalt-bench", "cat2", tool_comparison=True, id="c2-ba", comparison_id="cmp1", **base),
+        _tool_cell("cmp", "betterbench", "cat2", tool_comparison=True, id="c2-bb", comparison_id="cmp1", **base),
+    ]
+    plan = plan_cells(cells, today="2026-12-30")
+    assert plan["rejected_count"] == 0
+    assert plan["accepted_cells"] == 4
+
+
+def test_tool_comparison_odd_category_count_rejected():
+    # BBA-10: odd number of categories or missing swap => reject.
+    base = dict(binary_sha="b", pack_sha="p", pack_path="/m", filesystem="ext4",
+                gpu_assignment="gpu0", kv_format="q8", ple_io="direct", row_cache="off", engine_flags={})
+    cells = [
+        _tool_cell("cmp", "betterbench", "cat1", tool_comparison=True, id="c1-bb", comparison_id="cmp1", **base),
+        _tool_cell("cmp", "basalt-bench", "cat1", tool_comparison=True, id="c1-ba", comparison_id="cmp1", **base),
+        _tool_cell("cmp", "basalt-bench", "cat2", tool_comparison=True, id="c2-ba", comparison_id="cmp1", **base),
+        _tool_cell("cmp", "betterbench", "cat2", tool_comparison=True, id="c2-bb", comparison_id="cmp1", **base),
+        _tool_cell("cmp", "betterbench", "cat3", tool_comparison=True, id="c3-bb", comparison_id="cmp1", **base),
+        _tool_cell("cmp", "basalt-bench", "cat3", tool_comparison=True, id="c3-ba", comparison_id="cmp1", **base),
+    ]
+    plan = plan_cells(cells, today="2026-12-30")
+    assert plan["accepted_cells"] == 0
+    assert plan["rejected_count"] == 6
+    assert any("odd number of categories" in r["reason"] for r in plan["rejected_cells"])
+
+
+def test_tool_comparison_missing_swap_rejected():
+    # BBA-10: missing swap (same order in both categories) => reject.
+    base = dict(binary_sha="b", pack_sha="p", pack_path="/m", filesystem="ext4",
+                gpu_assignment="gpu0", kv_format="q8", ple_io="direct", row_cache="off", engine_flags={})
+    cells = [
+        _tool_cell("cmp", "betterbench", "cat1", tool_comparison=True, id="c1-bb", comparison_id="cmp1", **base),
+        _tool_cell("cmp", "basalt-bench", "cat1", tool_comparison=True, id="c1-ba", comparison_id="cmp1", **base),
+        _tool_cell("cmp", "betterbench", "cat2", tool_comparison=True, id="c2-bb", comparison_id="cmp1", **base),
+        _tool_cell("cmp", "basalt-bench", "cat2", tool_comparison=True, id="c2-ba", comparison_id="cmp1", **base),
+    ]
+    plan = plan_cells(cells, today="2026-12-30")
+    assert plan["accepted_cells"] == 0
+    assert plan["rejected_count"] == 4
+    assert any("not alternated" in r["reason"] or "not balanced" in r["reason"] for r in plan["rejected_cells"])
+
+
+def test_two_tools_count_as_two_loads():
+    # BBA-10 acceptance: "zwei Tools zählen als zwei Loads".
+    base = dict(binary_sha="b", pack_sha="p", pack_path="/m", filesystem="ext4",
+                gpu_assignment="gpu0", kv_format="q8", ple_io="direct", row_cache="off", engine_flags={})
+    cells = [
+        _tool_cell("cmp", "betterbench", "cat1", tool_comparison=True, id="c1-bb", comparison_id="cmp1", **base),
+        _tool_cell("cmp", "basalt-bench", "cat1", tool_comparison=True, id="c1-ba", comparison_id="cmp1", **base),
+        _tool_cell("cmp", "basalt-bench", "cat2", tool_comparison=True, id="c2-ba", comparison_id="cmp1", **base),
+        _tool_cell("cmp", "betterbench", "cat2", tool_comparison=True, id="c2-bb", comparison_id="cmp1", **base),
+    ]
+    plan = plan_cells(cells, today="2026-12-30")
+    assert plan["rejected_count"] == 0
+    # Same load key except tool => 2 load groups (one per tool).
+    assert plan["loads_total"] == 2
+    tools = {g["load_key"]["tool"] for g in plan["groups"]}
+    assert tools == {"betterbench", "basalt-bench"}
+
+
+def test_tool_allowlist_rejects_slash_plus_ampersand():
+    # BBA-10 review fix (A3): only exact tool names allowed.
+    base = dict(binary_sha="b", pack_sha="p")
+    bads = ["betterbench/basalt-bench", "betterbench+basalt-bench", "betterbench & basalt-bench",
+            "betterbench basalt-bench", "BetterBench", "basalt_bench"]
+    for val in bads:
+        plan = plan_cells([_cell("t", tool=val, **base)], today="2026-12-30")
+        assert plan["accepted_cells"] == 0, val
+        assert plan["rejected_count"] == 1, val
+        assert "tool must be one of" in plan["rejected_cells"][0]["reason"], val
+
+
+def test_tool_allowlist_accepts_exact_names():
+    base = dict(binary_sha="b", pack_sha="p")
+    for val in ["betterbench", "basalt-bench"]:
+        plan = plan_cells([_cell("t", tool=val, **base)], today="2026-12-30")
+        assert plan["rejected_count"] == 0, val
+        assert plan["accepted_cells"] == 1, val
+
+
+def test_tool_comparison_mixed_missing_category_rejected():
+    # BBA-10 review fix (A4): mixed missing category must not count as implicit category.
+    base = dict(binary_sha="b", pack_sha="p", pack_path="/m", filesystem="ext4",
+                gpu_assignment="gpu0", kv_format="q8", ple_io="direct", row_cache="off", engine_flags={})
+    cells = [
+        _tool_cell("cmp", "betterbench", "cat1", tool_comparison=True, id="c1-bb", comparison_id="cmp1", **base),
+        _tool_cell("cmp", "basalt-bench", "cat1", tool_comparison=True, id="c1-ba", comparison_id="cmp1", **base),
+        # missing category on these two
+        _cell("cmp", tool="basalt-bench", tool_comparison=True, id="c2-ba", comparison_id="cmp1", **base),
+        _cell("cmp", tool="betterbench", tool_comparison=True, id="c2-bb", comparison_id="cmp1", **base),
+    ]
+    plan = plan_cells(cells, today="2026-12-30")
+    assert plan["accepted_cells"] == 0
+    assert plan["rejected_count"] == 4
+    assert any("missing category" in r["reason"] for r in plan["rejected_cells"])

@@ -94,28 +94,66 @@ def parse_engine_log(text: str, source: str | None = None) -> dict:
     }
 
 
+def _slice_text(text: str, *, start_after: str | None = None, stop_before: str | None = None) -> tuple[str, str | None]:
+    """Return (section, error) for one engine start (BBA-9 review fix).
+
+    Optional window separators let the caller pass only the own start section.
+    Without a window, the full text is parsed (and multi-start evidence stays
+    ambiguous by design). If a marker is set but not found, return an explicit
+    error so the caller does not silently evaluate the full file.
+    """
+    out = text
+    if start_after:
+        idx = out.find(start_after)
+        if idx == -1:
+            return "", f"start_after marker not found: {start_after!r}"
+        out = out[idx + len(start_after):]
+    if stop_before:
+        idx = out.find(stop_before)
+        if idx == -1:
+            return "", f"stop_before marker not found: {stop_before!r}"
+        out = out[:idx]
+    return out, None
+
+
+def _is_covers_diagnostic(line: str) -> bool:
+    """Known page-cache capacity diagnostic shape (not a loader decision)."""
+    return "available covers" in line.lower()
+
+
 def _collect_evidence_lines(text: str) -> dict[str, list[str]]:
     """Return matching raw lines per evidence class (BBA-9)."""
+    raw_lines = [raw.rstrip("\n").strip() for raw in text.splitlines() if raw.strip()]
     found: dict[str, list[str]] = {
         "loaded": [],
-        "page_cache": [],
+        "page_cache": [],          # 'using OS page cache' lines (all forms)
+        "page_cache_plain": [],    # without 'available covers' (plain buffered decision)
+        "page_cache_covers": [],   # with 'available covers' (diagnostic-shaped)
         "odirect": [],
         "ple_io": [],
     }
-    for raw in text.splitlines():
-        line = raw.rstrip("\n")
+    for line in raw_lines:
         if _LOADED_RE.search(line):
-            found["loaded"].append(line.strip())
+            found["loaded"].append(line)
         if _PAGE_CACHE_RE.search(line):
-            found["page_cache"].append(line.strip())
+            found["page_cache"].append(line)
+            if _is_covers_diagnostic(line):
+                found["page_cache_covers"].append(line)
+            else:
+                found["page_cache_plain"].append(line)
         if _ODIRECT_RE.search(line):
-            found["odirect"].append(line.strip())
+            found["odirect"].append(line)
         if _PLE_IO_RE.search(line):
-            found["ple_io"].append(line.strip())
+            found["ple_io"].append(line)
     return found
 
 
-def parse_load_evidence(text: str) -> dict:
+def parse_load_evidence(
+    text: str,
+    *,
+    start_after: str | None = None,
+    stop_before: str | None = None,
+) -> dict:
     """Parse load/IO-path evidence from an engine log section (BBA-9).
 
     Returns parser output only (no smart_schema change).  Fields are narrow by
@@ -125,10 +163,24 @@ def parse_load_evidence(text: str) -> dict:
 
     Ambiguity: engine logs may contain multiple starts (prod+test).  Without a
     time window we cannot attribute a section to "our" start, so multiple load
-    completions or conflicting path evidence => loader_path "ambiguous".
+    completions => loader_path "ambiguous".  The caller may pass optional
+    start_after/stop_before markers to slice the own start section (BBA-9 review
+    fix).  Conflicting loader modes in the same section are ambiguous with reason.
+
     Missing path evidence => "unknown" (never guessed as "direct").
     """
-    ev = _collect_evidence_lines(text)
+    section, slice_err = _slice_text(text, start_after=start_after, stop_before=stop_before)
+    if slice_err is not None:
+        # BBA-9 review fix (A1): marker miss must not silently parse full file.
+        return {
+            "loader_path": "ambiguous",
+            "serve_ple_io": None,
+            "loaded_gib": None,
+            "load_seconds": None,
+            "evidence_lines": [],
+            "loader_path_reason": slice_err,
+        }
+    ev = _collect_evidence_lines(section)
     evidence_lines: list[str] = []
     for key in ("loaded", "page_cache", "odirect", "ple_io"):
         evidence_lines.extend(ev[key])
@@ -151,34 +203,59 @@ def parse_load_evidence(text: str) -> dict:
             loaded_gib = float(last.group(1))
             load_seconds = float(last.group(2))
 
-    has_buffered = len(ev["page_cache"]) > 0
     has_direct = len(ev["odirect"]) > 0
+    has_plain_buffered = len(ev["page_cache_plain"]) > 0
+    has_covers = len(ev["page_cache_covers"]) > 0
     load_count = len(ev["loaded"])
+
+    # BBA-9 review fix (A2): "available covers" is a diagnostic ONLY when it
+    # appears with O_DIRECT in the same start section AND there is no plain
+    # buffered loader-decision line ("using OS page cache" without covers) in
+    # that section. Otherwise treat covers as buffered evidence (conservative).
+    covers_is_diagnostic = has_covers and has_direct and not has_plain_buffered
+    has_buffered_decision = has_plain_buffered or (has_covers and not covers_is_diagnostic)
+    has_cache_diagnostic = has_covers and covers_is_diagnostic
 
     # Ambiguous when multiple starts are present (no time window) or evidence conflicts.
     multiple_starts = load_count > 1
-    conflicting = has_buffered and has_direct
-    # Also ambiguous if path markers repeat in a way that implies multiple sections:
-    # >1 buffered markers or >1 O_DIRECT markers without a time window is treated as
-    # multiple-start evidence (conservative; audit: "mehrere Starts ... ambiguous").
-    repeated_path_markers = len(ev["page_cache"]) > 1 or len(ev["odirect"]) > 1
+    # multiple O_DIRECT opens inside one start are one direct mode (multi-shard).
+    # Multiple buffered loader-decision markers remain ambiguous without a window.
+    conflicting = has_buffered_decision and has_direct
+    repeated_buffered_decisions = (len(ev["page_cache_plain"]) > 1) or (
+        has_covers and not covers_is_diagnostic and len(ev["page_cache_covers"]) > 1
+    )
 
-    if multiple_starts or conflicting or repeated_path_markers:
+    loader_path_reason: str | None = None
+    if multiple_starts or conflicting or repeated_buffered_decisions:
         loader_path = "ambiguous"
-    elif has_buffered:
-        loader_path = "buffered"
+        if multiple_starts:
+            loader_path_reason = "multiple loaded completions in section (no unambiguous start window)"
+        elif conflicting:
+            loader_path_reason = "conflicting loader decisions (buffered decision and O_DIRECT) in same section"
+        else:
+            loader_path_reason = "multiple buffered loader-decision markers in section (no unambiguous start window)"
     elif has_direct:
         loader_path = "direct"
+        if has_cache_diagnostic:
+            loader_path_reason = "O_DIRECT opens present; page-cache line is diagnostic (available-covers), not a buffered loader decision"
+    elif has_buffered_decision:
+        loader_path = "buffered"
     else:
         loader_path = "unknown"  # missing line => unknown, never "direct"
+        if has_covers and not has_direct:
+            # covers-only without O_DIRECT and not treated as buffered decision? shouldn't happen
+            loader_path_reason = "only page-cache diagnostic present (no loader decision, no O_DIRECT)"
 
-    return {
+    out = {
         "loader_path": loader_path,
         "serve_ple_io": serve_ple_io,
         "loaded_gib": loaded_gib,
         "load_seconds": load_seconds,
         "evidence_lines": evidence_lines,
     }
+    if loader_path_reason is not None:
+        out["loader_path_reason"] = loader_path_reason
+    return out
 
 
 def load_engine_log(path: str | Path) -> dict:

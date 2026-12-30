@@ -692,3 +692,174 @@ async def abba_ab(endpoint_a: str, endpoint_b: str, model: str,
         "summary": summarize_abba_blocks(blocks),
         "server_gpu": None, "server_power": None,
     }
+
+
+# BBA-12: blockwise ABBA extension. Default None => use cfg.target_mde_pct.
+# Assumption (audit left threshold open): "zu breit" means the pre-set t-CI over
+# per-cycle B-A differences is wider than target_mde_pct (smallest effect of interest).
+ABBA_CI_WIDTH_PCT_DEFAULT = None
+
+
+def _abba_cycle_ci(pct_diffs: list[float], conf: float) -> dict | None:
+    """Two-sided t confidence interval over per-cycle B-A percent differences.
+
+    Unit is the difference per full ABBA cycle (A1/B1/B2/A2), not per request.
+    Returns None when fewer than 2 cycles are available (no CI for one cycle).
+    Uses the project's dependency-free _t_crit (Cornish-Fisher). Assumption
+    (BBA-12, audit left method open): t-interval over cycle diffs; _t_crit is
+    <1% for df>=2 but rougher for df==1 (the 2-cycle case).
+    """
+    from .metrics import _t_crit
+    n = len(pct_diffs)
+    if n < 2:
+        return None
+    mean = sum(pct_diffs) / n
+    var = sum((x - mean) ** 2 for x in pct_diffs) / (n - 1)
+    std = var ** 0.5
+    half = _t_crit(n - 1, conf) * std / (n ** 0.5)
+    return {
+        "n_cycles": n,
+        "mean_pct_diff": mean,
+        "std_pct_diff": std,
+        "conf": conf,
+        "ci_low_pct": mean - half,
+        "ci_high_pct": mean + half,
+        "ci_width_pct": 2 * half,
+    }
+
+
+def _aggregate_abba_cycles(cycles: list[dict], endpoint_a: str, endpoint_b: str,
+                           model: str, *, planned: int, threshold: float,
+                           conf: float, stop_reason: str) -> dict:
+    """Aggregate multiple full ABBA cycles. Keeps all raw blocks."""
+    all_blocks: list[dict] = []
+    for c in cycles:
+        for b in c.get("blocks") or []:
+            all_blocks.append(dict(b, cycle=c.get("cycle")))
+    pct_diffs = [c.get("summary", {}).get("pct_diff") for c in cycles]
+    clean_diffs = [float(d) for d in pct_diffs if d is not None]
+    ci = _abba_cycle_ci(clean_diffs, conf) if len(clean_diffs) >= 2 else None
+
+    def _mean(key: str):
+        vals = [c.get("summary", {}).get(key) for c in cycles]
+        vals = [float(v) for v in vals if v is not None]
+        return (sum(vals) / len(vals)) if vals else None
+
+    full_preplanned = len(cycles) == planned
+    significance_eligible = full_preplanned and ci is not None
+    significant = None
+    if significance_eligible and ci is not None:
+        significant = (ci["ci_low_pct"] > 0) or (ci["ci_high_pct"] < 0)
+
+    return {
+        "mode": "abba",
+        "order": [label for label, _ in ABBA_ORDER],
+        "endpoint_a": endpoint_a, "endpoint_b": endpoint_b, "model": model,
+        "blocks": all_blocks,
+        "cycles": [
+            {
+                "cycle": c.get("cycle"),
+                "blocks": c.get("blocks"),
+                "summary": c.get("summary"),
+                "mode": c.get("mode"),
+                "order": c.get("order"),
+            }
+            for c in cycles
+        ],
+        "summary": {
+            "a_med": _mean("a_med"),
+            "b_med": _mean("b_med"),
+            "pct_diff": _mean("pct_diff"),
+            "drift_a_pct": _mean("drift_a_pct"),
+            "drift_b_pct": _mean("drift_b_pct"),
+            "n_cycles": len(cycles),
+            "per_cycle_pct_diff": pct_diffs,
+            "ci": ci,
+            "significant": significant,
+            "significance_eligible": significance_eligible,
+        },
+        "extension": {
+            "planned_cycles": planned,
+            "cycles_run": len(cycles),
+            "stop_reason": stop_reason,
+            "stopped_early": len(cycles) < planned,
+            "ci_width_pct_threshold": threshold,
+            "ci_width_pct_observed": (ci["ci_width_pct"] if ci else None),
+            "conf": conf,
+            "multiple_testing_note": (
+                "Multiple looks / optional early stopping: cycles were evaluated "
+                "sequentially against a pre-set CI-width threshold. "
+                "Significance is reported only when the full pre-planned cycle count "
+                "was executed (significance_eligible=true). Do not treat an early-stopped "
+                "narrow CI as confirmatory significance."
+            ),
+            "statistics_unit": (
+                "B-A percent difference per full ABBA cycle (A1/B1/B2/A2), not per request"
+            ),
+            "ci_method": (
+                "two-sided t-interval over per-cycle pct_diff using dependency-free _t_crit; "
+                "assumption (audit left method open). _t_crit Cornish-Fisher is rough for df=1 (2 cycles)."
+            ),
+        },
+        "server_gpu": None, "server_power": None,
+    }
+
+
+async def abba_ab_extended(endpoint_a: str, endpoint_b: str, model: str,
+                           corpus: dict[str, list[Prompt]], cfg: Config,
+                           log=print, api_key_a: str | None = None,
+                           api_key_b: str | None = None,
+                           max_cycles: int | None = None,
+                           ci_width_pct: float | None = None) -> dict:
+    """BBA-12: 1..N full ABBA cycles (wrapper around abba_ab, no behavior change).
+
+    - planned==1: returns abba_ab() result unchanged (current behavior).
+    - planned 2..3: runs full cycles sequentially; stops early only when the
+      pre-set CI width over per-cycle B-A pct diffs is <= threshold.
+    - Never runs a half cycle. All raw blocks are preserved.
+    - Significance only after full pre-planned cycle count; multiple testing named.
+    """
+    planned = int(cfg.abba_max_cycles if max_cycles is None else max_cycles)
+    if planned < 1 or planned > 3:
+        raise ValueError(f"abba_max_cycles must be 1..3, got {planned}")
+    threshold = ci_width_pct
+    if threshold is None:
+        threshold = cfg.abba_ci_width_pct
+    if threshold is None:
+        threshold = ABBA_CI_WIDTH_PCT_DEFAULT
+    if threshold is None:
+        # Assumption (BBA-12): audit left threshold open; use target_mde_pct.
+        threshold = cfg.target_mde_pct
+    threshold = float(threshold)
+
+    if planned == 1:
+        return await abba_ab(endpoint_a, endpoint_b, model, corpus, cfg,
+                             log=log, api_key_a=api_key_a, api_key_b=api_key_b)
+
+    cycles: list[dict] = []
+    stop_reason = "max_cycles_reached"
+    for i in range(planned):
+        log(f"[abba] cycle {i + 1}/{planned} (planned={planned}, ci_width_threshold={threshold})")
+        r = await abba_ab(endpoint_a, endpoint_b, model, corpus, cfg,
+                          log=log, api_key_a=api_key_a, api_key_b=api_key_b)
+        cycle = dict(r)
+        cycle["cycle"] = i + 1
+        cycle["blocks"] = [dict(b, cycle=i + 1) for b in (r.get("blocks") or [])]
+        cycles.append(cycle)
+        if len(cycles) >= planned:
+            stop_reason = "max_cycles_reached"
+            break
+        if len(cycles) == 1:
+            # No CI with one cycle; continue if more cycles are planned.
+            continue
+        diffs = [c.get("summary", {}).get("pct_diff") for c in cycles]
+        if any(d is None for d in diffs):
+            continue
+        ci = _abba_cycle_ci([float(d) for d in diffs], cfg.conf)
+        if ci is not None and ci["ci_width_pct"] <= threshold:
+            stop_reason = "ci_narrow_enough"
+            break
+
+    return _aggregate_abba_cycles(cycles, endpoint_a, endpoint_b, model,
+                                  planned=planned, threshold=threshold,
+                                  conf=cfg.conf, stop_reason=stop_reason)

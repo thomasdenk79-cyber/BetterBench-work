@@ -2,7 +2,8 @@
 
 Contract for the `smart-run/1` protocol and its supporting steps. The source of
 truth is `bundles/memory/betterbench-acceleration-audit-opus.md` (§BBA-1 to
-§BBA-10); this document states the implemented rules without inventing
+§BBA-10); design context is `bundles/memory/betterbench-2-smart-run-design.md`.
+This document states the implemented rules without inventing
 benchmark numbers. Mock tests prove wiring and honesty rules, not GPU
 performance.
 
@@ -41,6 +42,14 @@ loader read path.
 `request_timeout_s` in the configs (600/900/1200 s) is an uncalibrated
 assumption; the run gate requires `request_timeout_s > 2 × longest expected
 TTFT` from calibration. Parity corpora and their output limits are untouched.
+
+Profile selection is declarative; it must not start engines or change runtime
+state by itself. The contract-level tier names are:
+
+- `full`: complete profile (all required evidence/gates enabled).
+- `standard`: default profile for normal runs.
+- `fast`: reduced profile for quick checks; it must not weaken mandatory gates.
+- `remote_profile`: profile for remote/worker execution constraints.
 
 ## States and statuses
 
@@ -116,7 +125,29 @@ reported with a reason and never silently removed. This discipline applies to
 buffered topics/cells only and is not a justification for buffered runs
 elsewhere. A non-buffered cell that the loader heuristic still loads buffered
 gets `loader_path_violation`; its load time is invalid, and decode values are
-usable only when all arms had the same loader path.
+usable only when all arms had the same loader path. A buffered
+exception/entitlement requires task/owner proof (task id and required fields);
+missing or expired proof is rejected. For non-buffered topics, buffered cells
+are rejected, never silently dropped.
+
+
+## Gates
+
+- **G1**: baseline/identity gate (warm-proof / identity evidence before
+  comparison claims).
+- **G2b**: CV/stability gate; unstable cells are not accepted as final.
+- **B4b lock**: B4b remains blocked/locked unless its explicit evidence contract
+  is satisfied. Do not bypass or reinterpret the lock.
+
+Gate outcomes must be reported as facts (`pass`/`fail`/`blocked`/`unknown`), not
+as inferred success.
+
+## End-to-end flow (BBA)
+
+1. Plan cells (pure planning, read/emit only; no engine start/stop, no SSH).
+2. Run admitted cells per plan and profile.
+3. Evaluate gates and persist evidence.
+4. Stop or escalate only by explicit gate/policy decision.
 
 ## Tool rule boundaries (BBA-10)
 
@@ -126,7 +157,10 @@ comparisons. Both together require `tool_comparison: true`, a separate load
 per tool and a balanced alternating category order; odd category counts or a
 missing swap are rejected. Otherwise the document states
 `tool_comparison_allowed: false`. This is not called "ABBA logic"; the two
-tools cannot share one warm engine.
+tools cannot share one warm engine: `basalt-bench` starts its own engine per
+measurement, so a second-tool warm-engine advantage does not come from shared KV
+state (OS cache may still help). Starting `basalt-bench` is out of scope for the
+planner.
 
 ## Peer boundaries (BBA-11)
 
