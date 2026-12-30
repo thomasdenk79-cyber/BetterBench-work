@@ -5,6 +5,7 @@ reader would mistake for complete."""
 from __future__ import annotations
 
 import os
+import threading
 
 import pytest
 
@@ -49,4 +50,39 @@ def test_atomic_write_cleanups_the_tmp_when_replacement_fails(tmp_path, monkeypa
     monkeypatch.setattr(os, "replace", lambda a, b: (_ for _ in ()).throw(OSError("nope")))
     with pytest.raises(OSError):
         _atomic_write(p, "data")
+    assert not [f for f in p.parent.iterdir() if f.name.endswith(".tmp")]
+
+
+def test_atomic_write_concurrent_writers_use_distinct_temps(tmp_path, monkeypatch):
+    """Two writers in one process used to share <name>.<pid>.tmp and could
+    lose one write; each writer must stage in its own unique temp file."""
+    p = tmp_path / "results.json"
+    barrier = threading.Barrier(2, timeout=5)
+    sources = []
+    orig_replace = os.replace
+
+    def replace(src, dst):
+        sources.append(str(src))
+        barrier.wait()
+        return orig_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", replace)
+    errors = []
+    contents = ("A" * 100_000, "B" * 100_000)
+
+    def writer(text):
+        try:
+            _atomic_write(p, text)
+        except Exception as exc:  # keep both threads alive for the barrier
+            errors.append(exc)
+
+    threads = [threading.Thread(target=writer, args=(text,)) for text in contents]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+    assert not any(t.is_alive() for t in threads)
+    assert not errors
+    assert len(sources) == 2 and len(set(sources)) == 2
+    assert p.read_text(encoding="utf-8") in contents
     assert not [f for f in p.parent.iterdir() if f.name.endswith(".tmp")]
