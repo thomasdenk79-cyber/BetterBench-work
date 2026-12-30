@@ -656,6 +656,48 @@ def _load_cells_input(path: str) -> list:
     sys.exit("plan: input must be a JSON list of cells or an object with a 'cells' list")
 
 
+
+def cmd_peer_run(args):
+    from .peer_load import normalize_targets, run_peer_load, validate_peer_load
+    cfg = Config.load(args.config)
+    key = _api_key(args.api_key)
+    try:
+        raw_targets = json.loads(Path(args.targets).read_text())
+    except (OSError, json.JSONDecodeError) as e:
+        sys.exit(f"peer-run: cannot read targets: {e}")
+    try:
+        targets = normalize_targets(raw_targets)
+    except ValueError as e:
+        sys.exit(f"peer-run: {e}")
+    out = _resolve_out(args.out, "peer-run", args.arm, "peer-run.json")
+    print(f"output: {out}")
+    update.settle()
+    try:
+        doc = asyncio.run(run_peer_load(
+            targets,
+            peer_group=args.peer_group,
+            arm=args.arm,
+            client_count=args.client_count,
+            context=args.context,
+            output_tokens=args.output_tokens,
+            requests_per_client=args.requests_per_client,
+            pair_id=args.pair_id,
+            temperature=0.0,
+            top_p=cfg.top_p, top_k=cfg.top_k, seed=cfg.seed,
+            timeout=cfg.timeout_s,
+            api_key=key,
+            extra_body=cfg.extra_body() or None,
+            server_adapters=args.server_adapter or None,
+            log=print,
+        ))
+    except ValueError as e:
+        sys.exit(f"peer-run: {e}")
+    for issue in validate_peer_load(doc):
+        print(f"warning: peer-load — {issue}")
+    _atomic_write(out, json.dumps(doc, indent=2))
+    print(f"wrote {out}")
+
+
 def cmd_plan(args):
     """Read-only cell planner (BBA-8): no engine/GPU/SSH/systemctl."""
     from .cell_plan import plan_cells
@@ -930,6 +972,33 @@ def main(argv=None):
     plan.add_argument("--today", default=None,
                       help="override today (YYYY-MM-DD) for buffered_exception expiry checks")
     plan.set_defaults(func=cmd_plan)
+
+    pr = sub.add_parser(
+        "peer-run",
+        help="peer load driver: barrier + closed-loop clients over weighted targets",
+        parents=[common],
+    )
+    pr.add_argument("--targets", required=True,
+                    help="JSON list of targets (endpoint, model, gpu_uuids[], "
+                         "slots, optional queue_slots, weight) or {\"targets\": [...]}")
+    pr.add_argument("--peer-group", default="solo")
+    pr.add_argument("--arm", required=True)
+    pr.add_argument("--pair-id", required=True,
+                    help="pairing id; scaling requires equal pair_id and stage")
+    pr.add_argument("--client-count", type=_positive_int, default=1)
+    pr.add_argument("--context", default="1k",
+                    help="context target tokens or stage label, e.g. 1k/4k/16k")
+    pr.add_argument("--output-tokens", type=_positive_int, default=256)
+    pr.add_argument("--requests-per-client", type=_positive_int, default=1)
+    pr.add_argument("--server-adapter", action="append", default=None,
+                    help="server-adapter/1 JSON file; repeat once per host "
+                         "(missing file fields stay empty)")
+    pr.add_argument("--config")
+    pr.add_argument("--api-key", default=None)
+    pr.add_argument("--out", default=None,
+                    help="explicit output path; default: a versioned directory "
+                         "under $BETTERBENCH_HOME/runs/ (peer-run.json)")
+    pr.set_defaults(func=cmd_peer_run)
 
     args = p.parse_args(argv)
     args._argv = list(sys.argv[1:] if argv is None else argv)
