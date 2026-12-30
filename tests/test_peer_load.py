@@ -444,11 +444,66 @@ def test_cli_peer_run_writes_peer_load_document(server, tmp_path):
     assert doc["run"]["pair_id"] == "cli-pair"
     assert doc["summary"]["request_count"] == 1
     assert doc["summary"]["error_count"] == 0
+    assert "NOT aggregate throughput" in doc["summary"][
+        "engine_mean_single_request_rate_definition"]
+    assert doc["run"]["template_sha256"]
+    assert doc["run"]["parameters"]["max_tokens"] == 8
     assert validate_peer_load(doc) == []
 
 
+def test_scaling_requires_same_template_and_parameters():
+    base = _synth_doc("B_Ada", "pair-compat", "1k", ["qwen4"], 80.0)
+    pool = _synth_doc("P_Pool", "pair-compat", "1k", ["qwen4"], 160.0)
+    ok = assess_scaling(pool, [base])
+    assert ok["allowed"] is True
+    assert ok["scaling"] == "allowed"
+    assert ok["speedup"] == pytest.approx(2.0)
+
+    other_template = _synth_doc(
+        "P_Pool", "pair-compat", "1k", ["qwen4"], 160.0,
+        template_sha256="template-sha-2")
+    out = assess_scaling(other_template, [base])
+    assert out["allowed"] is False
+    assert out["scaling"] == "not_allowed"
+    assert out["reason"] == "template_or_parameters_mismatch"
+    assert out["mismatch_fields"] == ["template_sha256"]
+    assert out["speedup"] is None and out["common_speedup"] is None
+
+    other_params = _synth_doc(
+        "P_Pool", "pair-compat", "1k", ["qwen4"], 160.0,
+        parameters={"temperature": 0.7, "top_p": 0.95, "top_k": 20,
+                    "seed": None, "max_tokens": 8})
+    out = assess_scaling(other_params, [base])
+    assert out["allowed"] is False
+    assert out["scaling"] == "not_allowed"
+    assert out["reason"] == "template_or_parameters_mismatch"
+    assert out["mismatch_fields"] == ["parameters"]
+    assert out["speedup"] is None and out["common_speedup"] is None
+
+    # Missing compatibility fields refuse scaling instead of assuming equal
+    # defaults (both baseline missing and candidate missing).
+    legacy_base = _synth_doc(
+        "B_Legacy", "pair-compat", "1k", ["qwen4"], 80.0,
+        include_compat=False)
+    out = assess_scaling(pool, [legacy_base])
+    assert out["allowed"] is False
+    assert out["reason"] == "template_or_parameters_missing"
+    assert out["missing_fields"] == ["parameters", "template_sha256"]
+    assert out["speedup"] is None and out["common_speedup"] is None
+    legacy_cand = _synth_doc(
+        "P_Legacy", "pair-compat", "1k", ["qwen4"], 160.0,
+        include_compat=False)
+    out = assess_scaling(legacy_cand, [base])
+    assert out["allowed"] is False
+    assert out["reason"] == "template_or_parameters_missing"
+    assert out["missing_fields"] == ["parameters", "template_sha256"]
+    assert out["speedup"] is None and out["common_speedup"] is None
+
+
 def _synth_doc(arm, pair_id, stage, models, agg, *, errors=0,
-               queueing=False, requests=None):
+               queueing=False, requests=None,
+               template_sha256="template-sha-1", parameters=None,
+               include_compat=True):
     if requests is None:
         requests = [{"ok": True, "model": m, "decode_tps": 100.0}
                     for m in models]
@@ -459,14 +514,23 @@ def _synth_doc(arm, pair_id, stage, models, agg, *, errors=0,
         for i, m in enumerate(models)
     ]
     context_tokens = 1024 if stage == "1k" else 4096
+    run = {
+        "arm": arm, "pair_id": pair_id, "stage": stage,
+        "context_tokens": context_tokens,
+        "total_requests": len(requests),
+        "client_count": 1,
+    }
+    if include_compat:
+        if parameters is None:
+            parameters = {
+                "temperature": 0.0, "top_p": 0.95, "top_k": 20,
+                "seed": None, "max_tokens": 8,
+            }
+        run["template_sha256"] = template_sha256
+        run["parameters"] = parameters
     return {
         "schema": peer_load.SCHEMA_ID,
-        "run": {
-            "arm": arm, "pair_id": pair_id, "stage": stage,
-            "context_tokens": context_tokens,
-            "total_requests": len(requests),
-            "client_count": 1,
-        },
+        "run": run,
         "targets": targets,
         "requests": requests,
         "summary": {

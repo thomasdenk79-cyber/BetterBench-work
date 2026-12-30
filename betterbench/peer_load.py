@@ -641,13 +641,45 @@ def _mean_decode_for_model(doc: dict, model: str) -> float | None:
     return sum(vals) / len(vals) if vals else None
 
 
-def assess_scaling(candidate: dict, baselines: list[dict] | dict) -> dict:
-    """Assess scaling only for same pair_id + same stage + valid cells.
+def _compat_values(doc: dict) -> tuple[Any, Any]:
+    run = doc.get("run", {})
+    return run.get("template_sha256"), run.get("parameters")
 
+
+def _template_parameters_compatible(candidate: dict, baseline: dict
+                                    ) -> tuple[bool, list[str], list[str]]:
+    """Compare prompt template hash and request parameters between two arms.
+
+    Both fields are emitted per arm by ``run_peer_load``.  If either arm does
+    not expose them, the comparison fails honestly instead of assuming equal
+    defaults; a scaling statement needs proven-equal prompts and parameters.
+    """
+    c_tpl, c_params = _compat_values(candidate)
+    b_tpl, b_params = _compat_values(baseline)
+    mismatched: list[str] = []
+    missing: list[str] = []
+    if not (isinstance(c_tpl, str) and c_tpl.strip()
+            and isinstance(b_tpl, str) and b_tpl.strip()):
+        missing.append("template_sha256")
+    elif c_tpl != b_tpl:
+        mismatched.append("template_sha256")
+    if not (isinstance(c_params, dict) and isinstance(b_params, dict)):
+        missing.append("parameters")
+    elif c_params != b_params:
+        mismatched.append("parameters")
+    return not mismatched and not missing, mismatched, missing
+
+
+def assess_scaling(candidate: dict, baselines: list[dict] | dict) -> dict:
+    """Assess scaling only for same pair_id + stage + template + parameters.
+
+    Valid cells must also share the prompt template hash and request
+    parameters, otherwise a plausible speedup would compare different work.
+    Missing compatibility fields refuse scaling instead of guessing defaults.
     Task 107 mixes two different models in one arm: then no common speedup is
     emitted; instead per-model decode-rate loss against the matching solo arm
     is reported.  Single-model pools get a speedup only when pairing, stage,
-    validity and the slot rule all allow it.
+    compatibility, validity and the slot rule all allow it.
     """
     if isinstance(baselines, dict):
         baselines = [baselines]
@@ -659,8 +691,11 @@ def assess_scaling(candidate: dict, baselines: list[dict] | dict) -> dict:
         "stage": cand_stage,
         "candidate_arm": cand_run.get("arm"),
         "baseline_arm": None,
+        "allowed": False,
         "scaling": "not_allowed",
         "reason": None,
+        "mismatch_fields": [],
+        "missing_fields": [],
         "speedup": None,
         "common_speedup": None,
         "per_model_loss": None,
@@ -673,8 +708,22 @@ def assess_scaling(candidate: dict, baselines: list[dict] | dict) -> dict:
         result["reason"] = "queueing_expected"
         return result
 
+    c_tpl, c_params = _compat_values(candidate)
+    cand_missing = []
+    if not (isinstance(c_tpl, str) and c_tpl.strip()):
+        cand_missing.append("template_sha256")
+    if not isinstance(c_params, dict):
+        cand_missing.append("parameters")
+    if cand_missing:
+        result["reason"] = "template_or_parameters_missing"
+        result["missing_fields"] = sorted(cand_missing)
+        return result
+
     cand_models = _doc_models(candidate)
     matched: list[tuple[dict, list[str]]] = []
+    compatible: list[tuple[dict, list[str]]] = []
+    any_mismatch: set[str] = set()
+    any_missing: set[str] = set()
     for baseline in baselines:
         b_run = baseline.get("run", {})
         if b_run.get("pair_id") != cand_pair:
@@ -682,9 +731,24 @@ def assess_scaling(candidate: dict, baselines: list[dict] | dict) -> dict:
         if _doc_stage(baseline) != (cand_stage, cand_ctx):
             continue
         matched.append((baseline, _doc_models(baseline)))
+        ok, mismatched, missing = _template_parameters_compatible(
+            candidate, baseline)
+        if ok:
+            compatible.append((baseline, _doc_models(baseline)))
+        else:
+            any_mismatch.update(mismatched)
+            any_missing.update(missing)
     if not matched:
         result["reason"] = "unpaired_cell"
         return result
+    if not compatible:
+        result["reason"] = ("template_or_parameters_mismatch"
+                            if any_mismatch
+                            else "template_or_parameters_missing")
+        result["mismatch_fields"] = sorted(any_mismatch)
+        result["missing_fields"] = sorted(any_missing)
+        return result
+    matched = compatible
 
     # Multi-model arm (Task 107): loss per model, never a common speedup.
     if len(cand_models) > 1:
@@ -741,6 +805,7 @@ def assess_scaling(candidate: dict, baselines: list[dict] | dict) -> dict:
         result["reason"] = "throughput_not_supplied"
         return result
     speedup = float(cand_tps) / float(base_tps)
+    result["allowed"] = True
     result["scaling"] = "allowed"
     result["speedup"] = speedup
     result["common_speedup"] = speedup
