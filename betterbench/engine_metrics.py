@@ -94,60 +94,55 @@ def parse_engine_log(text: str, source: str | None = None) -> dict:
     }
 
 
-def _slice_text(text: str, *, start_after: str | None = None, stop_before: str | None = None) -> str:
-    """Return the section of text relevant to one engine start (BBA-9 review fix).
+def _slice_text(text: str, *, start_after: str | None = None, stop_before: str | None = None) -> tuple[str, str | None]:
+    """Return (section, error) for one engine start (BBA-9 review fix).
 
     Optional window separators let the caller pass only the own start section.
     Without a window, the full text is parsed (and multi-start evidence stays
-    ambiguous by design).
+    ambiguous by design). If a marker is set but not found, return an explicit
+    error so the caller does not silently evaluate the full file.
     """
     out = text
     if start_after:
         idx = out.find(start_after)
-        if idx != -1:
-            out = out[idx + len(start_after):]
+        if idx == -1:
+            return "", f"start_after marker not found: {start_after!r}"
+        out = out[idx + len(start_after):]
     if stop_before:
         idx = out.find(stop_before)
-        if idx != -1:
-            out = out[:idx]
-    return out
+        if idx == -1:
+            return "", f"stop_before marker not found: {stop_before!r}"
+        out = out[:idx]
+    return out, None
 
 
-def _is_page_cache_diagnostic(line: str, *, has_odirect: bool) -> bool:
-    """True when a "using OS page cache" line is a cache diagnostic, not a loader decision.
-
-    BBA-9 review fix: the same start phase may log a page-cache capacity
-    diagnostic ("available covers ...") AND real O_DIRECT opens. In that case the
-    page-cache line is diagnostic and the O_DIRECT opens are the actual loader
-    mode. Narrow rule: only treat as diagnostic when the line has the known
-    "available covers" diagnostic shape AND O_DIRECT evidence is present in the
-    same section. Without O_DIRECT, the same line remains buffered loader evidence
-    (preserves the quoted buffered fixture from load-profiling-125s.md).
-    """
-    return has_odirect and ("available covers" in line.lower())
+def _is_covers_diagnostic(line: str) -> bool:
+    """Known page-cache capacity diagnostic shape (not a loader decision)."""
+    return "available covers" in line.lower()
 
 
 def _collect_evidence_lines(text: str) -> dict[str, list[str]]:
     """Return matching raw lines per evidence class (BBA-9)."""
     raw_lines = [raw.rstrip("\n").strip() for raw in text.splitlines() if raw.strip()]
-    odirect = [line for line in raw_lines if _ODIRECT_RE.search(line)]
-    has_odirect = len(odirect) > 0
-
     found: dict[str, list[str]] = {
         "loaded": [],
-        "page_cache": [],
-        "page_cache_diagnostic": [],
-        "odirect": odirect,
+        "page_cache": [],          # 'using OS page cache' lines (all forms)
+        "page_cache_plain": [],    # without 'available covers' (plain buffered decision)
+        "page_cache_covers": [],   # with 'available covers' (diagnostic-shaped)
+        "odirect": [],
         "ple_io": [],
     }
     for line in raw_lines:
         if _LOADED_RE.search(line):
             found["loaded"].append(line)
         if _PAGE_CACHE_RE.search(line):
-            if _is_page_cache_diagnostic(line, has_odirect=has_odirect):
-                found["page_cache_diagnostic"].append(line)
+            found["page_cache"].append(line)
+            if _is_covers_diagnostic(line):
+                found["page_cache_covers"].append(line)
             else:
-                found["page_cache"].append(line)
+                found["page_cache_plain"].append(line)
+        if _ODIRECT_RE.search(line):
+            found["odirect"].append(line)
         if _PLE_IO_RE.search(line):
             found["ple_io"].append(line)
     return found
@@ -174,10 +169,20 @@ def parse_load_evidence(
 
     Missing path evidence => "unknown" (never guessed as "direct").
     """
-    section = _slice_text(text, start_after=start_after, stop_before=stop_before)
+    section, slice_err = _slice_text(text, start_after=start_after, stop_before=stop_before)
+    if slice_err is not None:
+        # BBA-9 review fix (A1): marker miss must not silently parse full file.
+        return {
+            "loader_path": "ambiguous",
+            "serve_ple_io": None,
+            "loaded_gib": None,
+            "load_seconds": None,
+            "evidence_lines": [],
+            "loader_path_reason": slice_err,
+        }
     ev = _collect_evidence_lines(section)
     evidence_lines: list[str] = []
-    for key in ("loaded", "page_cache", "page_cache_diagnostic", "odirect", "ple_io"):
+    for key in ("loaded", "page_cache", "odirect", "ple_io"):
         evidence_lines.extend(ev[key])
 
     # serve/effective ple-io (config flag) - independent from loader path.
@@ -198,21 +203,27 @@ def parse_load_evidence(
             loaded_gib = float(last.group(1))
             load_seconds = float(last.group(2))
 
-    has_buffered = len(ev["page_cache"]) > 0
     has_direct = len(ev["odirect"]) > 0
-    has_cache_diagnostic = len(ev["page_cache_diagnostic"]) > 0
+    has_plain_buffered = len(ev["page_cache_plain"]) > 0
+    has_covers = len(ev["page_cache_covers"]) > 0
     load_count = len(ev["loaded"])
+
+    # BBA-9 review fix (A2): "available covers" is a diagnostic ONLY when it
+    # appears with O_DIRECT in the same start section AND there is no plain
+    # buffered loader-decision line ("using OS page cache" without covers) in
+    # that section. Otherwise treat covers as buffered evidence (conservative).
+    covers_is_diagnostic = has_covers and has_direct and not has_plain_buffered
+    has_buffered_decision = has_plain_buffered or (has_covers and not covers_is_diagnostic)
+    has_cache_diagnostic = has_covers and covers_is_diagnostic
 
     # Ambiguous when multiple starts are present (no time window) or evidence conflicts.
     multiple_starts = load_count > 1
-    # BBA-9 review fix: multiple O_DIRECT opens inside one start are one direct
-    # mode (multi-shard). Multiple buffered loader-decision markers remain
-    # ambiguous without a window. Conflicting loader decisions (buffered decision
-    # + O_DIRECT) are ambiguous. A cache diagnostic + O_DIRECT means the loader
-    # opened O_DIRECT while also logging a cache-capacity diagnostic: treat as
-    # direct (O_DIRECT is the actual loader action) and keep diagnostic in evidence.
-    conflicting = has_buffered and has_direct
-    repeated_buffered_decisions = len(ev["page_cache"]) > 1
+    # multiple O_DIRECT opens inside one start are one direct mode (multi-shard).
+    # Multiple buffered loader-decision markers remain ambiguous without a window.
+    conflicting = has_buffered_decision and has_direct
+    repeated_buffered_decisions = (len(ev["page_cache_plain"]) > 1) or (
+        has_covers and not covers_is_diagnostic and len(ev["page_cache_covers"]) > 1
+    )
 
     loader_path_reason: str | None = None
     if multiple_starts or conflicting or repeated_buffered_decisions:
@@ -224,15 +235,15 @@ def parse_load_evidence(
         else:
             loader_path_reason = "multiple buffered loader-decision markers in section (no unambiguous start window)"
     elif has_direct:
-        # One or many O_DIRECT opens = one direct mode for the section.
         loader_path = "direct"
         if has_cache_diagnostic:
             loader_path_reason = "O_DIRECT opens present; page-cache line is diagnostic (available-covers), not a buffered loader decision"
-    elif has_buffered:
+    elif has_buffered_decision:
         loader_path = "buffered"
     else:
         loader_path = "unknown"  # missing line => unknown, never "direct"
-        if has_cache_diagnostic:
+        if has_covers and not has_direct:
+            # covers-only without O_DIRECT and not treated as buffered decision? shouldn't happen
             loader_path_reason = "only page-cache diagnostic present (no loader decision, no O_DIRECT)"
 
     out = {

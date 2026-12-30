@@ -169,3 +169,48 @@ def test_parse_engine_log_unchanged():
     assert out["ple_rowcache"]["fill"] == 0.91
     assert out["source"] == "x.log"
     assert out["status"] == "parsed"
+
+
+def test_window_marker_miss_returns_ambiguous_with_reason():
+    # BBA-9 review fix (A1): missing marker must not silently parse full file.
+    ev = parse_load_evidence(VIRTIOFS_BUFFERED, start_after="=== NOPE ===")
+    assert ev["loader_path"] == "ambiguous"
+    assert "marker not found" in (ev.get("loader_path_reason") or "")
+    assert ev["evidence_lines"] == []
+
+    ev2 = parse_load_evidence(VIRTIOFS_BUFFERED, stop_before="=== NOPE ===")
+    assert ev2["loader_path"] == "ambiguous"
+    assert "marker not found" in (ev2.get("loader_path_reason") or "")
+
+
+def test_covers_plus_odirect_same_start_direct_with_reason():
+    # BBA-9 review fix (A2): covers diagnostic + O_DIRECT in same start => direct.
+    text = """\
+using OS page cache (117.4 GiB available covers 30.3 GiB read + 22.5 GiB host)
+open(O_DIRECT) /m/weights/shard-00001.gguf
+loaded 47.2GiB 12.9s
+"""
+    ev = parse_load_evidence(text)
+    assert ev["loader_path"] == "direct"
+    assert "diagnostic" in (ev.get("loader_path_reason") or "").lower()
+    assert ev["load_seconds"] == 12.9
+
+
+def test_covers_plus_separate_buffered_segment_ambiguous():
+    # BBA-9 review fix (A2): covers-shaped line + a plain buffered decision line
+    # (separate buffered segment) + O_DIRECT => must not become direct.
+    text = """\
+using OS page cache (117.4 GiB available covers 30.3 GiB read + 22.5 GiB host)
+using OS page cache
+open(O_DIRECT) /m/weights/shard-00001.gguf
+loaded 47.2GiB 12.9s
+"""
+    ev = parse_load_evidence(text)
+    assert ev["loader_path"] == "ambiguous"
+
+
+def test_pure_buffered_still_buffered():
+    # A2 calibration guard: pure buffered remains buffered.
+    ev = parse_load_evidence(VIRTIOFS_BUFFERED)
+    assert ev["loader_path"] == "buffered"
+    assert ev["load_seconds"] == 110.0

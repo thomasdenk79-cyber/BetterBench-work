@@ -362,6 +362,9 @@ def _tool_comparison_enabled(cell: Mapping[str, Any]) -> bool:
     return cell.get("tool_comparison") is True
 
 
+ALLOWED_TOOLS: frozenset[str] = frozenset({"betterbench", "basalt-bench"})
+
+
 def _normalize_tool(cell: Mapping[str, Any]) -> tuple[str | None, str | None]:
     """Return (tool, error). Missing tool is allowed for backward compat.
 
@@ -385,7 +388,13 @@ def _normalize_tool(cell: Mapping[str, Any]) -> tuple[str | None, str | None]:
     parts = [p.strip() for p in str(value).replace(";", ",").split(",") if p.strip()]
     if len(parts) > 1:
         return None, "cell must have exactly one tool (multiple tools encoded in one cell)"
-    return str(value).strip(), None
+    tool = str(value).strip()
+    # BBA-10 review fix (Hy41 A3): allowlist exact tool names from audit.
+    if tool not in ALLOWED_TOOLS:
+        return None, (
+            f"tool must be one of {sorted(ALLOWED_TOOLS)!r} (exact name); got {str(value)!r}"
+        )
+    return tool, None
 
 
 def _comparison_group_id(cell: Mapping[str, Any]) -> str:
@@ -444,9 +453,13 @@ def _validate_tool_comparisons(accepted: list[dict[str, Any]]) -> list[dict[str,
         # Category alternation check.
         cat_order: list[str] = []
         cat_tools: dict[str, list[str]] = {}
+        missing_category = False
         for c in gcells:
             cat = c.get("category")
-            cat_name = str(cat).strip() if _is_text(cat) else "__no_category__"
+            if not _is_text(cat):
+                missing_category = True
+                continue
+            cat_name = str(cat).strip()
             if cat_name not in cat_tools:
                 cat_tools[cat_name] = []
                 cat_order.append(cat_name)
@@ -454,7 +467,9 @@ def _validate_tool_comparisons(accepted: list[dict[str, Any]]) -> list[dict[str,
             if isinstance(tool, str):
                 cat_tools[cat_name].append(tool)
 
-        if cat_order == ["__no_category__"]:
+        # BBA-10 review fix (A4): missing category in a tool comparison must be
+        # rejected (not counted as an implicit category).
+        if missing_category or not cat_order:
             for c in gcells:
                 rejections.append({
                     "index": c["_index"], "id": c["id"], "topic": c.get("topic"),

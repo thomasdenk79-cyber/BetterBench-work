@@ -407,3 +407,40 @@ def test_two_tools_count_as_two_loads():
     assert plan["loads_total"] == 2
     tools = {g["load_key"]["tool"] for g in plan["groups"]}
     assert tools == {"betterbench", "basalt-bench"}
+
+
+def test_tool_allowlist_rejects_slash_plus_ampersand():
+    # BBA-10 review fix (A3): only exact tool names allowed.
+    base = dict(binary_sha="b", pack_sha="p")
+    bads = ["betterbench/basalt-bench", "betterbench+basalt-bench", "betterbench & basalt-bench",
+            "betterbench basalt-bench", "BetterBench", "basalt_bench"]
+    for val in bads:
+        plan = plan_cells([_cell("t", tool=val, **base)], today="2026-12-30")
+        assert plan["accepted_cells"] == 0, val
+        assert plan["rejected_count"] == 1, val
+        assert "tool must be one of" in plan["rejected_cells"][0]["reason"], val
+
+
+def test_tool_allowlist_accepts_exact_names():
+    base = dict(binary_sha="b", pack_sha="p")
+    for val in ["betterbench", "basalt-bench"]:
+        plan = plan_cells([_cell("t", tool=val, **base)], today="2026-12-30")
+        assert plan["rejected_count"] == 0, val
+        assert plan["accepted_cells"] == 1, val
+
+
+def test_tool_comparison_mixed_missing_category_rejected():
+    # BBA-10 review fix (A4): mixed missing category must not count as implicit category.
+    base = dict(binary_sha="b", pack_sha="p", pack_path="/m", filesystem="ext4",
+                gpu_assignment="gpu0", kv_format="q8", ple_io="direct", row_cache="off", engine_flags={})
+    cells = [
+        _tool_cell("cmp", "betterbench", "cat1", tool_comparison=True, id="c1-bb", comparison_id="cmp1", **base),
+        _tool_cell("cmp", "basalt-bench", "cat1", tool_comparison=True, id="c1-ba", comparison_id="cmp1", **base),
+        # missing category on these two
+        _cell("cmp", tool="basalt-bench", tool_comparison=True, id="c2-ba", comparison_id="cmp1", **base),
+        _cell("cmp", tool="betterbench", tool_comparison=True, id="c2-bb", comparison_id="cmp1", **base),
+    ]
+    plan = plan_cells(cells, today="2026-12-30")
+    assert plan["accepted_cells"] == 0
+    assert plan["rejected_count"] == 4
+    assert any("missing category" in r["reason"] for r in plan["rejected_cells"])
