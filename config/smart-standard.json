@@ -1,0 +1,10 @@
+{
+  "stages": [1000, 4000, 16000, 64000],
+  "output_tokens": 512,
+  "output_rationale": "Balanced decode cap for routine smart-run comparisons; covers 1k-64k context growth with enough output to observe stable decode without dominating wall time.",
+  "categories": ["prose", "conv", "struct", "raw"],
+  "replicates_min": 5,
+  "replicates_max": 5,
+  "request_timeout_s": 900,
+  "ple_io": "direct"
+}

@@ -1,0 +1,10 @@
+{
+  "stages": [1000, 4000, 16000],
+  "output_tokens": 256,
+  "output_rationale": "Short decode cap for quick growing-loop smoke runs; keeps decode cost small while still measuring TTFT and incremental prefill across three context stages.",
+  "categories": ["prose", "conv", "struct", "raw"],
+  "replicates_min": 5,
+  "replicates_max": 5,
+  "request_timeout_s": 600,
+  "ple_io": "direct"
+}
