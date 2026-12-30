@@ -233,6 +233,7 @@ async def run_growing(endpoint: str, model: str, stages: list[int],
                       categories: list[str] | None = None, *,
                       replicates: int = 1, output_tokens: int = 256,
                       profile: str | dict | None = None,
+                      profile_obj=None,
                       peer_group: str = "solo", client_count: int = 1,
                       temperature: float = 0.0, top_p: float = 0.95,
                       top_k: int | None = 20, seed: int | None = None,
@@ -271,8 +272,9 @@ async def run_growing(endpoint: str, model: str, stages: list[int],
 
     engine_instance_id, engine_state, storage_state = resolve_adapter_evidence(
         adapter_evidence, engine_instance_id, engine_state, storage_state)
+    identity_profile = profile_obj if profile_obj is not None else profile
     identity = checkpoint_mod.build_identity(
-        profile=profile, model=model, endpoint=endpoint,
+        profile=identity_profile, model=model, endpoint=endpoint,
         binary_sha256=binary_sha256, pack_sha256=pack_sha256,
         profile_hash_value=profile_hash)
     sessions: list[dict] = []

@@ -134,15 +134,26 @@ def reset_checkpoint(path: str | Path) -> None:
 
 
 def _fsync_dir(directory: Path) -> None:
-    """Best-effort directory fsync so a newly created checkpoint entry is durable."""
+    """Directory fsync so a newly created checkpoint entry is durable.
+
+    Failures are never silent (BBA-7 integration requirement): the caller gets
+    a RuntimeWarning naming the directory and OS error; the already-appended
+    checkpoint line stays valid.
+    """
+    import warnings
     try:
         fd = os.open(str(directory), os.O_RDONLY)
-    except OSError:
+    except OSError as e:
+        warnings.warn(
+            f"checkpoint directory fsync skipped: cannot open {directory}: {e}",
+            RuntimeWarning, stacklevel=2)
         return
     try:
         os.fsync(fd)
-    except OSError:
-        pass
+    except OSError as e:
+        warnings.warn(
+            f"checkpoint directory fsync failed for {directory}: {e}",
+            RuntimeWarning, stacklevel=2)
     finally:
         os.close(fd)
 

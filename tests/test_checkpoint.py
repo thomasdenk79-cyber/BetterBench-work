@@ -235,3 +235,25 @@ def test_profile_hash_uses_as_dict_contract():
     plain = Profile().as_dict()
     assert (checkpoint.profile_hash(Profile())
             == checkpoint.profile_hash(plain))
+
+
+def test_dir_fsync_error_warns_not_silent(monkeypatch, tmp_path):
+    import os as os_mod
+
+    cp = tmp_path / "measurements.jsonl"
+    real_fsync = os_mod.fsync
+    calls = {"n": 0}
+
+    def fail_dir_fsync(fd):
+        calls["n"] += 1
+        if calls["n"] == 2:  # file fsync first, directory fsync second
+            raise OSError("simulated directory fsync failure")
+        return real_fsync(fd)
+
+    monkeypatch.setattr(os_mod, "fsync", fail_dir_fsync)
+    with pytest.warns(RuntimeWarning, match="directory fsync failed"):
+        append_session(cp, {"session_id": "s1", "measurements": []}, IDENTITY)
+    assert calls["n"] == 2
+    # The session line is still readable despite the directory-fsync error.
+    sessions, warnings_, _ = read_checkpoint(cp)
+    assert [s["session_id"] for s in sessions] == ["s1"]

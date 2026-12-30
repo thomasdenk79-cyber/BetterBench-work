@@ -493,6 +493,27 @@ def cmd_ab(args):
     print(render_ab_markdown(ab))
 
 
+def _load_profile_arg(value):
+    """Resolve --profile: a JSON profile file becomes a SmartProfile object.
+
+    A plain label is kept as a string (backward compatible).  When the value
+    names an existing file it is strictly validated via BBA-2 smart_profile
+    and returned as an object so timeout gate and checkpoint identity hash
+    share the same canonical ``as_dict()`` payload.
+    """
+    if not value:
+        return None, None
+    p = Path(value)
+    if not p.exists():
+        return value, None
+    from .smart_profile import load_profile
+    try:
+        profile_obj = load_profile(p)
+    except (OSError, ValueError) as e:
+        sys.exit(f"smart-run: invalid profile {value}: {e}")
+    return profile_obj.name, profile_obj
+
+
 def cmd_smart_run(args):
     from .growing import CATEGORY_TASKS, parse_stage_tokens, smart_run
     from . import calibrate, checkpoint as checkpoint_mod
@@ -500,12 +521,14 @@ def cmd_smart_run(args):
     key = _api_key(args.api_key)
     stages = [parse_stage_tokens(s) for s in args.stages]
     cats = list(args.categories or CATEGORY_TASKS)
+    profile_label, profile_obj = _load_profile_arg(args.profile)
     fname = "calibration.json" if args.calibrate_only else "smart-run.json"
     out = _resolve_out(args.out, args.model, args.name, fname)
     checkpoint_path = (Path(args.checkpoint) if args.checkpoint
                        else Path(out).parent / checkpoint_mod.CHECKPOINT_FILENAME)
     identity = checkpoint_mod.build_identity(
-        profile=args.profile, model=args.model, endpoint=args.endpoint,
+        profile=profile_obj if profile_obj is not None else profile_label,
+        model=args.model, endpoint=args.endpoint,
         binary_sha256=args.binary_sha256, pack_sha256=args.pack_sha256)
     if args.resume:
         try:
@@ -535,7 +558,7 @@ def cmd_smart_run(args):
         print(f"wrote {out}")
         return
     run_timeout_s, timeout_source = calibrate.resolve_request_timeout_s(
-        profile=getattr(args, "profile_obj", None),
+        profile=profile_obj,
         explicit=args.request_timeout_s, fallback=cfg.timeout_s)
     timeout_issues = calibrate.validate_request_timeout(
         run_timeout_s, estimate, stages)
@@ -552,7 +575,8 @@ def cmd_smart_run(args):
             args.endpoint, args.model, stages, cats,
             replicates=args.replicates,
             output_tokens=args.output_tokens,
-            profile=args.profile,
+            profile=profile_label,
+            profile_obj=profile_obj,
             peer_group=args.peer_group,
             temperature=0.0,
             top_p=cfg.top_p, top_k=cfg.top_k, seed=cfg.seed,
@@ -840,7 +864,9 @@ def main(argv=None):
     sr.add_argument("--replicates", type=_positive_int, default=1)
     sr.add_argument("--output-tokens", type=_positive_int, default=256)
     sr.add_argument("--profile", default=None,
-                    help="profile label recorded in the document")
+                    help="BBA-2 profile JSON path (strict smart_profile loader; "
+                         "drives timeout gate and identity hash) or a plain "
+                         "label recorded in the document")
     sr.add_argument("--request-timeout-s", type=float, default=None,
                     help="contract override for smart_profile.request_timeout_s; "
                          "checked against twice the longest expected TTFT")
@@ -854,14 +880,24 @@ def main(argv=None):
                     help="checkpoint measurements.jsonl path "
                          "(default: beside --out)")
     sr.add_argument("--resume", action="store_true",
-                    help="resume a run from its checkpoint when identity matches")
+                    help="resume from checkpoint only when profile hash, model, "
+                         "endpoint, binary SHA-256 and pack SHA-256 all match; "
+                         "a missing SHA refuses resume")
     sr.add_argument("--measure-client-overhead", action="store_true",
-                    help="record client-side overhead timings per request")
+                    help="record client-side overhead timings per request "
+                         "(opt-in; without it values stay null). "
+                         "response_headers_ms = time to HTTP headers (network + "
+                         "parsing + server wait before first chunk); never an "
+                         "engine-time sum and never subtracted from TTFT; "
+                         "render_ms stays null; persist_ms only with checkpoint")
     sr.add_argument("--calibrate-only", action="store_true",
-                    help="run calibration probes and write the estimate only")
+                    help="run calibration probes and write the estimate only; "
+                         "exits before timeout/budget gates and before any "
+                         "measured session")
     sr.add_argument("--max-minutes", type=float, default=None,
-                    help="abort before the session starts when the calibrated "
-                         "estimate exceeds this budget")
+                    help="fail closed before the session starts when the "
+                         "calibrated estimate exceeds this budget; an "
+                         "unavailable estimate aborts too")
     sr.add_argument("--config")
     sr.add_argument("--api-key", default=None)
     sr.add_argument("--name", default=None)

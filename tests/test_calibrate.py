@@ -251,3 +251,81 @@ def test_cli_timeout_gate_uses_explicit_request_timeout(server, tmp_path):
     assert "must exceed twice" in str(exc.value)
     assert not out.exists()
     assert not cp.exists()
+
+
+def test_cli_smart_run_wires_profile_object_to_timeout_gate_and_identity(
+        tmp_path, monkeypatch):
+    """End-to-end merge contract: profile file -> SmartProfile object ->
+    timeout gate (profile value wins) and checkpoint identity hash via
+    as_dict(); plan subcommand remains separate and importable."""
+    import json as json_mod
+    from betterbench import calibrate, cli, growing
+    from betterbench.checkpoint import profile_hash
+    from betterbench.smart_profile import load_profile
+
+    prof_path = tmp_path / "profile.json"
+    prof_path.write_text(json_mod.dumps({
+        "stages": [1024],
+        "output_tokens": 16,
+        "output_rationale": "test profile for wiring",
+        "categories": ["prose"],
+        "replicates_min": 1,
+        "replicates_max": 1,
+        "request_timeout_s": 777.0,
+        "ple_io": "direct",
+    }))
+    loaded = load_profile(prof_path)
+    assert profile_hash(loaded) == profile_hash(loaded.as_dict())
+
+    estimate = {
+        "status": "ok",
+        "prefill_tps": 1000.0,
+        "decode_tps": 100.0,
+        "fixed_s": 0.1,
+        "total_s": 1.0,
+        "longest_expected_ttft_s": 1.0,
+        "stages": [{"stage": "1k", "target_context_tokens": 1024,
+                    "estimated_s": 1.0}],
+        "missing": [],
+    }
+
+    async def fake_calibration(*a, **kw):
+        return {"estimate": estimate, "samples": [], "estimates": []}
+
+    captured = {}
+
+    async def fake_smart_run(endpoint, model, stages, categories, **kw):
+        captured.update(kw)
+        captured["identity_hash"] = profile_hash(kw.get("profile_obj"))
+        return {"schema": "smart-run/1", "run": {}, "sessions": [], "cells": []}
+
+    monkeypatch.setattr(calibrate, "run_calibration", fake_calibration)
+    monkeypatch.setattr(growing, "smart_run", fake_smart_run)
+    # cmd_smart_run imports smart_run from growing at call time.
+    monkeypatch.setattr(
+        cli, "validate_smart_run", lambda doc: [], raising=False)
+
+    out = tmp_path / "smart.json"
+    cp = tmp_path / "measurements.jsonl"
+    cli.main([
+        "smart-run", "--endpoint", "http://127.0.0.1:1/v1", "--model", "mock",
+        "--stages", "1k", "--categories", "prose", "--replicates", "1",
+        "--output-tokens", "16", "--profile", str(prof_path),
+        "--request-timeout-s", "10.0",
+        "--binary-sha256", "a" * 64, "--pack-sha256", "b" * 64,
+        "--checkpoint", str(cp), "--out", str(out), "--no-update-check",
+    ])
+    assert captured["timeout"] == 777.0  # profile beats explicit CLI override
+    assert captured["profile_obj"].as_dict() == loaded.as_dict()
+    assert captured["identity_hash"] == profile_hash(loaded.as_dict())
+    assert captured["profile"] == "profile"
+
+    # plan subcommand still works on its own family.
+    cells = tmp_path / "cells.json"
+    cells.write_text(json_mod.dumps([
+        {"topic": "ple_io_mode", "binary_sha": "a", "pack_sha": "b"}
+    ]))
+    plan_out = tmp_path / "plan.json"
+    cli.main(["plan", str(cells), "--out", str(plan_out),
+              "--no-update-check"])
+    assert plan_out.exists()
