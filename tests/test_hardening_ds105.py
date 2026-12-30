@@ -270,16 +270,21 @@ def test_report_detail_grades_full_standard_compact():
 def test_report_detail_renders_stufe_a_fields_for_prefill_and_concurrency():
     res = _fresh_results()
     res["prefill"][0].update({
-        "ttft_p95": 111.1, "tpot_p95_ms": 4.44, "ms_per_window": 12.34,
+        "ttft_ms": [111.1, 111.1], "ttft_p95": 111.1,
+        "tpot_p95_ms": 4.44, "ms_per_window": 12.34,
         "passes_per_s": 81.0, "pp_p95": 250.0,
     })
-    res["concurrency"] = [{
-        "level": 1, "ok": 5, "requests": 5, "aggregate_tps": 100.0,
-        "aggregate_decode_tps": 120.0, "ttft_ms": [10.0] * 5,
-        "decode_tps": [100.0] * 5, "ttft_p95": 222.2, "tpot_p95_ms": 6.66,
-        "ms_per_window": 7.77, "passes_per_s": 128.7,
-        "scaling_efficiency": 3.2, "per_request_retention": 0.8,
-    }]
+    res["concurrency"] = [
+        {"level": 1, "ok": 5, "requests": 5, "aggregate_tps": 100.0,
+         "aggregate_decode_tps": 187.6875, "ttft_ms": [10.0] * 5,
+         "decode_tps": [187.6875] * 5},
+        {"level": 4, "ok": 5, "requests": 5, "aggregate_tps": 320.0,
+         "aggregate_decode_tps": 120.0, "ttft_ms": [222.2] * 5,
+         "decode_tps": [1000.0 / 6.66] * 5, "ttft_p95": 222.2,
+         "tpot_p95_ms": 6.66,
+         "ms_per_window": 7.77, "passes_per_s": 128.7,
+         "scaling_efficiency": 3.2, "per_request_retention": 0.8},
+    ]
     res["cold_warm"] = analyze_cold_warm(res)
     out = render_markdown(res, detail="standard")
     for token in ("111.1", "4.44", "12.34", "81.0",
@@ -353,3 +358,74 @@ def test_cli_run_persists_hardening_blocks_and_cold_first(server, tmp_path):
     assert res["cold_warm"]["headline"] == "warm"
     assert res["prefill"][0]["cold_first"]["pp_tps"] is not None
     assert "expert_vram_hit_pct" in res["engine_fields"]["missing"]
+
+
+def test_prefill_cold_triggers_isolated():
+    # Cache hit on an intended-cold prefill sweep is a contamination trigger.
+    res = _clean_cw_input()
+    res["prefill"][0]["cached_tokens"] = [12]
+    cw = analyze_cold_warm(res)
+    assert cw["cold_contaminated"] is True
+    assert any("prefill requests served from prefix cache" in r
+               for r in cw["contaminated_reasons"])
+    # prefill_warmup < 2 is an independent precondition trigger.
+    res2 = _clean_cw_input()
+    res2["config"]["prefill_warmup"] = 1
+    cw2 = analyze_cold_warm(res2)
+    assert cw2["cold_contaminated"] is True
+    assert any("prefill_warmup" in r for r in cw2["contaminated_reasons"])
+    # Deliberately warm prefill_cacheable is a reason, not contamination.
+    res3 = _clean_cw_input()
+    res3["config"]["prefill_cacheable"] = True
+    cw3 = analyze_cold_warm(res3)
+    assert cw3["cold_contaminated"] is False
+    assert any("prefill_cacheable=true" in r for r in cw3["reasons"])
+
+
+def test_resolve_detail_raises_instead_of_v060_standard_fallback():
+    from betterbench.report import resolve_detail
+    assert resolve_detail({}) == "full"
+    assert resolve_detail({"config": {"report_detail": "standard"}}) == "standard"
+    with pytest.raises(ValueError):
+        resolve_detail({"config": {"report_detail": "verbose"}})
+    with pytest.raises(ValueError):
+        render_markdown({"env": {}, "config": {}}, detail="verbose")
+
+
+def test_sampler_stop_cache_is_not_stale_after_phase_change():
+    s = SystemSampler(interval=0.1)
+    s.start()
+    s.set_phase("single_stream")
+    time.sleep(0.15)
+    first = s.stop()
+    assert first["samples"] >= 2
+    n_first = first["samples"]
+    # A phase change invalidates the cached summary: no stale first result.
+    s.set_phase("prefill")
+    second = s.stop()
+    assert second["samples"] > n_first
+    assert "prefill" in second["per_phase"]
+    assert isinstance(second["missing"], dict)
+    # Restart resets summary and samples (no carry-over between runs).
+    s.start()
+    s.set_phase("cache")
+    third = s.stop()
+    assert "single_stream" not in third["per_phase"]
+    assert "cache" in third["per_phase"]
+
+
+def test_schema_v3_additive_blocks_validate_types():
+    from betterbench.schema_check import validate_results
+    res = {"schema": 3, "betterbench_version": "x", "corpus_version": "1.0",
+           "config": {}, "env": {"timestamp": "t", "host": "h",
+                                 "endpoint": "e", "model": "m",
+                                 "hardware_source": "client_local",
+                                 "revision": "abc", "corpus_hash": "a" * 64,
+                                 "corpus_sources": ["corpus:prose"]},
+           "measurement": {"timing": "client_http_stream",
+                           "tokenization": "unknown",
+                           "comparability_caveat": "x"},
+           "machine": [], "engine_fields": "bad"}
+    issues = validate_results(res)
+    assert any("machine must be an object" in i for i in issues)
+    assert any("engine_fields must be an object" in i for i in issues)

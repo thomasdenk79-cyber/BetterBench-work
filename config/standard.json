@@ -1,0 +1,50 @@
+{
+  "temperature": 0.7,
+  "top_p": 0.95,
+  "top_k": 20,
+  "greedy": false,
+  "warmup": 3,
+  "runs_per_category": 20,
+  "unique_nonce": true,
+  "run_single_stream": true,
+  "run_prefill": true,
+  "prefill_depths": [
+    2000,
+    8000,
+    16000,
+    32000,
+    64000
+  ],
+  "prefill_runs": 8,
+  "prefill_warmup": 2,
+  "run_concurrency": true,
+  "concurrency_levels": [
+    1,
+    2,
+    4
+  ],
+  "concurrency_requests": 48,
+  "auto_concurrency_scale": true,
+  "concurrency_scale_levels": [
+    8,
+    12
+  ],
+  "concurrency_scale_min_efficiency": 0.8,
+  "system_sampling": true,
+  "report_detail": "full",
+  "weights": {
+    "code": 0.3,
+    "reasoning": 0.2,
+    "prose": 0.15,
+    "json": 0.15,
+    "file_edit": 0.1,
+    "summarization": 0.1,
+    "chat": 0.1,
+    "math": 0.1
+  },
+  "conf": 0.95,
+  "target_mde_pct": 1,
+  "ab_max_pairs": 200,
+  "ab_min_pairs": 12,
+  "timeout_s": 600
+}

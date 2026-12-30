@@ -90,6 +90,10 @@ def validate_results(results) -> list[str]:
             if measured and schema_no >= 3 and not counts:
                 issues.append("measurement.token_source_runs empty on a "
                               "measured schema>=3 run")
+    for key in ("machine", "server_adapter", "system", "cold", "cold_warm",
+                "engine_fields"):
+        if key in results and not isinstance(results.get(key), dict):
+            issues.append(f"{key} must be an object when present")
     # Paired A/B provenance, when recorded, covers exactly the counted pairs.
     if "pairs" in results and results.get("token_sources") is not None:
         ts_ab = results["token_sources"]

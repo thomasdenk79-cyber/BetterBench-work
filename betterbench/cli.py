@@ -23,7 +23,8 @@ from .html_report import render_html
 from .report import (build_measurement, render_ab_markdown, render_markdown,
                      sample_gate)
 from .schema_check import validate_results
-from .runner import concurrency_sweep, paired_ab, prefill_sweep, single_stream
+from .runner import (abba_ab, concurrency_sweep, paired_ab, prefill_sweep,
+                     single_stream)
 from .multiturn import cache_sweep, multiturn_descriptor
 from .prefill import prefill_descriptor
 from .runs import allocate_run_dir, betterbench_home, RUNS_SUBDIR
@@ -324,11 +325,13 @@ def cmd_run(args):
     sampler = SystemSampler(interval=cfg.system_sample_interval_s,
                             enabled=cfg.system_sampling)
     sampler.start()
+    cold_samples: dict = {}
     try:
         if cfg.run_single_stream:
             sampler.set_phase("single_stream")
             results["single_stream"] = asyncio.run(
-                single_stream(args.endpoint, args.model, corpus, cfg, api_key=api_key))
+                single_stream(args.endpoint, args.model, corpus, cfg,
+                              api_key=api_key, cold=cold_samples))
         if cfg.run_prefill:
             sampler.set_phase("prefill")
             results["prefill"] = asyncio.run(
@@ -372,7 +375,34 @@ def cmd_run(args):
     results["machine"] = machine
     if server_meta:
         results["server_adapter"] = server_meta
+    if getattr(args, "engine_log", None):
+        from .engine_metrics import load_engine_log
+        parsed = load_engine_log(args.engine_log)
+        ef: dict = {}
+        if parsed.get("expert_vram_hit_rate") is not None:
+            ef["expert_vram_hit_pct"] = {
+                "value": parsed["expert_vram_hit_rate"] * 100.0,
+                "source": "engine_log", "phase": "engine_log"}
+        rc = parsed.get("ple_rowcache") or {}
+        if rc.get("fill") is not None:
+            ef["ple_rc_fill_pct"] = {
+                "value": rc["fill"] * 100.0,
+                "source": "engine_log", "phase": "engine_log"}
+        if (rc.get("hit") is not None and rc.get("miss") is not None
+                and (rc.get("hit") + rc.get("miss")) > 0):
+            ef["ple_rc_hit_pct"] = {
+                "value": 100.0 * rc["hit"] / (rc["hit"] + rc["miss"]),
+                "source": "engine_log", "phase": "engine_log"}
+        if ef:
+            sa = dict(results.get("server_adapter") or {})
+            merged_ef = dict(sa.get("engine_fields") or {})
+            merged_ef.update(ef)
+            sa["engine_fields"] = merged_ef
+            results["server_adapter"] = sa
     results["cold"] = build_cold_block(results)
+    if cold_samples:
+        results["cold"]["single_stream"] = cold_samples
+        results["cold"]["warmup_per_category"] = cfg.warmup
     results["cold_warm"] = analyze_cold_warm(results)
     results["engine_fields"] = summarize_engine_fields(results)
     for issue in validate_results(results):
@@ -429,8 +459,12 @@ def cmd_ab(args):
     out = _resolve_out(args.out, args.model, args.name, "ab.json")
     print(f"output: {out}")
     update.settle()                      # see cmd_run
-    ab = asyncio.run(paired_ab(args.endpoint_a, args.endpoint_b, args.model, corpus,
-                               cfg, api_key_a=key_a, api_key_b=key_b))
+    if getattr(args, "abba", False):
+        ab = asyncio.run(abba_ab(args.endpoint_a, args.endpoint_b, args.model,
+                                 corpus, cfg, api_key_a=key_a, api_key_b=key_b))
+    else:
+        ab = asyncio.run(paired_ab(args.endpoint_a, args.endpoint_b, args.model,
+                                   corpus, cfg, api_key_a=key_a, api_key_b=key_b))
     ab = {"schema": RESULTS_SCHEMA, "betterbench_version": __version__,
           "corpus_version": CORPUS_VERSION, "config": cfg.as_dict(),
           "env": env, **ab}
@@ -578,6 +612,10 @@ def main(argv=None):
                    help="JSON file with server-adapter fields (host/guest_vm/"
                         "gpu0/driver_cuda/power_limit/pool_params/...) for the "
                         "machine block; missing fields stay 'not supplied'")
+    r.add_argument("--engine-log",
+                   help="engine log file to parse expert-VRAM hit rate and "
+                        "PLE-RowCache fill/hit/miss from; fed into engine_fields "
+                        "as source=engine_log (else: not supplied)")
     _sys = r.add_mutually_exclusive_group()
     _sys.add_argument("--system-sampling", dest="system_sampling",
                       action="store_true", default=None,
@@ -618,6 +656,9 @@ def main(argv=None):
     ab.add_argument("--max-pairs", type=int, default=200)
     ab.add_argument("--seed", type=int)
     ab.add_argument("--sampled", action="store_true", help="keep sampling (default greedy)")
+    ab.add_argument("--abba", action="store_true",
+                    help="fixed-order ABBA A1/B1/B2/A2 blocks (four raw blocks) "
+                         "instead of interleaved paired A/B")
     ab_nonce = ab.add_mutually_exclusive_group()
     ab_nonce.add_argument("--unique-nonce", dest="unique_nonce", action="store_true",
                           default=None,

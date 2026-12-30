@@ -5,7 +5,7 @@ import numpy as np
 
 from .client import classify_chunking, delivery_gaps
 from .metrics import (Dist, enough_samples_for_percentile, itl_to_rate_samples,
-                      summarize)
+                      summarize, tpot_ms, tpot_samples)
 
 
 def run_gaps_ms(r: dict) -> list[float]:
@@ -95,6 +95,70 @@ def _collect(recs: list[dict]):
     return ttft, dtps, gaps, comp, chunks, batched
 
 
+# Client-side "window" definition (Stufe A).  The engine's verify window
+# (tokens per speculative pass) is not visible over HTTP, so BetterBench
+# never reports it.  A client window is one stream *delivery* (an update
+# that arrived separately, see run_deliveries): ms/window is the mean
+# decode wall per delivery interval, passes/s its reciprocal.  Both are
+# client_http_stream measures and must be labelled as such, never as
+# engine ms/window / passes/s.
+WINDOW_BASIS = "client_stream_delivery"
+
+
+def client_window_stats(recs: list[dict]) -> dict:
+    """Aggregate ms/window + passes/s over eligible single-stream runs.
+
+    Eligible: ok, positive ``decode_wall_ms`` and more than one delivery
+    (a single delivery has no interval).  ``ms_per_window`` is
+    ``sum(decode_wall_ms) / sum(deliveries - 1)`` over the same population;
+    ``passes_per_s = 1000 / ms_per_window``.  Returns Nones (not guesses)
+    when no run is eligible.
+    """
+    wall = 0.0
+    intervals = 0
+    tokens = 0
+    n = 0
+    for r in recs:
+        if not r.get("ok") or not r.get("decode_wall_ms"):
+            continue
+        deliveries = run_deliveries(r)
+        if deliveries <= 1:
+            continue
+        wall += float(r["decode_wall_ms"])
+        intervals += deliveries - 1
+        tokens += max(_valid_tokens(r) - 1, 0)
+        n += 1
+    if not n or not intervals or wall <= 0:
+        return {"ms_per_window": None, "passes_per_s": None,
+                "tokens_per_window": None, "ms_per_window_n": 0,
+                "window_basis": WINDOW_BASIS}
+    ms = wall / intervals
+    return {"ms_per_window": ms, "passes_per_s": 1000.0 / ms,
+            "tokens_per_window": tokens / intervals if intervals else None,
+            "ms_per_window_n": n, "window_basis": WINDOW_BASIS}
+
+
+def scaling_stats(rows: list[dict]) -> None:
+    """Fill ``scaling_efficiency`` / ``per_request_retention`` in place.
+
+    Base is the level-1 row (``aggregate_tps`` / ``decode_med``).  Without a
+    positive level-1 baseline both stay None — no baseline, no scaling claim.
+    Mutates and returns nothing so callers can share one implementation
+    between the runner and the report.
+    """
+    base = next((r for r in rows if r.get("level") == 1), None)
+    base_agg = base.get("aggregate_tps") if base else None
+    base_med = base.get("decode_med") if base else None
+    for r in rows:
+        r["scaling_efficiency"] = (
+            r["aggregate_tps"] / base_agg
+            if base_agg and r.get("aggregate_tps") is not None else None)
+        r["per_request_retention"] = (
+            r["decode_med"] / base_med
+            if base_med and r.get("decode_med") is not None else None)
+    return None
+
+
 def _fmt(x, unit=""):
     return f"{x:.1f}{unit}" if x is not None else "—"
 
@@ -129,16 +193,31 @@ def _category_row(cat: str, recs: list[dict]) -> dict:
     _elig = [r for r in ok if r.get("decode_wall_ms") and _eff_tokens(r) > 1]
     w_tok = sum(_eff_tokens(r) - 1 for r in _elig)
     w_wall = sum(r["decode_wall_ms"] for r in _elig) / 1000.0
+    tpot_d = summarize(tpot_samples(dtps))
+    win = client_window_stats(recs)
     row = {
         # Sample counts behind each tail, so the reader (and the gate) can see
         # what a percentile actually rests on.
         "ttft_n": ttft_d.n, "gap_n": gap_d.n,
         "ttft_p99_ok": enough_samples_for_percentile(ttft_d.n, 99),
+        "ttft_p95_ok": enough_samples_for_percentile(ttft_d.n, 95),
         "tail_ok": enough_samples_for_percentile(gap_d.n, 99),
         "category": cat,
         "runs": n_ok,
+        "total": len(recs),
+        "error_rate": (1.0 - n_ok / len(recs)) if recs else None,
         "tokens": int(np.sum(comp)) if comp else 0,
-        "ttft_p50": ttft_d.median, "ttft_p99": ttft_d.p99,
+        "ttft_p50": ttft_d.median, "ttft_p95": ttft_d.p95, "ttft_p99": ttft_d.p99,
+        # TPOT is derived per run as 1000/decode_tps (first token in TTFT).
+        "tpot_p50_ms": tpot_d.median if tpot_d.n else None,
+        "tpot_p95_ms": tpot_d.p95 if tpot_d.n else None,
+        "tpot_derived_from": "1000/decode_tps",
+        # Client delivery-window measures (not the engine verify window).
+        "ms_per_window": win["ms_per_window"],
+        "passes_per_s": win["passes_per_s"],
+        "tokens_per_window": win["tokens_per_window"],
+        "ms_per_window_n": win["ms_per_window_n"],
+        "window_basis": win["window_basis"],
         # Measured, always present: the wall-clock gap between stream updates.
         "update_p50": gap_d.median if gaps else None,
         "update_p99": gap_d.p99 if gaps else None,
@@ -260,13 +339,18 @@ def sample_gate(results: dict) -> dict:
 
     for r in single_rows(results):
         check("single_stream", r["category"], "ttft_p99", r["ttft_n"])
+        check("single_stream", r["category"], "ttft_p95", r["ttft_n"], pct=95)
         check("single_stream", r["category"],
               "update_p99" if r["batched"] else "itl_high99", r["gap_n"])
     for c in concurrency_rows(results):
         check("concurrency", c["level"], "ttft_p99", c["ttft_n"])
+        check("concurrency", c["level"], "ttft_p95", c["ttft_n"], pct=95)
     for d in prefill_rows(results):
         if not d["skipped"]:
             check("prefill", d["target_depth"], "pp_p99", d["pp_n"])
+            check("prefill", d["target_depth"], "ttft_p95", d.get("ttft_n", 0),
+                  pct=95)
+            check("prefill", d["target_depth"], "pp_p95", d["pp_n"], pct=95)
     return {"rule": "n * min(pct, 100-pct) / 100 >= 5", "under_sampled": under}
 
 
@@ -296,23 +380,36 @@ def concurrency_rows(results: dict) -> list[dict]:
             else s.get("ttft_ms", [])
         td = summarize(ttfts)
         dd = summarize(s.get("decode_tps", []))
+        tpot_d = summarize(tpot_samples(s.get("decode_tps", [])))
         sd = summarize(s.get("seed_ttft_ms", []))
         hd = summarize(s.get("replay_hit_pct", []))
         shd = summarize(s.get("cached_share") or [])
+        reqs = s.get("requests") or 0
         rows.append({
-            "level": s["level"], "ok": s["ok"], "requests": s["requests"],
+            "level": s["level"], "ok": s["ok"], "requests": reqs,
+            "error_rate": (1.0 - s["ok"] / reqs) if reqs else None,
             "cached_share_med": shd.median if shd.n else None,
             "aggregate_tps": s["aggregate_tps"],
             "end_to_end_tps": s.get("end_to_end_tps", s["aggregate_tps"]),
             "aggregate_decode_tps": s.get("aggregate_decode_tps"),
             "decode_wall_s": s.get("decode_wall_s"),
-            "ttft_p50": td.median, "ttft_p99": td.p99, "decode_med": dd.median,
+            "ttft_p50": td.median, "ttft_p95": td.p95, "ttft_p99": td.p99,
+            "decode_med": dd.median,
+            "tpot_p50_ms": tpot_d.median if tpot_d.n else None,
+            "tpot_p95_ms": tpot_d.p95 if tpot_d.n else None,
+            "tpot_derived_from": "1000/decode_tps",
+            # No per-request delivery series is stored for concurrency, so
+            # client ms/window is not computable here — None, not a guess.
+            "ms_per_window": None, "passes_per_s": None,
+            "window_basis": WINDOW_BASIS,
             "ttft_n": td.n,
             "ttft_p99_ok": enough_samples_for_percentile(td.n, 99),
+            "ttft_p95_ok": enough_samples_for_percentile(td.n, 95),
             "multiturn": multiturn, "sessions": s.get("sessions"),
             "seed_ttft_p50": sd.median if sd.n else None,
             "replay_hit_med": hd.median if hd.n else None,
         })
+    scaling_stats(rows)
     return rows
 
 
@@ -386,7 +483,10 @@ def prefill_rows(results: dict) -> list[dict]:
         rows.append({
             "target_depth": d["target_depth"], "skipped": False,
             "prompt_tokens_med": pt.median, "ttft_p50": td.median,
-            "pp_low1": pp.low_1pct, "pp_med": pp.median, "pp_p99": pp.p99,
+            "ttft_p95": td.p95, "ttft_n": td.n,
+            "ttft_p95_ok": enough_samples_for_percentile(td.n, 95),
+            "pp_low1": pp.low_1pct, "pp_med": pp.median, "pp_p95": pp.p95,
+            "pp_p99": pp.p99,
             "pp_n": pp.n,
             "cached_share_med": sh.median if sh.n else None,
             "cacheable": d.get("cacheable"),   # None = legacy result (field absent)
@@ -685,14 +785,18 @@ def _render_native_markdown(results: dict) -> str:
                      "**decode (wght)** = token-weighted decode, "
                      "Σ(tokens−1)/Σ(decode wall) over runs with a decode wall and "
                      ">1 token (same definition as per-run decode).\n")
-            L.append("| category | passes | TTFT p50 | TTFT p99 | update p50 (ms) | update p99 (ms) | tok/update | decode t/s (med) | decode t/s (wght) | ±IQR | CV |")
-            L.append("|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|")
+            L.append("| category | passes | TTFT p50 | TTFT p95 | TTFT p99 | TPOT p50 (ms) | TPOT p95 (ms) | ms/window (client) | passes/s (client) | update p50 (ms) | update p99 (ms) | tok/update | decode t/s (med) | decode t/s (wght) | err % | ±IQR | CV |")
+            L.append("|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|")
             for r in rows:
                 L.append(f"| {r['category']} | {r['runs']} | {_fmt(r['ttft_p50'])} | "
+                         f"{_gate(r.get('ttft_p95'), r.get('ttft_p95_ok', True))} | "
                          f"{_gate(r['ttft_p99'], r['ttft_p99_ok'])} | "
+                         f"{_fmt(r.get('tpot_p50_ms'))} | {_fmt(r.get('tpot_p95_ms'))} | "
+                         f"{_fmt(r.get('ms_per_window'))} | {_fmt(r.get('passes_per_s'))} | "
                          f"{_fmt(r['update_p50'])} | {_gate(r['update_p99'], r['tail_ok'])} | "
                          f"{_fmt2(r['tok_per_update'])} | {_fmt(r['decode_med'])} | "
                          f"{_fmt(r['decode_weighted'])} | "
+                         f"{(r['error_rate']*100 if r.get('error_rate') is not None else '—')} | "
                          f"{_fmt(r['decode_iqr'])} | {r['decode_cv']*100:.1f}% |")
         else:
             L.append("ITL columns are tokens/sec: **1% low** = slowest tokens (stutter), "
@@ -702,14 +806,18 @@ def _render_native_markdown(results: dict) -> str:
                      "**decode (wght)** = token-weighted decode, "
                      "Σ(tokens−1)/Σ(decode wall) over runs with a decode wall and "
                      ">1 token (same definition as per-run decode).\n")
-            L.append("| category | passes | TTFT p50 | TTFT p99 | ITL 1% low | ITL median | ITL 99% high | decode t/s (med) | decode t/s (wght) | ±IQR | CV |")
-            L.append("|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|")
+            L.append("| category | passes | TTFT p50 | TTFT p95 | TTFT p99 | TPOT p50 (ms) | TPOT p95 (ms) | ms/window (client) | passes/s (client) | ITL 1% low | ITL median | ITL 99% high | decode t/s (med) | decode t/s (wght) | err % | ±IQR | CV |")
+            L.append("|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|")
             for r in rows:
                 L.append(f"| {r['category']} | {r['runs']} | {_fmt(r['ttft_p50'])} | "
+                         f"{_gate(r.get('ttft_p95'), r.get('ttft_p95_ok', True))} | "
                          f"{_gate(r['ttft_p99'], r['ttft_p99_ok'])} | "
+                         f"{_fmt(r.get('tpot_p50_ms'))} | {_fmt(r.get('tpot_p95_ms'))} | "
+                         f"{_fmt(r.get('ms_per_window'))} | {_fmt(r.get('passes_per_s'))} | "
                          f"{_gate(r['itl_low1'], r['tail_ok'])} | {_fmt(r['itl_med'])} | "
                          f"{_gate(r['itl_high99'], r['tail_ok'])} | {_fmt(r['decode_med'])} | "
                          f"{_fmt(r['decode_weighted'])} | "
+                         f"{(r['error_rate']*100 if r.get('error_rate') is not None else '—')} | "
                          f"{_fmt(r['decode_iqr'])} | {r['decode_cv']*100:.1f}% |")
         # combined weighted
         weights = cfg.get("weights", {})
@@ -726,6 +834,12 @@ def _render_native_markdown(results: dict) -> str:
             L.append(f"\n*{n_batched} of {n_runs} runs delivered several tokens per "
                      f"update (`chunk_token_mismatch`). Per-token ITL is not reported "
                      f"for them — see METHODOLOGY.md §chunk-token.*")
+        L.append("*TPOT is derived per run as 1000/decode_tps. **ms/window (client)** "
+                 "= Σ decode wall / Σ (deliveries−1) and **passes/s (client)** = "
+                 "1000/ms-per-window over stream deliveries — a client "
+                 "`client_http_stream` measure, **not** the engine verify window; "
+                 "engine ms/window and server GPU/power are not delivered by this "
+                 "client.*")
         L.append("")
 
     rrows = reasoning_rows(results)
@@ -778,34 +892,47 @@ def _render_native_markdown(results: dict) -> str:
                      "are the replay turns only; each session's cold seed "
                      "turn is reported separately — pooling them made p99 a "
                      "seed-queueing number.*\n")
-            L.append("| level | ok/req | end-to-end t/s | decode t/s (wght) | cache hit (med) | replay TTFT p50 | replay TTFT p99 | seed TTFT p50 | replay hit (med) | per-req decode t/s (med) |")
-            L.append("|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|")
+            L.append("| level | ok/req | err % | end-to-end t/s | decode t/s (wght) | scaling eff. (vs C1) | per-req retention (vs C1) | cache hit (med) | replay TTFT p50 | replay TTFT p95 | replay TTFT p99 | TPOT p50 (ms) | TPOT p95 (ms) | seed TTFT p50 | replay hit (med) | per-req decode t/s (med) |")
+            L.append("|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|")
             for c in crows:
                 hit = f"{c['replay_hit_med'] * 100:.0f}%" \
                     if c["replay_hit_med"] is not None else "—"
                 share = (f"{c['cached_share_med']*100:.0f}%"
                          if c.get("cached_share_med") is not None else "—")
                 L.append(f"| {c['level']} | {c['ok']}/{c['requests']} | "
+                         f"{(c['error_rate']*100 if c.get('error_rate') is not None else '—')} | "
                          f"{c['end_to_end_tps']:.1f} | {_fmt(c['aggregate_decode_tps'])} | "
+                         f"{_fmt(c.get('scaling_efficiency'))} | {_fmt(c.get('per_request_retention'))} | "
                          f"{share} | "
                          f"{_fmt(c['ttft_p50'])} | "
+                         f"{_gate(c.get('ttft_p95'), c.get('ttft_p95_ok', True))} | "
                          f"{_gate(c['ttft_p99'], c['ttft_p99_ok'])} | "
+                         f"{_fmt(c.get('tpot_p50_ms'))} | {_fmt(c.get('tpot_p95_ms'))} | "
                          f"{_fmt(c['seed_ttft_p50'])} | {hit} | {_fmt(c['decode_med'])} |")
         else:
-            L.append("| level | ok/req | end-to-end t/s | decode t/s (wght) | cache hit (med) | TTFT p50 | TTFT p99 | per-req decode t/s (med) |")
-            L.append("|--:|--:|--:|--:|--:|--:|--:|")
+            L.append("| level | ok/req | err % | end-to-end t/s | decode t/s (wght) | scaling eff. (vs C1) | per-req retention (vs C1) | cache hit (med) | TTFT p50 | TTFT p95 | TTFT p99 | TPOT p50 (ms) | TPOT p95 (ms) | per-req decode t/s (med) |")
+            L.append("|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|")
             for c in crows:
                 share = (f"{c['cached_share_med']*100:.0f}%"
                          if c.get("cached_share_med") is not None else "—")
                 L.append(f"| {c['level']} | {c['ok']}/{c['requests']} | "
+                         f"{(c['error_rate']*100 if c.get('error_rate') is not None else '—')} | "
                          f"{c['end_to_end_tps']:.1f} | {_fmt(c['aggregate_decode_tps'])} | "
+                         f"{_fmt(c.get('scaling_efficiency'))} | {_fmt(c.get('per_request_retention'))} | "
                          f"{share} | "
                          f"{_fmt(c['ttft_p50'])} | "
-                         f"{_gate(c['ttft_p99'], c['ttft_p99_ok'])} | {_fmt(c['decode_med'])} |")
+                         f"{_gate(c.get('ttft_p95'), c.get('ttft_p95_ok', True))} | "
+                         f"{_gate(c['ttft_p99'], c['ttft_p99_ok'])} | "
+                         f"{_fmt(c.get('tpot_p50_ms'))} | {_fmt(c.get('tpot_p95_ms'))} | "
+                         f"{_fmt(c['decode_med'])} |")
         L.append("*decode t/s (wght)* = token-weighted decode, "
                  "Σ(tokens−1)/Σ(decode wall) over eligible runs (same definition "
                  "as single-stream decode (wght)); *end-to-end t/s* divides all "
-                 "completed tokens by the level's wall time.\n")
+                 "completed tokens by the level's wall time. *scaling eff.* = "
+                 "aggregate_tps / aggregate_tps(C1), *per-req retention* = "
+                 "decode_med / decode_med(C1) (both vs C1; client ms/window is "
+                 "not stored per concurrency request, so it stays missing here). "
+                 "TPOT is derived as 1000/decode_tps per request.\n")
 
     prefill = results.get("prefill", [])
     if prefill:
@@ -815,12 +942,12 @@ def _render_native_markdown(results: dict) -> str:
                  "`prefix-cache hit` is the share of prompt tokens the server served "
                  "from its prefix cache — a high share means the row times cache "
                  "lookups, not prompt processing.\n")
-        L.append("| target depth | prompt tokens (med) | TTFT p50 (ms) | PP t/s 1% low | PP t/s median | PP t/s 99% high | prefix-cache hit (med) |")
-        L.append("|--:|--:|--:|--:|--:|--:|--:|")
+        L.append("| target depth | prompt tokens (med) | TTFT p50 (ms) | TTFT p95 (ms) | PP t/s 1% low | PP t/s median | PP t/s p95 | PP t/s 99% high | prefix-cache hit (med) |")
+        L.append("|--:|--:|--:|--:|--:|--:|--:|--:|--:|")
         hot: list[tuple[int, float]] = []
         for d in prefill_rows(results):
             if d["skipped"]:
-                L.append(f"| {d['target_depth']} | — | — | — | _skipped_ | — | — |")
+                L.append(f"| {d['target_depth']} | — | — | — | — | _skipped_ | — | — | — |")
                 continue
             pt_med = f"{d['prompt_tokens_med']:.0f}" if d["prompt_tokens_med"] is not None else "—"
             share = d["cached_share_med"]
@@ -828,7 +955,9 @@ def _render_native_markdown(results: dict) -> str:
             if share is not None and share >= 0.5 and d["cacheable"] is not True:
                 hot.append((d["target_depth"], share))
             L.append(f"| {d['target_depth']} | {pt_med} | {_fmt(d['ttft_p50'])} | "
+                     f"{_gate(d.get('ttft_p95'), d.get('ttft_p95_ok', True))} | "
                      f"{_gate(d['pp_low1'], d['pp_tail_ok'])} | {_fmt(d['pp_med'])} | "
+                     f"{_gate(d.get('pp_p95'), d.get('pp_tail_ok', True))} | "
                      f"{_gate(d['pp_p99'], d['pp_tail_ok'])} | {share_txt} |")
         if hot:
             depths = ", ".join(f"~{d}" for d, _ in hot)
@@ -920,7 +1049,46 @@ def _combined(rows, weights):
             "ttft_p50": wavg("ttft_p50")}
 
 
+def render_abba_markdown(ab: dict) -> str:
+    """ABBA A1/B1/B2/A2 report: four raw blocks, B−A sign convention.
+
+    A block is one pass over the corpus on one side; order is fixed and
+    recorded.  ms/window and passes/s are client delivery-window measures
+    (see WINDOW_BASIS), engine ms/window and server GPU/power are not
+    delivered by this client and are shown as missing, never invented.
+    """
+    L = ["# BetterBench — ABBA A/B\n"]
+    L.append(f"- **A**: `{ab.get('endpoint_a')}`  vs  **B**: `{ab.get('endpoint_b')}`  ·  "
+             f"model `{ab.get('model')}`  ·  **order**: "
+             f"{', '.join(ab.get('order') or ['A1', 'B1', 'B2', 'A2'])}")
+    notes = (ab.get("env") or {}).get("notes") or {}
+    L.append(f"- server GPU/power/placement: "
+             f"{', '.join(f'{k}={v}' for k, v in notes.items()) if notes else 'not recorded (not delivered by the HTTP client)'}")
+    L.append("- sign convention: Δ = B − A on block medians; drift = A2 − A1 and B2 − B1.\n")
+    L.append("| block | side | runs ok/failed | decode t/s med | TTFT p95 | TPOT p50 (ms) | ms/window (client) | passes/s (client) |")
+    L.append("|---|---|--:|--:|--:|--:|--:|--:|")
+    for b in ab.get("blocks", []):
+        L.append(f"| {b.get('label')} | {b.get('side')} | "
+                 f"{b.get('runs_ok', '?')}/{b.get('runs_failed', '?')} | "
+                 f"{_fmt(b.get('decode_tps_med'))} | {_fmt(b.get('ttft_p95'))} | "
+                 f"{_fmt(b.get('tpot_p50_ms'))} | {_fmt(b.get('ms_per_window'))} | "
+                 f"{_fmt(b.get('passes_per_s'))} |")
+    s = ab.get("summary") or {}
+    if s:
+        L.append(f"\n- mean block-median decode: A {_fmt(s.get('a_med'))} t/s vs "
+                 f"B {_fmt(s.get('b_med'))} t/s (Δ "
+                 f"{(s['pct_diff'] if s.get('pct_diff') is not None else '—')})")
+        L.append(f"- drift: A2−A1 {_fmt(s.get('drift_a_pct'))}% · "
+                 f"B2−B1 {_fmt(s.get('drift_b_pct'))}%")
+    L.append("\n*ms/window and passes/s are client stream-delivery measures "
+             "(window = one delivery), not engine verify windows. Engine "
+             "ms/window, passes/s and server GPU/power: not delivered.*")
+    return "\n".join(L)
+
+
 def render_ab_markdown(ab: dict) -> str:
+    if ab.get("mode") == "abba" or "blocks" in ab and ab.get("order"):
+        return render_abba_markdown(ab)
     L = ["# BetterBench — paired A/B\n"]
     L.append(f"- **A**: `{ab['endpoint_a']}`  vs  **B**: `{ab['endpoint_b']}`  ·  "
              f"model `{ab['model']}`  ·  **{ab['pairs']}** interleaved pairs")

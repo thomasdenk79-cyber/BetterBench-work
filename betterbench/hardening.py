@@ -128,7 +128,8 @@ def build_cold_block(results: dict) -> dict:
                 "source": "first request per depth before warmup",
             })
     load_s = _server_value(results, "load_s")
-    return {
+    existing = results.get("cold") if isinstance(results.get("cold"), dict) else {}
+    block = {
         "definition": COLD_WARM_DEFINITION["cold"],
         "load_s": load_s if load_s is not None else MISSING,
         "load_s_source": ("server_adapter" if load_s is not None
@@ -136,6 +137,13 @@ def build_cold_block(results: dict) -> dict:
         "first_prefill": first_prefill,
         "first_prefill_status": ("reported" if first_prefill else MISSING),
     }
+    if existing.get("single_stream"):
+        block["single_stream"] = existing["single_stream"]
+        block["warmup_per_category"] = (
+            existing.get("warmup_per_category")
+            if existing.get("warmup_per_category") is not None
+            else (results.get("config") or {}).get("warmup"))
+    return block
 
 
 def analyze_cold_warm(results: dict) -> dict:
@@ -604,7 +612,7 @@ def _core_section(results: dict) -> list[str]:
                    f"{MISSING} | {MISSING} | {MISSING} | {MISSING} | "
                    f"{MISSING} | {MISSING} |")
     out.append(f"\n*Mode: {warm_tag}. `{MISSING}` marks fields an HTTP client "
-               "cannot observe or fields owned by Stufe A (Glimmer: p95/TPOT/"
+               "cannot observe or fields owned by merged Stufe A (p95/TPOT/"
                "ms/window/passes/s); they are read here when present and never "
                "estimated.*")
     out.append("*Definitions: Expert-VRAM-Hit = share of expert lookups served "
@@ -672,7 +680,7 @@ def _details_section(results: dict) -> list[str]:
                 f"passes/s {_fmt_or_dash(b.get('passes_per_s'), 1)}")
     else:
         out.append("- ABBA run order across tools: see parallel protocol in the "
-                   "hardening concept; ABBA CLI mode is owned by Stufe A (Glimmer) "
+                   "hardening concept; merged Stufe A provides ABBA CLI mode "
                    f"(no ABBA block in this results file: {MISSING})")
     out.append(f"- Raw paths: results JSON + HTML beside it; "
                f"cold first-prefill rows: {cw.get('cold', {}).get('first_prefill_status', MISSING)}")
@@ -715,8 +723,8 @@ def _honesty_section(results: dict, source_path: str | None = None) -> list[str]
     out.append(f"  - PCIe tx/rx: {MISSING} (nvidia-smi query-gpu has no "
                "throughput counter).")
     out.append("  - Stufe A fields (p95, TPOT, ms/window, passes/s, ABBA) are "
-               "not implemented in this branch; provided by Glimmer's parallel "
-               "Stufe-A worktree, rendered here when present.")
+               "merged and rendered here when present; missing values stay "
+               f"`{MISSING}`.")
     if system.get("missing"):
         out.append(f"  - Sampler missing: "
                    f"{'; '.join(f'{k}: {v}' for k, v in system['missing'].items())}.")

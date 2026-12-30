@@ -22,7 +22,7 @@ from .report import (cache_hits_by_phase, prefill_hot_note,
                      combined_score, concurrency_rows, has_reasoning_evidence,
                      phases_present, prefill_cache_state, prefill_rows,
                      provenance_warnings, reasoning_rows, report_is_batched,
-                     sample_gate,
+                     resolve_detail, sample_gate,
                      single_rows, truncation_summary)
 
 
@@ -344,8 +344,13 @@ def _reasoning_table(rrows) -> list[str]:
                     "TTFA p50 (ms)", "never reached answer"], body)]
 
 
+def _err_pct(r):
+    return _fmt((r.get("error_rate") * 100) if r.get("error_rate") is not None else None)
+
+
 def _tables(rows, conc, pre, env, batched=False, rrows=(), passes=None,
-            mt=(), cache_meta=None, cfg=None) -> list | str:
+            mt=(), cache_meta=None, cfg=None, detail="standard",
+            results=None) -> list | str:
     cfg = cfg or {}
     passes = passes or {}
     dpass = passes.get("decode") or [[] for _ in rows]
@@ -356,33 +361,52 @@ def _tables(rows, conc, pre, env, batched=False, rrows=(), passes=None,
     if rows and batched:
         out.append(_table(
             "Single-stream, batch = 1 · several tokens per stream update",
-            ["category", "passes", "TTFT p50", "TTFT p99",
+            ["category", "passes", "TTFT p50", "TTFT p95", "TTFT p99",
+             "TPOT p50", "TPOT p95", "ms/window (client)", "passes/s (client)",
              "update p50 (ms)", "update p99 (ms)", "tok/update", "decode med",
-             "decode weighted", "spread", "±IQR", "CV"],
+             "decode weighted", "err %", "spread", "±IQR", "CV"],
             [[_esc(r["category"].replace("_", " ")), r["runs"], _fmt(r["ttft_p50"]),
+              _gate(r.get("ttft_p95"), r.get("ttft_p95_ok", True)),
               _gate(r["ttft_p99"], r["ttft_p99_ok"]),
+              _fmt(r.get("tpot_p50_ms")), _fmt(r.get("tpot_p95_ms")),
+              _fmt(r.get("ms_per_window")), _fmt(r.get("passes_per_s")),
               _fmt(r["update_p50"]), _gate(r["update_p99"], r["tail_ok"]),
               _fmt(r["tok_per_update"], 2),
-              _fmt(r["decode_med"]), _fmt(r["decode_weighted"]),
+              _fmt(r["decode_med"]), _fmt(r["decode_weighted"]), _err_pct(r),
               _spread(dp, ddom), _fmt(r["decode_iqr"]),
               _fmt((r["decode_cv"] or 0) * 100, 1, "%")]
              for r, dp in zip(rows, dpass)]))
+        out.append("<p><em>TPOT is derived as 1000/decode_tps. ms/window "
+                   "(client) = Σ decode wall / Σ (deliveries−1); passes/s = "
+                   "1000/ms-per-window. Client delivery windows, not engine "
+                   "verify windows; engine ms/window and server GPU/power "
+                   "are not delivered.</em></p>")
         out.append("<p><em>decode weighted = token-weighted decode, "
                    "Σ(tokens−1)/Σ(decode wall) over runs with a decode wall and "
                    "&gt;1 token (same definition as per-run decode).</em></p>")
     elif rows:
         out.append(_table(
             "Single-stream, batch = 1",
-            ["category", "passes", "TTFT p50", "TTFT p99",
+            ["category", "passes", "TTFT p50", "TTFT p95", "TTFT p99",
+             "TPOT p50", "TPOT p95", "ms/window (client)", "passes/s (client)",
              "ITL 1% low", "ITL med", "ITL 99% high", "decode med",
-             "decode weighted", "spread", "±IQR", "CV"],
+             "decode weighted", "err %", "spread", "±IQR", "CV"],
             [[_esc(r["category"].replace("_", " ")), r["runs"], _fmt(r["ttft_p50"]),
+              _gate(r.get("ttft_p95"), r.get("ttft_p95_ok", True)),
               _gate(r["ttft_p99"], r["ttft_p99_ok"]),
+              _fmt(r.get("tpot_p50_ms")), _fmt(r.get("tpot_p95_ms")),
+              _fmt(r.get("ms_per_window")), _fmt(r.get("passes_per_s")),
               _gate(r["itl_low1"], r["tail_ok"]), _fmt(r["itl_med"]),
               _gate(r["itl_high99"], r["tail_ok"]), _fmt(r["decode_med"]),
-              _fmt(r["decode_weighted"]), _spread(dp, ddom), _fmt(r["decode_iqr"]),
+              _fmt(r["decode_weighted"]), _err_pct(r),
+              _spread(dp, ddom), _fmt(r["decode_iqr"]),
               _fmt((r["decode_cv"] or 0) * 100, 1, "%")]
              for r, dp in zip(rows, dpass)]))
+        out.append("<p><em>TPOT is derived as 1000/decode_tps. ms/window "
+                   "(client) = Σ decode wall / Σ (deliveries−1); passes/s = "
+                   "1000/ms-per-window. Client delivery windows, not engine "
+                   "verify windows; engine ms/window and server GPU/power "
+                   "are not delivered.</em></p>")
         out.append("<p><em>decode weighted = token-weighted decode, "
                    "Σ(tokens−1)/Σ(decode wall) over runs with a decode wall and "
                    "&gt;1 token (same definition as per-run decode).</em></p>")
@@ -393,13 +417,19 @@ def _tables(rows, conc, pre, env, batched=False, rrows=(), passes=None,
             # seed turn is its own column (it queues behind other seeds).
             out.append(_table(
                 "Concurrency sweep · multiturn sessions (TTFT = replay turns)",
-                ["level", "ok/req", "end-to-end t/s", "decode t/s (weighted)",
-                 "cache hit (med)", "replay TTFT p50", "replay TTFT p99",
+                ["level", "ok/req", "err %", "end-to-end t/s", "decode t/s (weighted)",
+                 "scaling eff. (C1)", "per-req retention (C1)",
+                 "cache hit (med)", "replay TTFT p50", "replay TTFT p95",
+                 "replay TTFT p99", "TPOT p50", "TPOT p95",
                  "seed TTFT p50", "replay hit med", "per-req decode med", "per-req spread"],
-                [[c["level"], f"{c['ok']}/{c['requests']}", _fmt(c["end_to_end_tps"]),
+                [[c["level"], f"{c['ok']}/{c['requests']}", _err_pct(c),
+                  _fmt(c["end_to_end_tps"]),
                   _fmt(c["aggregate_decode_tps"]),
+                  _fmt(c.get("scaling_efficiency")), _fmt(c.get("per_request_retention")),
                   f"{c['cached_share_med']*100:.0f}%" if c.get("cached_share_med") is not None else "—",
-                  _fmt(c["ttft_p50"]), _gate(c["ttft_p99"], c["ttft_p99_ok"]),
+                  _fmt(c["ttft_p50"]), _gate(c.get("ttft_p95"), c.get("ttft_p95_ok", True)),
+                  _gate(c["ttft_p99"], c["ttft_p99_ok"]),
+                  _fmt(c.get("tpot_p50_ms")), _fmt(c.get("tpot_p95_ms")),
                   _fmt(c["seed_ttft_p50"]),
                   f"{c['replay_hit_med'] * 100:.0f}%" if c["replay_hit_med"] is not None else "—",
                   _fmt(c["decode_med"]), _spread(cp, cdom, what="requests")]
@@ -410,30 +440,38 @@ def _tables(rows, conc, pre, env, batched=False, rrows=(), passes=None,
         else:
             out.append(_table(
                 "Concurrency sweep",
-                ["level", "ok/req", "end-to-end t/s", "decode t/s (weighted)",
-                 "cache hit (med)", "TTFT p50", "TTFT p99", "per-req decode med",
-                 "per-req spread"],
-                [[c["level"], f"{c['ok']}/{c['requests']}", _fmt(c["end_to_end_tps"]),
+                ["level", "ok/req", "err %", "end-to-end t/s", "decode t/s (weighted)",
+                 "scaling eff. (C1)", "per-req retention (C1)",
+                 "cache hit (med)", "TTFT p50", "TTFT p95", "TTFT p99",
+                 "TPOT p50", "TPOT p95", "per-req decode med", "per-req spread"],
+                [[c["level"], f"{c['ok']}/{c['requests']}", _err_pct(c),
+                  _fmt(c["end_to_end_tps"]),
                   _fmt(c["aggregate_decode_tps"]),
+                  _fmt(c.get("scaling_efficiency")), _fmt(c.get("per_request_retention")),
                   f"{c['cached_share_med']*100:.0f}%" if c.get("cached_share_med") is not None else "—",
-                  _fmt(c["ttft_p50"]), _gate(c["ttft_p99"], c["ttft_p99_ok"]),
+                  _fmt(c["ttft_p50"]), _gate(c.get("ttft_p95"), c.get("ttft_p95_ok", True)),
+                  _gate(c["ttft_p99"], c["ttft_p99_ok"]),
+                  _fmt(c.get("tpot_p50_ms")), _fmt(c.get("tpot_p95_ms")),
                   _fmt(c["decode_med"]), _spread(cp, cdom, what="requests")]
                  for c, cp in zip(conc, cpass)]))
             out.append("<p><em>decode t/s (weighted) = token-weighted decode, "
                        "Σ(tokens−1)/Σ(decode wall) over eligible runs; end-to-end "
                        "t/s divides all completed tokens by the level wall time.</em></p>")
-    out += _reasoning_table(rrows)
-    if pre:
+    if detail != "compact":
+        out += _reasoning_table(rrows)
+    if pre and detail != "compact":
         body = []
         for d, pp in zip(pre, ppass):
             if d["skipped"]:
-                body.append([f"{int(d['target_depth']):,}", "—", "—", "—", "<em>skipped</em>",
-                             "—", "—", "—"])
+                body.append([f"{int(d['target_depth']):,}", "—", "—", "—", "—",
+                             "<em>skipped</em>", "—", "—", "—", "—"])
             else:
                 share = d.get("cached_share_med")
                 body.append([f"{int(d['target_depth']):,}", _fmt(d["prompt_tokens_med"], 0),
                              _fmt(d["ttft_p50"]),
+                             _gate(d.get("ttft_p95"), d.get("ttft_p95_ok", True)),
                              _gate(d["pp_low1"], d["pp_tail_ok"]), _fmt(d["pp_med"]),
+                             _gate(d.get("pp_p95"), d.get("pp_tail_ok", True)),
                              _gate(d["pp_p99"], d["pp_tail_ok"]),
                              _spread(pp, pdom, 0, what="samples"),
                              f"{share * 100:.0f}%" if share is not None else "—"])
@@ -445,7 +483,8 @@ def _tables(rows, conc, pre, env, batched=False, rrows=(), passes=None,
                 and d["cached_share_med"] >= 0.5 and d.get("cacheable") is not True]
         out.append(_table(
             pre_title,
-            ["target depth", "prompt tok med", "TTFT p50", "PP 1% low", "PP median", "PP 99% high",
+            ["target depth", "prompt tok med", "TTFT p50", "TTFT p95",
+             "PP 1% low", "PP median", "PP p95", "PP 99% high",
              "spread", "prefix-cache hit (med)"],
             body))
         if _hot:
@@ -454,7 +493,7 @@ def _tables(rows, conc, pre, env, batched=False, rrows=(), passes=None,
             out.append(f"<p><strong>⚠️ At {depths} tokens the server reported ≥50% of "
                        f"prompt tokens as prefix-cache hits: those rows measure cache "
                        f"reuse, not prompt processing.</strong> {_esc(nonce_txt)}</p>")
-    if mt:
+    if mt and detail != "compact":
         reported = any(r["reported"] for r in mt)
         body = []
         for r in mt:
@@ -469,7 +508,7 @@ def _tables(rows, conc, pre, env, batched=False, rrows=(), passes=None,
                           ["turn", "sessions", "prompt tok med", "cached tok med",
                            "hit", "TTFT p50", "noncached PP t/s"],
                           body))
-    elif cache_meta:
+    elif cache_meta and detail != "compact":
         why = cache_meta.get("skipped") or next(
             (s["stopped"] for s in cache_meta.get("sessions") or []
              if s.get("stopped")), "no turns completed")
@@ -491,12 +530,13 @@ def _tables(rows, conc, pre, env, batched=False, rrows=(), passes=None,
 # --------------------------------------------------------------------------- #
 # Entry point
 # --------------------------------------------------------------------------- #
-def render_sections(results: dict) -> dict:
+def render_sections(results: dict, detail: str | None = None) -> dict:
     """Every section of the page, plus the chart data dict.
 
     `render_html` is exactly `render_document(render_sections(results))`; the
     compare session composes the individual sections rather than the page.
     """
+    detail = resolve_detail(results, detail)
     cfg = results.get("config", {}) or {}
     env = results.get("env", {}) or {}
     rows = single_rows(results)
@@ -678,7 +718,8 @@ def render_sections(results: dict) -> dict:
         "tiles": _tiles(comb, conc, data),
         "figures": figures,
         "tables": _tables(rows, conc, pre, env, batched, rrows, passes, mtrows,
-                          results.get("cache") or None, cfg),
+                          results.get("cache") or None, cfg, detail=detail,
+                          results=results),
         "footer": _footer(results, env, cfg),
         "data": data,
     }

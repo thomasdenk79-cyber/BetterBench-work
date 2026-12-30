@@ -482,6 +482,9 @@ class SystemSampler:
     ``stop()`` takes a final snapshot and returns the summary.  Safe for very
     short runs (summary still has the first snapshot).  ``set_phase`` tags
     subsequent snapshots and computes per-phase means without extra threads.
+    The cached ``_summary`` is invalidated on ``start()``, on every new
+    snapshot and on a phase change; a second ``stop()`` after a phase change
+    or restart therefore never returns a stale first summary.
     """
 
     def __init__(self, interval: float = 1.0,
@@ -500,6 +503,7 @@ class SystemSampler:
         self._wall_t0 = 0.0
         self._started_at: str | None = None
         self._summary: dict | None = None
+        self._dirty: bool = True
 
     def start(self) -> "SystemSampler":
         if not self.enabled:
@@ -507,6 +511,7 @@ class SystemSampler:
         self._wall_t0 = time.perf_counter()
         self._started_at = time.strftime("%Y-%m-%dT%H:%M:%S%z")
         self._summary = None
+        self._dirty = True
         self._snaps = []
         self._poll_ms = []
         self._thread_cpu_s = 0.0
@@ -518,7 +523,10 @@ class SystemSampler:
         return self
 
     def set_phase(self, phase: str) -> None:
-        self._phase = str(phase)
+        phase = str(phase)
+        if phase != self._phase:
+            self._phase = phase
+            self._dirty = True
 
     def _take_snapshot(self) -> None:
         t_poll = time.perf_counter()
@@ -530,6 +538,7 @@ class SystemSampler:
                     "nvidia_error": f"{type(e).__name__}: {e}"}
         snap["phase"] = self._phase
         self._snaps.append(snap)
+        self._dirty = True
         self._poll_ms.append((time.perf_counter() - t_poll) * 1000.0)
         self._thread_cpu_s += time.thread_time() - t_cpu
 
@@ -543,7 +552,7 @@ class SystemSampler:
                     "per_phase": {}, "gpus": {}, "missing": {},
                     "overhead": {"polls": 0}, "warnings": [],
                     "scope": "client_machine"}
-        if self._summary is not None:
+        if self._summary is not None and not self._dirty:
             return self._summary
         if self._thread is not None:
             self._stop.set()
@@ -587,6 +596,7 @@ class SystemSampler:
             "warnings": warnings,
         })
         self._summary = base
+        self._dirty = False
         return base
 
     def stop(self) -> dict:

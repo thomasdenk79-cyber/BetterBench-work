@@ -13,7 +13,7 @@
   ],
   "properties": {
     "schema": {
-      "description": "Results schema generation. 1 = pre-deliveries, 2 = update_gaps_ms era, 3 = measurement provenance (64-hex corpus hash, measurement block, corpus_sources).",
+      "description": "Results schema generation. 1 = pre-deliveries, 2 = update_gaps_ms era, 3 = measurement provenance (64-hex corpus hash, measurement block, corpus_sources) plus additive Stufe A and hardening blocks (machine, server_adapter, system, cold, cold_warm, engine_fields, engine log source). Migration note: the merged P0 target keeps schema 3 additive; no published envelope used the superseded local-only cold/engine shapes, and legacy schema-3 envelopes without these blocks remain valid and renderable.",
       "type": "integer",
       "minimum": 1
     },

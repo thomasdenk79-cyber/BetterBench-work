@@ -28,7 +28,9 @@ def test_ttft_p99_is_flagged_at_any_supported_pass_count():
 def test_a_token_rich_tail_passes_the_gate():
     r = _results(20, 40)                     # 800 gap samples
     assert single_rows(r)[0]["tail_ok"] is True
-    assert {u["metric"] for u in sample_gate(r)["under_sampled"]} == {"ttft_p99"}
+    # TTFT percentiles still rest on 20 runs: p99 needs 500, p95 needs 100.
+    assert {u["metric"] for u in sample_gate(r)["under_sampled"]} == {
+        "ttft_p99", "ttft_p95"}
 
 
 def test_a_thin_tail_is_flagged_too():

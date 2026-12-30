@@ -35,6 +35,18 @@ class Config:
     concurrency_levels: list[int] = field(default_factory=lambda: [1, 2, 4, 8])
     concurrency_requests: int = 48   # completed requests per level
     run_concurrency: bool = True
+    # Stufe A auto-scaling: when enabled, ``concurrency_levels`` is the base
+    # sweep (conventionally [1, 2, 4]) and ``concurrency_scale_levels``
+    # (conventionally [8, 12]) are tried only while scaling stays good.
+    # After each completed level the scaling efficiency
+    # ``aggregate_tps(level) / aggregate_tps(1)`` is compared against
+    # ``concurrency_scale_min_efficiency``; below the threshold the sweep
+    # stops instead of running the next level.  A level-1 baseline is
+    # required, otherwise auto-scaling is inert.  Disabled by default so
+    # existing configs keep running exactly ``concurrency_levels``.
+    auto_concurrency_scale: bool = False
+    concurrency_scale_levels: list[int] = field(default_factory=lambda: [8, 12])
+    concurrency_scale_min_efficiency: float = 0.80
 
     # prompt-processing (prefill) sweep — depth in tokens, tiny decode
     run_prefill: bool = True
@@ -76,15 +88,21 @@ class Config:
     target_mde_pct: float = 1.0      # minimum detectable effect goal
     ab_max_pairs: int = 200          # ceiling for sequential run-to-confidence
     ab_min_pairs: int = 12
+    # ABBA (``betterbench ab --abba``): exactly four blocks A1/B1/B2/A2, each
+    # block one pass over the whole corpus, repeated ``abba_repetitions`` times
+    # per block.  Order is fixed; interleaved paired A/B is untouched.
+    abba_repetitions: int = 1
 
     # misc
     timeout_s: float = 600.0
     reasoning_effort: str | None = None  # omit the field to keep the server default
-
-    # hardening report / unified system sampler (canonical Stufe A names)
-    # Detail default is full (Owner report pattern §1–§6); standard/compact are
-    # explicit reductions.
+    # Report detail (unified Stufe A + DS105): full = §1–§6 + native tables,
+    # standard = §3+§4+§6, compact = §4 core rows only. Default is full (Owner
+    # report pattern); standard/compact are explicit reductions.
     report_detail: str = "full"          # full | standard | compact
+    # Client-machine system sampler (load/cpu/mem/swap/arc/io per phase).
+    # Unified default: on, poll interval 1.0 s (Glimmer review: 0.5 s was the
+    # old Stufe-A default; 1.0 s matches DS105/hardening and cuts sampler cost).
     system_sampling: bool = True         # client system sampler during the run
     system_sample_interval_s: float = 1.0  # poll interval (>= 0.1 s)
 
