@@ -7,6 +7,10 @@ This document states the implemented rules without inventing
 benchmark numbers. Mock tests prove wiring and honesty rules, not GPU
 performance.
 
+**Limits at a glance:** the mock end-to-end chain proves wiring, resume and
+validation only — it is **not** GPU, warm-engine or cache-reuse evidence; see
+[Limits](#limits) for the full boundary.
+
 ## Chain and commands
 
 1. **Plan** — `cell_plan.plan_cells()` / `betterbench plan` (read-only): groups
