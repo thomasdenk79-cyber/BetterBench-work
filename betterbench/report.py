@@ -376,8 +376,12 @@ def concurrency_rows(results: dict) -> list[dict]:
     rows = []
     for s in results.get("concurrency", []):
         multiturn = "replay_ttft_ms" in s
-        ttfts = s.get("replay_ttft_ms") if multiturn and s.get("replay_ttft_ms") \
-            else s.get("ttft_ms", [])
+        if multiturn:
+            # Replay turns are the warm population; a seed-only row has no
+            # warm TTFT and must not fall back to the pooled ttft_ms list.
+            ttfts = s.get("replay_ttft_ms") or []
+        else:
+            ttfts = s.get("ttft_ms", [])
         td = summarize(ttfts)
         dd = summarize(s.get("decode_tps", []))
         tpot_d = summarize(tpot_samples(s.get("decode_tps", [])))
@@ -393,8 +397,10 @@ def concurrency_rows(results: dict) -> list[dict]:
             "end_to_end_tps": s.get("end_to_end_tps", s["aggregate_tps"]),
             "aggregate_decode_tps": s.get("aggregate_decode_tps"),
             "decode_wall_s": s.get("decode_wall_s"),
-            "ttft_p50": td.median, "ttft_p95": td.p95, "ttft_p99": td.p99,
-            "decode_med": dd.median,
+            "ttft_p50": td.median if td.n else None,
+            "ttft_p95": td.p95 if td.n else None,
+            "ttft_p99": td.p99 if td.n else None,
+            "decode_med": dd.median if dd.n else None,
             "tpot_p50_ms": tpot_d.median if tpot_d.n else None,
             "tpot_p95_ms": tpot_d.p95 if tpot_d.n else None,
             "tpot_derived_from": "1000/decode_tps",

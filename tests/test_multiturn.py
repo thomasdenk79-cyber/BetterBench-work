@@ -325,3 +325,38 @@ def test_concurrency_rows_prefers_replay_turns_for_ttft_in_multiturn_mode():
     [p] = concurrency_rows({"concurrency": [plain]})
     assert not p["multiturn"] and p["ttft_p50"] == 60.0 and p["ttft_n"] == 3
     assert p["seed_ttft_p50"] is None and p["replay_hit_med"] is None
+
+
+def test_concurrency_rows_seed_only_has_no_warm_ttft():
+    """A seed-only success must not masquerade as warm replay latency."""
+    import re
+    from betterbench.report import concurrency_rows, sample_gate
+    from betterbench.html_report import render_html
+    res = {
+        "schema": 3, "corpus_version": "1.0", "env": {}, "config": {},
+        "concurrency": [{
+            "level": 1, "ok": 1, "requests": 2, "aggregate_tps": 5.0,
+            "ttft_ms": [123.0], "decode_tps": [],
+            "seed_ttft_ms": [123.0], "replay_ttft_ms": [],
+            "replay_hit_pct": [],
+        }],
+    }
+    [r] = concurrency_rows(res)
+    assert r["multiturn"] is True and r["ttft_n"] == 0
+    assert r["ttft_p50"] is None and r["ttft_p95"] is None and r["ttft_p99"] is None
+    assert r["decode_med"] is None
+    assert r["seed_ttft_p50"] == 123.0
+    under = {(u["section"], u["metric"]) for u in sample_gate(res)["under_sampled"]}
+    assert ("concurrency", "ttft_p99") in under
+    md = render_markdown(res)
+    md_row = next(line for line in md.splitlines()
+                  if line.startswith("| 1 | 1/2 |"))
+    cells = [c.strip() for c in md_row.strip("|").split("|")]
+    assert cells[8:11] == ["—", "—", "—"]       # replay TTFT p50/p95/p99
+    assert cells[13] == "123.0" and cells[15] == "—"  # seed p50 only, no warm decode
+    html = render_html(res)
+    html_row = next(line for line in html.splitlines()
+                    if line.startswith("<tr><td>1</td><td>1/2</td>"))
+    hcells = re.findall(r"<td>(.*?)</td>", html_row)
+    assert hcells[8:11] == ["—", "—", "—"]
+    assert hcells[13] == "123.0" and hcells[15] == "—"
