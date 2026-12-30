@@ -1,0 +1,213 @@
+"""BBA-8/A5 adapter: smart-run/1 cells -> cell_plan input (fail-closed)."""
+from __future__ import annotations
+
+import json
+
+from betterbench.cell_plan import ALLOWED_TOOLS, plan_cells
+from betterbench.smart_cell_adapter import ADAPTER_SCHEMA, adapt_smart_cells
+
+BINARY_SHA = "a" * 64
+PACK_SHA = "b" * 64
+
+
+def _identity(**kw):
+    base = {
+        "profile_hash": "p" * 64,
+        "model": "qwen4",
+        "endpoint": "http://127.0.0.1:8080/v1",
+        "binary_sha256": BINARY_SHA,
+        "pack_sha256": PACK_SHA,
+    }
+    base.update(kw)
+    return base
+
+
+def _profile():
+    return {
+        "stages": [1000, 4000],
+        "output_tokens": 256,
+        "output_rationale": "mock",
+        "categories": ["prose", "conv"],
+        "replicates_min": 5,
+        "replicates_max": 5,
+        "request_timeout_s": 600,
+        "ple_io": "direct",
+    }
+
+
+def _mock_doc(cells=None):
+    if cells is None:
+        cells = [
+            {"category": "prose", "stage": "1k", "rc_fill": "not_supplied_until_basalt_change"},
+            {"category": "conv", "stage": "1k", "rc_fill": "not_supplied_until_basalt_change"},
+        ]
+    return {
+        "schema": "smart-run/1",
+        "run": {"rc_fill": None},
+        "cells": cells,
+        "sessions": [{
+            "session_id": "r1-prose",
+            "measurements": [{
+                "session_id": "r1-prose",
+                "replicate": 1,
+                "category": "prose",
+                "stage": "1k",
+                "peer_group": "sole",
+                "client_count": 1,
+                "prefix_state": "cold",
+                "cache_n": 0,
+                "status": "ok",
+            }],
+        }],
+    }
+
+
+def _plan(adapted):
+    return plan_cells(adapted["cells"], today="2026-12-30")
+
+
+def test_complete_mock_cell_is_accepted_and_grouped():
+    res = adapt_smart_cells(
+        _mock_doc(), topic="compact_reference", tool="betterbench",
+        identity=_identity(), profile=_profile(),
+    )
+    assert res["schema"] == ADAPTER_SCHEMA
+    assert res["issues"] == []
+    assert res["rejected_count"] == 0
+    assert res["accepted_cells"] == 2
+    assert res["cells"][0]["id"] == "prose-1k"
+    assert res["cells"][0]["smart_measurements"][0]["peer_group"] == "sole"
+    plan = _plan(res)
+    assert plan["rejected_count"] == 0
+    assert plan["loads_total"] == 1
+    assert plan["groups"][0]["load_key"]["binary_sha"] == BINARY_SHA
+    assert plan["groups"][0]["load_key"]["pack_sha"] == PACK_SHA
+    assert plan["groups"][0]["load_key"]["tool"] == "betterbench"
+    assert plan["groups"][0]["load_key"]["engine_flags"] == {"model": "qwen4"}
+    assert plan["groups"][0]["load_key"]["ple_io"] == "direct"
+
+
+def test_missing_binary_sha_rejects_cell_with_reason():
+    identity = _identity(binary_sha256=None)
+    res = adapt_smart_cells(
+        _mock_doc(), topic="compact_reference", tool="betterbench",
+        identity=identity, profile=_profile(),
+    )
+    assert res["accepted_cells"] == 0
+    assert res["rejected_count"] == 2
+    reason = res["rejected_cells"][0]["reason"]
+    assert "missing required load key" in reason
+    assert "binary_sha" in reason
+
+
+def test_missing_topic_rejected_without_guessing_from_category():
+    res = adapt_smart_cells(
+        _mock_doc(), tool="betterbench",
+        identity=_identity(), profile=_profile(),
+    )
+    assert res["accepted_cells"] == 0
+    assert res["rejected_count"] == 2
+    assert any("topic" in issue for issue in res["issues"])
+    reason = res["rejected_cells"][0]["reason"]
+    assert "topic" in reason
+    assert "no guessing" in reason
+    assert res["rejected_cells"][0]["topic"] is None
+
+
+def test_invalid_tool_parameter_rejected():
+    res = adapt_smart_cells(
+        _mock_doc(), topic="compact_reference", tool="unknown-tool",
+        identity=_identity(), profile=_profile(),
+    )
+    assert res["accepted_cells"] == 0
+    assert res["rejected_count"] == 2
+    assert any("tool invalid" in issue for issue in res["issues"])
+    reason = res["rejected_cells"][0]["reason"]
+    assert "tool" in reason
+    for allowed in sorted(ALLOWED_TOOLS):
+        assert allowed in reason
+
+
+def test_buffered_without_exception_rejected_and_adapter_invents_none():
+    profile = dict(_profile(), ple_io="buffered")
+    res = adapt_smart_cells(
+        _mock_doc(), topic="compact_reference", tool="betterbench",
+        identity=_identity(), profile=profile,
+    )
+    assert res["accepted_cells"] == 0
+    assert res["rejected_count"] == 2
+    reason = res["rejected_cells"][0]["reason"]
+    assert "buffered not allowed" in reason
+    # Adapter must not add a buffered_exception or entitlement.
+    assert "buffered_exception" not in res["cells"]
+
+
+def test_buffered_topic_exception_passes_unchanged():
+    doc = _mock_doc(cells=[{
+        "category": "prose", "stage": "1k",
+        "rc_fill": "not_supplied_until_basalt_change",
+        "buffered_exception": {
+            "reason": "approved test",
+            "task_id": "12345",
+            "cells": ["prose-1k"],
+            "expires_at": "2027-01-01",
+        },
+    }])
+    profile = dict(_profile(), ple_io="buffered")
+    res = adapt_smart_cells(
+        doc, topic="compact_reference", tool="betterbench",
+        identity=_identity(), profile=profile, today="2026-12-30",
+    )
+    assert res["rejected_count"] == 0
+    assert res["accepted_cells"] == 1
+    assert res["cells"][0]["buffered_exception"]["task_id"] == "12345"
+
+
+def test_two_tools_remain_two_loads():
+    a = adapt_smart_cells(
+        _mock_doc(), topic="compact_reference", tool="betterbench",
+        identity=_identity(), profile=_profile(),
+    )
+    b = adapt_smart_cells(
+        _mock_doc(), topic="compact_reference", tool="basalt-bench",
+        identity=_identity(), profile=_profile(),
+    )
+    assert a["rejected_count"] == 0 and b["rejected_count"] == 0
+    plan_a = _plan(a)
+    plan_b = _plan(b)
+    assert plan_a["rejected_count"] == 0 and plan_b["rejected_count"] == 0
+    assert plan_a["loads_total"] == 1 and plan_b["loads_total"] == 1
+    key_a = plan_a["groups"][0]["load_key"]
+    key_b = plan_b["groups"][0]["load_key"]
+    assert key_a["tool"] == "betterbench"
+    assert key_b["tool"] == "basalt-bench"
+    assert plan_a["groups"][0]["load_key_id"] != plan_b["groups"][0]["load_key_id"]
+    # Combining two tools in one plan still needs BBA-10 approval, so it is
+    # rejected rather than silently merged (adapter does not invent consent).
+    combined = plan_cells(a["cells"] + b["cells"], today="2026-12-30")
+    assert combined["accepted_cells"] == 0
+    assert combined["rejected_count"] == 4
+
+
+def test_per_cell_tool_must_equal_plan_tool():
+    doc = _mock_doc(cells=[{
+        "category": "prose", "stage": "1k",
+        "rc_fill": "not_supplied_until_basalt_change",
+        "tool": "basalt-bench",
+    }])
+    res = adapt_smart_cells(
+        doc, topic="compact_reference", tool="betterbench",
+        identity=_identity(), profile=_profile(),
+    )
+    assert res["accepted_cells"] == 0
+    assert "must equal plan-level tool" in res["rejected_cells"][0]["reason"]
+
+
+def test_adapter_output_is_stable_byte_identical():
+    args = dict(topic="compact_reference", tool="betterbench",
+                identity=_identity(), profile=_profile(), today="2026-12-30")
+    a = json.dumps(adapt_smart_cells(_mock_doc(), **args),
+                   sort_keys=True, ensure_ascii=False)
+    b = json.dumps(adapt_smart_cells(_mock_doc(), **args),
+                   sort_keys=True, ensure_ascii=False)
+    assert a == b
