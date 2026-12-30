@@ -1196,3 +1196,192 @@ def test_http_error_without_chunks_has_no_timings(server):
     assert not res.ok
     assert "HTTP 401" in (res.error or "")
     assert res.timings is None
+
+
+def _make_adapter():
+    from betterbench.server_adapter import SCHEMA_ID
+    return {
+        "schema": SCHEMA_ID,
+        "captured_at": "2026-12-30T14:30:00Z",
+        "cell": {"id": "ex4-buf-rc1M", "arm": "A1", "tool": "betterbench"},
+        "host": {"name": "P16", "bdf_host": ["0000:01:00.0"], "egpu_link": "thunderbolt4"},
+        "guest": {"os": "Linux", "kernel": "6.8.0", "cpu": "AMD", "ram_gib": 128},
+        "gpus": [{"index": 0, "name": "RTX PRO 6000 Blackwell", "uuid": "GPU-1234",
+                  "bdf_guest": "0000:01:00.0", "bdf_host": "0000:01:00.0",
+                  "vram_gib": 96, "driver": "620.70", "cuda": "13.5",
+                  "power_limit_w": 600, "power_limit_source": "nvidia-smi",
+                  "pcie": {"current": "5.0 x16", "max": "5.0 x16"},
+                  "sampler": {"n": 312,
+                              "power_draw_w": {"mean": 412.3, "max": 589.1},
+                              "sm_mhz": {"mean": 1980, "peak": 2437},
+                              "mem_mhz": {"mean": 2619, "peak": 2619}}}],
+        "warm": {"verified": True,
+                 "arc_gib": {"pre": 2.1, "post_warmup": 39.0},
+                 "pagecache_gib": {"pre": 1.2, "post_warmup": 41.5},
+                 "predicate": "arc_post>=arc_pre and pagecache_post>=pagecache_pre and warmup>=2"},
+        "engine": {"binary_path": "/usr/local/bin/basalt", "binary_sha256": "a" * 64,
+                   "binary_version": "0.1.0", "build_commit": "abc1234",
+                   "pack_path": "/models/qwen4.pack", "pack_sha256": "b" * 64,
+                   "quant": "NVFP4", "kv": "fp16", "load_s": 125.0,
+                   "placement": {"gpu0_gib": 61.2, "ram_gib": 34.1, "file_gib": 12.0, "source": "serve-load-log"},
+                   "engine_args": "--gpu 0 --ctx 4096 --model /models/qwen4.pack"},
+        "engine_fields": {},
+        "missing": [],
+    }
+
+
+def _make_decode_results():
+    return {
+        "schema": 3,
+        "env": {"timestamp": "2026-12-30T14:30:00Z", "model": "Qwen4-35B-A3B", "revision": "bb-rev"},
+        "single_stream": {
+            "conv": [{"ok": True, "timings": {"predicted_n": 100, "predicted_ms": 1000.0,
+                     "draft_n": 40, "draft_n_accepted": 30, "decode_windows": 20}}],
+            "struct": [{"ok": True, "timings": {"predicted_n": 100, "predicted_ms": 2000.0,
+                       "draft_n": 10, "draft_n_accepted": 5, "decode_windows": 5}}],
+            "prose": [{"ok": True, "timings": {"predicted_n": 200, "predicted_ms": 1000.0,
+                      "draft_n": 20, "draft_n_accepted": 0, "decode_windows": 10}}],
+        },
+    }
+
+
+def test_prefill_sweep_wires_cold_first_timings(monkeypatch):
+    """Spec T1: cold_first.timings aus c0.timings 1:1, kein row.timings, Mapper exportiert."""
+    import asyncio
+    from betterbench import runner
+    from betterbench.client import RunResult
+    from betterbench.config import Config
+    from betterbench.server_adapter import map_community_row
+
+    timings = {"prompt_per_second": 8000.0, "cache_n": 0, "prompt_ms": 2000.0,
+               "unexpected_future_field": {"nested": [1, 2]}}
+
+    async def fake(endpoint, model, msgs, **kw):
+        return RunResult(ok=True, category="prefill", prompt_id="pp",
+                         ttft_ms=10.0, prompt_tokens=16000, completion_tokens=1,
+                         pp_tps=7777.0, token_source="server_usage", timings=dict(timings))
+
+    monkeypatch.setattr(runner, "stream_chat", fake)
+    rows = asyncio.run(runner.prefill_sweep("http://x/v1", "m",
+                       Config(prefill_depths=[16000, 64000], prefill_runs=1,
+                              prefill_warmup=0, max_model_len=70000),
+                       log=lambda *a: None))
+    assert len(rows) == 2
+    for row in rows:
+        assert "timings" not in row
+        assert row["cold_first"]["timings"] == timings
+        assert row["cold_first"]["timings"] is not timings
+    results = _make_decode_results()
+    results["prefill"] = json.loads(json.dumps(rows))
+    out = map_community_row(results, _make_adapter(), submitter="tester")
+    assert out["row"]["prefill_16k_tps"] == 8000.0
+    assert out["row"]["prefill_64k_tps"] == 8000.0
+    assert out["can_export"] is True
+
+
+def test_prefill_sweep_without_timings_refuses_export(monkeypatch):
+    """Spec T2: kein timings -> kein cold_first.timings-Key, Mapper-Refusal wie heute."""
+    import asyncio
+    from betterbench import runner
+    from betterbench.client import RunResult
+    from betterbench.config import Config
+    from betterbench.server_adapter import map_community_row
+
+    async def fake(endpoint, model, msgs, **kw):
+        return RunResult(ok=True, category="prefill", prompt_id="pp",
+                         ttft_ms=10.0, prompt_tokens=16000, completion_tokens=1,
+                         pp_tps=7777.0, token_source="server_usage", timings=None)
+
+    monkeypatch.setattr(runner, "stream_chat", fake)
+    rows = asyncio.run(runner.prefill_sweep("http://x/v1", "m",
+                       Config(prefill_depths=[16000], prefill_runs=1,
+                              prefill_warmup=0, max_model_len=70000),
+                       log=lambda *a: None))
+    assert "timings" not in rows[0]["cold_first"]
+    assert "timings" not in rows[0]
+    results = _make_decode_results()
+    results["prefill"] = json.loads(json.dumps(rows))
+    out = map_community_row(results, _make_adapter(), submitter="tester")
+    assert out["can_export"] is False
+    for key in ("prefill_16k_tps", "prefill_64k_tps"):
+        assert key in out["missing_required"]
+        assert key not in out["row"]
+    assert any("engine timings not recorded" in r for r in out["refusals"])
+    assert any("not substitutable" in r for r in out["refusals"])
+
+
+def test_prefill_sweep_mixed_timings_series(monkeypatch):
+    """Spec T3: (a) erster Pass ohne timings -> Refusal; (b) erster mit, spaetere None -> erster bleibt."""
+    import asyncio
+    from betterbench import runner
+    from betterbench.client import RunResult
+    from betterbench.config import Config
+    from betterbench.server_adapter import map_community_row
+
+    seq_a = iter([None,
+                  {"prompt_per_second": 9000.0, "cache_n": 0},
+                  {"prompt_per_second": 9001.0, "cache_n": 0}])
+
+    async def fake_a(endpoint, model, msgs, **kw):
+        return RunResult(ok=True, category="prefill", prompt_id="pp",
+                         ttft_ms=10.0, prompt_tokens=16000, completion_tokens=1,
+                         pp_tps=7777.0, token_source="server_usage", timings=next(seq_a))
+
+    monkeypatch.setattr(runner, "stream_chat", fake_a)
+    rows_a = asyncio.run(runner.prefill_sweep("http://x/v1", "m",
+                         Config(prefill_depths=[16000], prefill_runs=2,
+                                prefill_warmup=1, max_model_len=70000),
+                         log=lambda *a: None))
+    assert "timings" not in rows_a[0]["cold_first"]
+    results = _make_decode_results()
+    results["prefill"] = rows_a
+    out_a = map_community_row(results, _make_adapter(), submitter="tester")
+    assert out_a["can_export"] is False
+    assert any("engine timings not recorded" in r for r in out_a["refusals"])
+
+    first = {"prompt_per_second": 8000.0, "cache_n": 0}
+    seq_b = iter([dict(first), None, {"prompt_per_second": 9999.0, "cache_n": 0}])
+
+    async def fake_b(endpoint, model, msgs, **kw):
+        return RunResult(ok=True, category="prefill", prompt_id="pp",
+                         ttft_ms=10.0, prompt_tokens=16000, completion_tokens=1,
+                         pp_tps=7777.0, token_source="server_usage", timings=next(seq_b))
+
+    monkeypatch.setattr(runner, "stream_chat", fake_b)
+    rows_b = asyncio.run(runner.prefill_sweep("http://x/v1", "m",
+                         Config(prefill_depths=[16000], prefill_runs=2,
+                                prefill_warmup=1, max_model_len=70000),
+                         log=lambda *a: None))
+    assert rows_b[0]["cold_first"]["timings"] == first
+    assert rows_b[0]["cold_first"]["timings"] != {"prompt_per_second": 9999.0, "cache_n": 0}
+    results_b = _make_decode_results()
+    results_b["prefill"] = rows_b
+    out_b = map_community_row(results_b, _make_adapter(), submitter="tester")
+    assert out_b["row"].get("prefill_16k_tps") == 8000.0
+
+
+def test_prefill_sweep_passes_unknown_timings_raw(monkeypatch):
+    """Spec T4: unbekannte/verschachtelte Felder 1:1, kein Key-Verlust, keine Client-Felder."""
+    import asyncio
+    from betterbench import runner
+    from betterbench.client import RunResult
+    from betterbench.config import Config
+
+    timings = {"prompt_per_second": 8000.0, "cache_n": 0, "prompt_ms": 12.5,
+               "unexpected_future_field": {"nested": [1, 2]}}
+
+    async def fake(endpoint, model, msgs, **kw):
+        return RunResult(ok=True, category="prefill", prompt_id="pp",
+                         ttft_ms=10.0, prompt_tokens=16000, completion_tokens=1,
+                         pp_tps=7777.0, token_source="server_usage", timings=dict(timings))
+
+    monkeypatch.setattr(runner, "stream_chat", fake)
+    rows = asyncio.run(runner.prefill_sweep("http://x/v1", "m",
+                       Config(prefill_depths=[16000], prefill_runs=1,
+                              prefill_warmup=0, max_model_len=70000),
+                       log=lambda *a: None))
+    got = rows[0]["cold_first"]["timings"]
+    assert got == timings
+    assert got["unexpected_future_field"] == {"nested": [1, 2]}
+    for k in ("pp_tps", "ttft_ms", "wall_ms", "cached_share"):
+        assert k not in got

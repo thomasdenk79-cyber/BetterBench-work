@@ -390,6 +390,8 @@ async def prefill_sweep(endpoint: str, model: str, cfg: Config, log=print,
                                  if c0.prompt_tokens and c0.cached_tokens is not None
                                  else None),
             }
+            if isinstance(c0.timings, dict):
+                cold_first["timings"] = dict(c0.timings)
         out.append({
             "target_depth": depth,
             "cold_first": cold_first,

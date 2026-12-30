@@ -119,14 +119,17 @@ def build_cold_block(results: dict) -> dict:
             continue
         cold = d.get("cold_first")
         if isinstance(cold, dict) and cold:
-            first_prefill.append({
+            entry = {
                 "target_depth": d.get("target_depth"),
                 "prompt_tokens": cold.get("prompt_tokens"),
                 "ttft_ms": cold.get("ttft_ms"),
                 "pp_tps": cold.get("pp_tps"),
                 "cached_share": cold.get("cached_share"),
                 "source": "first request per depth before warmup",
-            })
+            }
+            if isinstance(cold.get("timings"), dict):
+                entry["timings"] = dict(cold["timings"])
+            first_prefill.append(entry)
     load_s = _server_value(results, "load_s")
     existing = results.get("cold") if isinstance(results.get("cold"), dict) else {}
     block = {
