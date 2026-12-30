@@ -23,6 +23,7 @@ from .html_report import render_html
 from .report import (build_measurement, render_ab_markdown, render_markdown,
                      sample_gate)
 from .schema_check import validate_results
+from .smart_schema import validate_smart_run
 from .server_adapter import validate_server_adapter
 from .runner import (abba_ab, concurrency_sweep, paired_ab, prefill_sweep,
                      single_stream)
@@ -512,6 +513,33 @@ def cmd_ab(args):
     print(render_ab_markdown(ab))
 
 
+def cmd_smart_run(args):
+    from .growing import CATEGORY_TASKS, parse_stage_tokens, smart_run
+    cfg = Config.load(args.config)
+    key = _api_key(args.api_key)
+    stages = [parse_stage_tokens(s) for s in args.stages]
+    out = _resolve_out(args.out, args.model, args.name, "smart-run.json")
+    print(f"output: {out}")
+    update.settle()
+    doc = asyncio.run(smart_run(
+        args.endpoint, args.model, stages,
+        list(args.categories or CATEGORY_TASKS),
+        replicates=args.replicates,
+        output_tokens=args.output_tokens,
+        profile=args.profile,
+        peer_group=args.peer_group,
+        temperature=0.0,
+        top_p=cfg.top_p, top_k=cfg.top_k, seed=cfg.seed,
+        timeout=cfg.timeout_s, api_key=key,
+        extra_body=cfg.extra_body() or None,
+        engine_instance_id=args.engine_instance_id,
+    ))
+    for issue in validate_smart_run(doc):
+        print(f"warning: schema — {issue}")
+    _atomic_write(out, json.dumps(doc, indent=2))
+    print(f"wrote {out}")
+
+
 def cmd_compare(args):
     """Offline paired compare of two results.json (per-category decode-tps).
     Note: only valid if both were collected on the same warm box / interleaved —
@@ -721,6 +749,32 @@ def main(argv=None):
         command.add_argument("--reasoning-effort", choices=REASONING_EFFORTS,
                              help="request a reasoning effort for every chat completion "
                                   "(uses the server default unless set here or in --config)")
+
+    sr = sub.add_parser(
+        "smart-run",
+        help="growing-loop run emitting a smart-run/1 document",
+        parents=[common],
+    )
+    sr.add_argument("--endpoint", required=True,
+                    help="OpenAI-compatible base, e.g. http://host:8080/v1")
+    sr.add_argument("--model", required=True)
+    sr.add_argument("--stages", nargs="+", required=True,
+                    help="ascending context targets, e.g. 1k 4k 16k or token counts")
+    sr.add_argument("--categories", nargs="+", default=None,
+                    help="category order (default: prose conv struct raw)")
+    sr.add_argument("--replicates", type=_positive_int, default=1)
+    sr.add_argument("--output-tokens", type=_positive_int, default=256)
+    sr.add_argument("--profile", default=None,
+                    help="profile label recorded in the document")
+    sr.add_argument("--peer-group", default="solo")
+    sr.add_argument("--engine-instance-id", default="unknown")
+    sr.add_argument("--config")
+    sr.add_argument("--api-key", default=None)
+    sr.add_argument("--name", default=None)
+    sr.add_argument("--out", default=None,
+                    help="explicit output path; default: a versioned directory "
+                         "under $BETTERBENCH_HOME/runs/ (smart-run.json)")
+    sr.set_defaults(func=cmd_smart_run)
 
     cmp = sub.add_parser("compare", help="offline compare two results.json", parents=[common])
     cmp.add_argument("results", nargs="*", metavar="RESULT_JSON",

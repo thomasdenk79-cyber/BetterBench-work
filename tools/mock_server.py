@@ -32,7 +32,12 @@ def make_handler(ttft_ms: float, itl_ms: float, tokens: int, max_ctx: int = 0, *
                  timings: dict | None = None,
                  timings_by_chunk: dict[int, dict] | None = None,
                  sse_error_after_chunks: int = 0,
-                 abort_after_chunks: int = 0):
+                 abort_after_chunks: int = 0,
+                 timings_tokens: bool = False,
+                 timings_prefix_reuse: bool = False,
+                 timings_cache_n: int | None = None,
+                 timings_prompt_n: int | None = None,
+                 timings_prefill_tps: float | None = None):
     """Build the request handler.
 
     Beyond the fixed-timing defaults (one token per chunk, which is what the
@@ -61,6 +66,14 @@ def make_handler(ttft_ms: float, itl_ms: float, tokens: int, max_ctx: int = 0, *
                           real cache serves a replayed multi-turn history
       tokenize_content_only reject messages-based /tokenize requests with 400,
                           like Basalt's content-only endpoint
+      timings_tokens       attach a timings block carrying cache_n, prompt_n,
+                          prompt_per_second, predicted_n and predicted_ms;
+                          without a prefix hit cache_n is 0
+      timings_prefix_reuse track shared message prefixes for timings even when
+                          prompt_tokens_details.cached_tokens is not requested
+      timings_cache_n/_prompt_n explicit overrides for the timings fields
+      timings_prefill_tps  optional prompt_per_second override; default derives
+                          it from prompt_n and ttft_ms
     """
     seen: list[list[tuple[str, str]]] = []   # past requests, as (role, content)
 
@@ -172,7 +185,7 @@ def make_handler(ttft_ms: float, itl_ms: float, tokens: int, max_ctx: int = 0, *
             # Emulate a prefix cache: the reuse a real server reports is the
             # longest message-prefix any earlier request established.
             cached_tokens = 0
-            if prefix_cache:
+            if prefix_cache or timings_prefix_reuse:
                 cur = [(m.get("role"), str(m.get("content", "")))
                        for m in body.get("messages", [])]
                 for hist in seen:
@@ -284,8 +297,35 @@ def make_handler(ttft_ms: float, itl_ms: float, tokens: int, max_ctx: int = 0, *
                 if reasoning_tokens > 0 and reasoning != "off":
                     last["usage"]["completion_tokens_details"] = {
                         "reasoning_tokens": min(reasoning_tokens, comp)}
-            if timings is not None:
-                last["timings"] = timings
+            timings_out = timings
+            if (timings_tokens or timings_prefix_reuse
+                    or timings_cache_n is not None
+                    or timings_prompt_n is not None):
+                if timings_cache_n is not None:
+                    t_cache = timings_cache_n
+                elif prefix_cache or timings_prefix_reuse:
+                    t_cache = cached_tokens
+                else:
+                    t_cache = 0
+                if timings_prompt_n is not None:
+                    t_prompt = timings_prompt_n
+                else:
+                    t_prompt = max(0, prompt_tokens - t_cache)
+                t_block = dict(timings or {})
+                t_block.setdefault("cache_n", t_cache)
+                t_block.setdefault("prompt_n", t_prompt)
+                if "prompt_per_second" not in t_block:
+                    if timings_prefill_tps is not None:
+                        t_block["prompt_per_second"] = timings_prefill_tps
+                    elif ttft_ms > 0:
+                        t_block["prompt_per_second"] = t_prompt / (ttft_ms / 1000.0)
+                    else:
+                        t_block["prompt_per_second"] = 0.0
+                t_block.setdefault("predicted_n", n)
+                t_block.setdefault("predicted_ms", itl_ms * n)
+                timings_out = t_block
+            if timings_out is not None:
+                last["timings"] = timings_out
             sse(last)
             self.wfile.write(b"data: [DONE]\n\n")
             self.wfile.flush()
@@ -314,6 +354,12 @@ def main():
     ap.add_argument("--prefix-cache", action="store_true",
                     help="report prompt_tokens_details.cached_tokens from the "
                          "longest prefix shared with an earlier request")
+    ap.add_argument("--timings-tokens", action="store_true",
+                    help="emit a timings block with cache_n/prompt_n")
+    ap.add_argument("--timings-prefix-reuse", action="store_true",
+                    help="report prefix reuse in timings cache_n")
+    ap.add_argument("--timings-cache-n", type=int, default=None)
+    ap.add_argument("--timings-prompt-n", type=int, default=None)
     a = ap.parse_args()
     srv = ThreadingHTTPServer(("127.0.0.1", a.port),
                               make_handler(a.ttft_ms, a.itl_ms, a.tokens,
@@ -326,7 +372,11 @@ def main():
                                            reasoning_tokens=a.reasoning_tokens,
                                            finish_reason=a.finish_reason,
                                            burst=a.burst,
-                                           prefix_cache=a.prefix_cache))
+                                           prefix_cache=a.prefix_cache,
+                                           timings_tokens=a.timings_tokens,
+                                           timings_prefix_reuse=a.timings_prefix_reuse,
+                                           timings_cache_n=a.timings_cache_n,
+                                           timings_prompt_n=a.timings_prompt_n))
     print(f"mock server on http://127.0.0.1:{a.port}  ttft={a.ttft_ms}ms itl={a.itl_ms}ms")
     srv.serve_forever()
 

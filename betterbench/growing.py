@@ -1,0 +1,421 @@
+"""Growing-loop runner for the ``smart-run/1`` protocol (BBA-3).
+
+One session walks a category through ascending context stages S1..Sx.  Every
+stage appends a new user turn consisting of exactly enough filler to hit the
+stage's target context plus the category task; the server's own assistant
+reply is replayed byte-for-byte between turns.  Because each (replicate,
+category) pair gets a fresh session nonce, S1 is prefix-cold even on a warm
+engine, while later stages should show incremental prefix reuse.
+
+Loop order is fixed:
+
+    1. replicate (outer)
+    2. category (middle, rotated by one position per replicate)
+    3. stage (inner, always ascending)
+
+The runner never estimates evidence it does not have.  ``cache_n``,
+``prompt_n`` and ``prompt_per_second`` come only from the server's raw
+``timings`` block; without ``timings`` the measurement carries ``null`` plus a
+``missing[]`` entry and ``prefix_state`` stays ``unknown``.  The prefill-rate
+column is named ``incremental_prefill_tps`` from S2 on and applies to
+``prompt_n`` (the newly processed part), never to the full prompt.
+
+The document places ``cells[]`` at the root (beside ``run`` and ``sessions``),
+as fixed by BBA-1.
+"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import math
+import random
+import time
+
+from .client import is_context_length_error, stream_chat
+from .corpus import nonce as make_nonce
+from .prefill import _filler, format_nonce_tag
+from .smart_schema import (
+    RC_FILL_SENTINEL,
+    new_document,
+)
+
+GROWING_SOURCE_VERSION = 1
+CATEGORY_TEMPLATE_VERSION = 1
+INCREMENTAL_COLUMN = "incremental_prefill_tps"
+COLD_COLUMN = "prefill_tps"
+
+# Short, versioned category tasks placed behind the filler in every stage's
+# user turn.  These are NOT parity fixtures; only their hash enters the
+# document so two runs can prove they used the same wording.
+CATEGORY_TASKS = {
+    "prose": "Continue this passage with two plain sentences.",
+    "conv": "Reply to the conversation above in one short sentence.",
+    "struct": 'Return one JSON object: {"ok": true, "note": "short"}.',
+    "raw": "Reply with the single word: ok.",
+}
+
+_CONTEXT_OFF_TARGET_LIMIT = 0.05
+_PREFIX_REUSE_MIN_SHARE = 0.95
+_CHARS_PER_TOKEN = 4
+
+
+def parse_stage_tokens(value) -> int:
+    """Parse a stage as positive token count or ``1k``/``64k``/``250k`` form."""
+    if isinstance(value, bool):
+        raise ValueError(f"invalid stage: {value!r}")
+    if isinstance(value, int):
+        if value <= 0:
+            raise ValueError(f"stage tokens must be > 0, got {value!r}")
+        return value
+    if isinstance(value, str):
+        text = value.strip().lower()
+        mult = 1
+        if text.endswith("k"):
+            mult, text = 1024, text[:-1]
+        elif text.endswith("m"):
+            mult, text = 1024 * 1024, text[:-1]
+        try:
+            n = int(text)
+        except ValueError:
+            raise ValueError(f"invalid stage: {value!r}") from None
+        if n <= 0:
+            raise ValueError(f"stage tokens must be > 0, got {value!r}")
+        return n * mult
+    raise ValueError(f"invalid stage: {value!r}")
+
+
+def stage_label(tokens: int) -> str:
+    """Canonical stage label: ``4k`` for 4096, else the decimal token count."""
+    if tokens % 1024 == 0:
+        return f"{tokens // 1024}k"
+    return str(tokens)
+
+
+def category_templates_descriptor() -> dict:
+    canonical = json.dumps(CATEGORY_TASKS, sort_keys=True,
+                           separators=(",", ":")).encode("utf-8")
+    return {
+        "version": CATEGORY_TEMPLATE_VERSION,
+        "templates": dict(CATEGORY_TASKS),
+        "sha256": hashlib.sha256(canonical).hexdigest(),
+    }
+
+
+def rotated_categories(categories: list[str], replicate: int) -> list[str]:
+    """Category order for one replicate, rotated one position per replicate."""
+    if not categories:
+        return []
+    offset = (replicate - 1) % len(categories)
+    return list(categories[offset:] + categories[:offset])
+
+
+def _valid_int(value) -> int | None:
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    return None
+
+
+def _valid_num(value) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        v = float(value)
+    except OverflowError:
+        return None
+    return v if math.isfinite(v) and v >= 0 else None
+
+
+def _timings_evidence(timings) -> tuple[int | None, int | None, float | None]:
+    """(cache_n, prompt_n, prompt_per_second) strictly from raw timings."""
+    if not isinstance(timings, dict):
+        return None, None, None
+    cache_n = _valid_int(timings.get("cache_n"))
+    prompt_n = _valid_int(timings.get("prompt_n"))
+    rate = None
+    raw_rate = timings.get("prompt_per_second")
+    if (prompt_n is not None and not isinstance(raw_rate, bool)
+            and isinstance(raw_rate, (int, float))):
+        try:
+            r = float(raw_rate)
+        except OverflowError:
+            r = float("nan")
+        if math.isfinite(r):
+            rate = r
+    return cache_n, prompt_n, rate
+
+
+def prefix_state_for(stage_index: int, cache_n: int | None,
+                     prev_prompt_tokens: int | None) -> str:
+    """Honest prefix proof: incremental only at the documented 95% threshold."""
+    if cache_n is None:
+        return "unknown"
+    if stage_index == 0:
+        return "cold" if cache_n == 0 else "unknown"
+    if prev_prompt_tokens is None or prev_prompt_tokens <= 0:
+        return "unknown"
+    if cache_n >= _PREFIX_REUSE_MIN_SHARE * prev_prompt_tokens:
+        return "incremental"
+    return "not_reused"
+
+
+def _approx_context_tokens(messages: list[dict]) -> int:
+    chars = sum(len(str(m.get("content", ""))) for m in messages)
+    return chars // _CHARS_PER_TOKEN
+
+
+def _rate_column(stage_index: int) -> str:
+    return COLD_COLUMN if stage_index == 0 else INCREMENTAL_COLUMN
+
+
+async def run_growing(endpoint: str, model: str, stages: list[int],
+                      categories: list[str] | None = None, *,
+                      replicates: int = 1, output_tokens: int = 256,
+                      profile: str | dict | None = None,
+                      peer_group: str = "solo", client_count: int = 1,
+                      temperature: float = 0.0, top_p: float = 0.95,
+                      top_k: int | None = 20, seed: int | None = None,
+                      timeout: float = 600.0, api_key: str | None = None,
+                      extra_body: dict | None = None,
+                      engine_instance_id: str = "unknown",
+                      engine_state: str = "unknown",
+                      storage_state: str = "unknown",
+                      rng: random.Random | None = None,
+                      log=None) -> dict:
+    """Run the BBA-3 growing loop and return a ``smart-run/1`` document."""
+    cats = list(categories or list(CATEGORY_TASKS))
+    if not cats:
+        raise ValueError("at least one category is required")
+    for cat in cats:
+        if cat not in CATEGORY_TASKS:
+            raise ValueError(f"unknown category: {cat!r}")
+    if not isinstance(replicates, int) or isinstance(replicates, bool) or replicates < 1:
+        raise ValueError("replicates must be an integer >= 1")
+    parsed_stages = sorted(parse_stage_tokens(s) for s in stages)
+    if not parsed_stages:
+        raise ValueError("at least one stage is required")
+    labels = [stage_label(t) for t in parsed_stages]
+    if len(set(parsed_stages)) != len(parsed_stages):
+        raise ValueError("stages must be unique")
+    if len(set(labels)) != len(labels):
+        raise ValueError("stage labels collide; choose distinct token counts")
+
+    rng = rng or random.Random()
+    doc = new_document()
+    doc["run"] = {
+        "rc_fill": None,
+        "profile": profile,
+        "growing_source_version": GROWING_SOURCE_VERSION,
+        "category_templates": category_templates_descriptor(),
+        "stages": [
+            {"stage": lab, "target_context_tokens": tok}
+            for lab, tok in zip(labels, parsed_stages)
+        ],
+        "categories": cats,
+        "replicates": replicates,
+        "output_tokens": output_tokens,
+        "peer_group": peer_group,
+        "client_count": client_count,
+        "loop_order": "replicate>category_rotated>stage_ascending",
+        "prefill_rate_columns": {
+            lab: _rate_column(i) for i, lab in enumerate(labels)
+        },
+    }
+
+    sessions: list[dict] = []
+    all_measurements: list[dict] = []
+
+    for replicate in range(1, replicates + 1):
+        for category in rotated_categories(cats, replicate):
+            session_nonce = make_nonce(rng)
+            session_id = f"r{replicate}-{category}"
+            task = CATEGORY_TASKS[category]
+            messages: list[dict] = []
+            measurements: list[dict] = []
+            prev_prompt_actual: int | None = None
+            last_answer_tokens = 0
+            stopped: dict | None = None
+
+            for stage_index, (target, label) in enumerate(
+                    zip(parsed_stages, labels)):
+                if prev_prompt_actual is None:
+                    existing = _approx_context_tokens(messages)
+                else:
+                    existing = prev_prompt_actual + last_answer_tokens
+                need_tokens = target - existing
+                filler_chars = max(0, int(round(need_tokens * _CHARS_PER_TOKEN)))
+                filler = _filler(filler_chars, f"{session_nonce}-{stage_index}") \
+                    if filler_chars else ""
+                prefix = format_nonce_tag(session_nonce) if stage_index == 0 else ""
+                body = f"{prefix}{filler}"
+                if body:
+                    body = f"{body}\n\n{task}"
+                else:
+                    body = task
+                messages.append({"role": "user", "content": body})
+
+                start_ms = time.monotonic() * 1000.0
+                result = await stream_chat(
+                    endpoint, model, list(messages),
+                    max_tokens=output_tokens, temperature=temperature,
+                    top_p=top_p, top_k=top_k, seed=seed,
+                    category=category,
+                    prompt_id=f"{session_id}-{label}",
+                    extra_body=extra_body, timeout=timeout, api_key=api_key,
+                    capture_text=True,
+                )
+                end_ms = max(start_ms, time.monotonic() * 1000.0)
+
+                if not result.ok:
+                    reason = ("context_limit"
+                              if is_context_length_error(result.error)
+                              else "error")
+                    stopped = {
+                        "stage": label,
+                        "reason": reason,
+                        "error": result.error,
+                    }
+                    if log:
+                        log(f"[smart-run] {session_id} stopped at {label}: {reason}")
+                    break
+
+                # Replay the captured answer byte-for-byte on the next turn.
+                answer_text = getattr(result, "text", None)
+                if not isinstance(answer_text, str):
+                    answer_text = ""
+                messages.append({"role": "assistant", "content": answer_text})
+
+                timings = dict(result.timings) if isinstance(result.timings, dict) else None
+                cache_n, prompt_n, prefill_rate = _timings_evidence(timings)
+                prompt_tokens = _valid_int(result.prompt_tokens)
+                completion_tokens = _valid_int(result.completion_tokens)
+                missing: set[str] = set()
+
+                if prompt_tokens is None:
+                    missing.add("prompt_tokens")
+                if completion_tokens is None:
+                    missing.add("completion_tokens")
+                if timings is None:
+                    missing.add("timings")
+                if cache_n is None:
+                    missing.add("cache_n")
+                if prompt_n is None:
+                    missing.add("prompt_n")
+
+                delta_context_tokens = None
+                if prompt_tokens is not None and prev_prompt_actual is not None:
+                    delta_context_tokens = max(0, prompt_tokens - prev_prompt_actual)
+                elif prompt_tokens is not None and stage_index == 0:
+                    delta_context_tokens = prompt_tokens
+                if delta_context_tokens is None:
+                    missing.add("delta_context_tokens")
+
+                ttft_ms = _valid_num(result.ttft_ms)
+                wall_ms = _valid_num(result.wall_ms)
+                if ttft_ms is None:
+                    missing.add("ttft_ms")
+                if wall_ms is None:
+                    missing.add("wall_ms")
+
+                rate_col = _rate_column(stage_index)
+                if prefill_rate is None:
+                    missing.add(rate_col)
+
+                prefix_state = prefix_state_for(
+                    stage_index, cache_n, prev_prompt_actual)
+                status = "ok"
+                if (prompt_tokens is not None and target > 0
+                        and abs(prompt_tokens - target) / target
+                        > _CONTEXT_OFF_TARGET_LIMIT):
+                    status = "context_off_target"
+
+                finish_reason = result.finish_reason
+                if not isinstance(finish_reason, str) or not finish_reason.strip():
+                    finish_reason = "unknown"
+
+                measurement = {
+                    "session_id": session_id,
+                    "replicate": replicate,
+                    "category": category,
+                    "stage": label,
+                    "target_context_tokens": target,
+                    "peer_group": peer_group,
+                    "client_count": client_count,
+                    "prompt_tokens": prompt_tokens,
+                    "delta_context_tokens": delta_context_tokens,
+                    "cache_n": cache_n,
+                    "prompt_n": prompt_n,
+                    "max_tokens": output_tokens,
+                    "completion_tokens": completion_tokens,
+                    "finish_reason": finish_reason,
+                    "ttft_ms": ttft_ms,
+                    "wall_ms": wall_ms,
+                    "timings": timings,
+                    "start_monotonic_ms": start_ms,
+                    "end_monotonic_ms": end_ms,
+                    "engine_instance_id": engine_instance_id,
+                    "engine_state": engine_state,
+                    "prefix_state": prefix_state,
+                    "storage_state": storage_state,
+                    "status": status,
+                    "missing": sorted(missing),
+                    rate_col: prefill_rate,
+                }
+                measurements.append(measurement)
+                all_measurements.append(measurement)
+
+                prev_prompt_actual = prompt_tokens
+                last_answer_tokens = completion_tokens or 0
+                if prev_prompt_actual is None:
+                    # Keep growth driven by actual answers even when the
+                    # server omitted usage; measurement stays null/missing.
+                    prev_prompt_actual = None
+                    last_answer_tokens = completion_tokens or 0
+
+            session = {
+                "session_id": session_id,
+                "replicate": replicate,
+                "category": category,
+                "nonce": session_nonce,
+                "measurements": measurements,
+            }
+            if stopped is not None:
+                session["stopped"] = stopped
+            sessions.append(session)
+
+    doc["sessions"] = sessions
+
+    # cells[] lives at the ROOT of the document (BBA-1), aggregating replicate
+    # measurements per (category, stage).
+    cells: list[dict] = []
+    for category in cats:
+        for stage_index, (target, label) in enumerate(
+                zip(parsed_stages, labels)):
+            group = [m for m in all_measurements
+                     if m["category"] == category and m["stage"] == label]
+            if not group:
+                continue
+            col = _rate_column(stage_index)
+            states = [m["prefix_state"] for m in group]
+            common_state = states[0] if len(set(states)) == 1 else "unknown"
+            cells.append({
+                "category": category,
+                "stage": label,
+                "target_context_tokens": target,
+                "replicate_count": len(group),
+                "rc_fill": RC_FILL_SENTINEL,
+                "prefix_state": common_state,
+                "prompt_tokens": [m["prompt_tokens"] for m in group],
+                "cache_n": [m["cache_n"] for m in group],
+                "prompt_n": [m["prompt_n"] for m in group],
+                col: [m.get(col) for m in group],
+                "statuses": [m["status"] for m in group],
+            })
+    doc["cells"] = cells
+    return doc
+
+
+async def smart_run(endpoint: str, model: str, stages: list[int],
+                    categories: list[str] | None = None, **kwargs) -> dict:
+    """Alias used by the CLI subcommand ``smart-run``."""
+    return await run_growing(endpoint, model, stages, categories, **kwargs)
