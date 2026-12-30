@@ -3,8 +3,15 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from betterbench.cell_plan import ALLOWED_TOOLS, plan_cells
-from betterbench.smart_cell_adapter import ADAPTER_SCHEMA, adapt_smart_cells
+from betterbench.smart_cell_adapter import (
+    ADAPTER_SCHEMA,
+    ALLOWED_PLANNER_TOPICS,
+    OPTIONAL_LOAD_KEY_FIELDS,
+    adapt_smart_cells,
+)
 
 BINARY_SHA = "a" * 64
 PACK_SHA = "b" * 64
@@ -134,12 +141,81 @@ def test_buffered_without_exception_rejected_and_adapter_invents_none():
         _mock_doc(), topic="compact_reference", tool="betterbench",
         identity=_identity(), profile=profile,
     )
+    # Non-vacuous: cell list is empty AND every rejection names the buffered
+    # exception/entitlement rule; the adapter adds no exception/entitlement.
+    assert res["cells"] == []
     assert res["accepted_cells"] == 0
     assert res["rejected_count"] == 2
+    assert all(
+        "buffered not allowed" in r["reason"] and "exception" in r["reason"]
+        for r in res["rejected_cells"]
+    )
+
+@pytest.mark.parametrize("bad_topic", ["prose", "conv", "struct", "raw", "1k", "4k"])
+def test_category_or_stage_value_as_topic_rejected(bad_topic):
+    res = adapt_smart_cells(
+        _mock_doc(), topic=bad_topic, tool="betterbench",
+        identity=_identity(), profile=_profile(),
+    )
+    assert res["cells"] == []
+    assert res["accepted_cells"] == 0
+    assert res["rejected_count"] == 2
+    assert any("topic invalid" in issue for issue in res["issues"])
     reason = res["rejected_cells"][0]["reason"]
-    assert "buffered not allowed" in reason
-    # Adapter must not add a buffered_exception or entitlement.
-    assert "buffered_exception" not in res["cells"]
+    assert "topic invalid" in reason
+    for allowed in sorted(ALLOWED_PLANNER_TOPICS):
+        assert allowed in reason
+    assert "category/stage values are not topics" in reason
+
+
+@pytest.mark.parametrize("valid_topic", sorted(ALLOWED_PLANNER_TOPICS))
+def test_every_valid_planner_topic_allowed(valid_topic):
+    res = adapt_smart_cells(
+        _mock_doc(), topic=valid_topic, tool="betterbench",
+        identity=_identity(), profile=_profile(),
+    )
+    assert res["issues"] == []
+    assert res["rejected_count"] == 0
+    assert res["accepted_cells"] == 2
+    plan = _plan(res)
+    assert plan["rejected_count"] == 0
+    assert plan["loads_total"] == 1
+
+
+def test_unresolved_optional_load_keys_are_visible_not_silent():
+    res = adapt_smart_cells(
+        _mock_doc(), topic="compact_reference", tool="betterbench",
+        identity=_identity(), profile=_profile(),
+    )
+    # engine_flags is evidenced from identity model; the other five have no
+    # source in existing identity/profile/session fields and must be listed.
+    assert res["unresolved_optional_load_keys"] == [
+        "filesystem", "gpu_assignment", "kv_format", "pack_path", "row_cache",
+    ]
+    assert "engine_flags" not in res["unresolved_optional_load_keys"]
+
+
+def test_optional_load_keys_from_source_are_used():
+    defaults = {
+        "pack_path": "/srv/llm-models/qwen4.gguf",
+        "filesystem": "ext4",
+        "gpu_assignment": "gpu0",
+        "kv_format": "q8",
+        "row_cache": "off",
+        "engine_flags": {"served_model": "qwen4"},
+    }
+    res = adapt_smart_cells(
+        _mock_doc(), topic="compact_reference", tool="betterbench",
+        identity=_identity(), profile=_profile(), load_defaults=defaults,
+    )
+    assert res["rejected_count"] == 0
+    assert res["unresolved_optional_load_keys"] == []
+    cell = res["cells"][0]
+    for field in OPTIONAL_LOAD_KEY_FIELDS:
+        assert cell[field] == defaults[field]
+    plan = _plan(res)
+    assert plan["rejected_count"] == 0
+    assert plan["groups"][0]["load_key"]["pack_path"] == defaults["pack_path"]
 
 
 def test_buffered_topic_exception_passes_unchanged():

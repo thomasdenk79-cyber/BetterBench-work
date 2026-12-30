@@ -9,12 +9,17 @@ adapter is a pure translation/validation layer; it does not change
 
 Mapping rules (all fail-closed; rejected cells carry an explicit reason):
 
-* ``topic`` — **required explicit parameter**.  ``smart-run/1`` has no topic
-  field and neither identity nor tier profile carries one.  The adapter never
-  derives a topic from ``category`` or ``stage`` (honest error instead of an
-  invented field).  Integration requirement: before the first real smart-run
-  the topic provenance must be defined by the orchestrator (e.g. an explicit
-  planner topic in the run document or profile) and passed here.
+* ``topic`` — **required explicit parameter**, validated against
+  ``ALLOWED_PLANNER_TOPICS``.  ``smart-run/1`` has no topic field and neither
+  identity nor tier profile carries one.  The adapter never derives a topic
+  from ``category`` or ``stage`` (honest error instead of an invented field),
+  and rejects category/stage lookalikes such as ``prose``/``conv``/``1k``:
+  ``topic`` drives load-key grouping, comparison groups and the buffered
+  entitlement check, so a category value used as topic would silently corrupt
+  grouping and buffered policy.  Integration requirement: before the first
+  real smart-run the topic provenance must be defined by the orchestrator
+  (e.g. an explicit planner topic in the run document or profile) and passed
+  here; the canonical topic registry should move into ``cell_plan``.
 * ``tool`` — **required explicit top-level parameter**, validated against
   ``cell_plan.ALLOWED_TOOLS`` (``betterbench`` / ``basalt-bench``).  BBA-10
   allows exactly one tool per plan run; a per-cell ``tool`` (A5 field, if a
@@ -32,6 +37,18 @@ Mapping rules (all fail-closed; rejected cells carry an explicit reason):
   cell_plan load-key slot; it is recorded in ``engine_flags["model"]`` when
   that mapping has neither ``model`` nor ``served_model`` (documented
   adapter convention, truthful copy, not a benchmark claim).
+  Optional load keys (``pack_path``, ``filesystem``, ``gpu_assignment``,
+  ``kv_format``, ``row_cache``, ``engine_flags``): resolved from the same
+  sources, never silently hidden.  Missing optional keys are reported in the
+  result field ``unresolved_optional_load_keys`` (per accepted cell union);
+  ``cell_plan`` keeps them as ``None`` in the load key without rejecting.
+  Inventory of existing sources: identity carries ``model`` and the SHAs,
+  profile carries ``ple_io``; sessions/measurements carry none of the other
+  optional load keys, so they come only from explicit ``load_defaults`` or
+  per-cell overrides.  ``measured_load_time_s`` is passed through when a cell
+  supplies it; smart-run/1 sessions/measurements have no load-time field
+  (``wall_ms``/``ttft_ms`` are request durations, not engine load time), so
+  it is not derived — a named limitation, no invented value.
 * buffered — the cell/profile indicator (``ple_io``, ``buffered``,
   ``io_mode``) and existing entitlement/exception fields are forwarded
   unchanged.  The adapter never invents a ``buffered_exception`` or
@@ -52,12 +69,31 @@ from typing import Any, Mapping, Sequence
 
 from .cell_plan import (
     ALLOWED_TOOLS,
+    BUFFERED_ALLOWED_TOPICS,
     LOAD_KEY_ALIASES,
     LOAD_KEY_FIELDS,
     plan_cells,
 )
 
 ADAPTER_SCHEMA = "betterbench-smart-cell-adapter/v1"
+
+# Planner topics derived from cell_plan: the explicit buffered-entitled topic
+# set (ple_io_mode, statfs_direct, #5134/5134) plus the smart-run reference
+# topic used by the existing contract/mock chain (compact_reference).  Note:
+# ``buffered_entitled`` is a cell flag in cell_plan, not a topic.  The
+# canonical registry should live in cell_plan (integration requirement).
+ALLOWED_PLANNER_TOPICS: frozenset[str] = frozenset(
+    BUFFERED_ALLOWED_TOPICS | {"compact_reference"}
+)
+
+OPTIONAL_LOAD_KEY_FIELDS: tuple[str, ...] = (
+    "pack_path",
+    "filesystem",
+    "gpu_assignment",
+    "kv_format",
+    "row_cache",
+    "engine_flags",
+)
 
 _MEASUREMENT_SUMMARY_FIELDS = (
     "session_id",
@@ -208,11 +244,18 @@ def adapt_smart_cells(
         issues.append("document has no cells[] list (or input is not a cell sequence)")
         raw_cells = []
 
-    topic_ok = _is_text(topic)
-    if not topic_ok:
+    topic_ok = _is_text(topic) and str(topic).strip() in ALLOWED_PLANNER_TOPICS
+    if not _is_text(topic):
         issues.append(
             "topic missing: smart-run/1 has no topic field and category/stage "
-            "must not be guessed as topic; pass an explicit topic"
+            "must not be guessed as topic; pass an explicit topic "
+            f"(allowed: {sorted(ALLOWED_PLANNER_TOPICS)!r})"
+        )
+    elif not topic_ok:
+        issues.append(
+            f"topic invalid: must be a planner topic from "
+            f"{sorted(ALLOWED_PLANNER_TOPICS)!r} (category/stage values are "
+            f"not topics); got {str(topic)!r}"
         )
 
     tool_ok = False
@@ -258,14 +301,24 @@ def adapt_smart_cells(
             continue
         cid = _cell_id(raw, index)
         if not topic_ok:
+            if not _is_text(topic):
+                reason = (
+                    "topic missing: smart-run/1 cells carry category/stage "
+                    "only; adapter requires an explicit planner topic "
+                    f"(allowed: {sorted(ALLOWED_PLANNER_TOPICS)!r}; no "
+                    "guessing from category)"
+                )
+            else:
+                reason = (
+                    f"topic invalid: {str(topic)!r} is not a planner topic "
+                    f"(allowed: {sorted(ALLOWED_PLANNER_TOPICS)!r}; "
+                    "category/stage values are not topics)"
+                )
             rejected.append({
                 "index": index,
                 "id": cid or f"cell[{index}]",
                 "topic": None,
-                "reason": (
-                    "topic missing: smart-run/1 cells carry category/stage only; "
-                    "adapter requires an explicit topic (no guessing from category)"
-                ),
+                "reason": reason,
             })
             continue
         if not tool_ok:
@@ -368,6 +421,12 @@ def adapt_smart_cells(
         accepted = []
 
     rejected.sort(key=lambda r: int(r.get("index", 0)))
+    unresolved_optional: set[str] = set()
+    for cell in accepted:
+        for field in OPTIONAL_LOAD_KEY_FIELDS:
+            value = cell.get(field)
+            if value is None or (isinstance(value, str) and not value.strip()):
+                unresolved_optional.add(field)
     return {
         "schema": ADAPTER_SCHEMA,
         "input_schema": input_schema,
@@ -377,5 +436,6 @@ def adapt_smart_cells(
         "rejected_cells": rejected,
         "accepted_cells": len(accepted),
         "rejected_count": len(rejected),
+        "unresolved_optional_load_keys": sorted(unresolved_optional),
         "issues": issues,
     }
