@@ -1,0 +1,263 @@
+"""Hardening: machine block, sampler, engine fields, cold/warm, detail grades."""
+from __future__ import annotations
+
+import json
+import time
+
+import pytest
+
+from betterbench.engine_fields import (MISSING, extract_engine_fields,
+                                       summarize_engine_fields)
+from betterbench.hardening import (analyze_cold_warm, build_cold_block,
+                                   normalize_detail)
+from betterbench.machine import collect_machine
+from betterbench.report import render_markdown
+from betterbench.sampler import SystemSampler
+
+
+def test_machine_block_separates_client_local_and_server_adapter():
+    block = collect_machine(
+        notes={"server_host": "P16", "server_gpu0": "RTX PRO 6000"},
+        server_meta={"power_limit": "GPU0 600 W, GPU1 115 W"})
+    local = block["machine"]
+    assert local["source"] == "client_local"
+    assert local["uname"]["release"] == local["kernel"]
+    assert local["cpu"]["logical_cpus"] >= 1
+    assert "ram" in local and "vfio" in local
+    srv = block["server"]
+    assert srv["source"] == "server_adapter"
+    assert srv["values"]["host"] == "P16"
+    assert srv["values"]["gpu0"] == "RTX PRO 6000"
+    assert srv["values"]["power_limit"] == "GPU0 600 W, GPU1 115 W"
+    # Not supplied by either adapter source stays the literal placeholder.
+    assert srv["values"]["pool_params"] == MISSING
+    assert "pool_params" in srv["missing_fields"]
+    assert "host" in srv["supplied_fields"]
+
+
+def test_sampler_collects_phases_overhead_and_missing_fields():
+    s = SystemSampler(interval_s=0.1)
+    s.start()
+    s.set_phase("single_stream")
+    time.sleep(0.25)
+    s.set_phase("prefill")
+    time.sleep(0.15)
+    s.stop()
+    summary = s.summary()
+    assert summary["enabled"] is True
+    assert summary["samples"] >= 2
+    assert "single_stream" in summary["per_phase"]
+    for key in ("load1", "cpu_pct", "mem_free_gib", "swap_used_gib",
+                "io_read_mb_s", "io_write_mb_s"):
+        assert key in summary["fields"]
+    assert "poll_ms_max" in summary["overhead"]
+    assert summary["overhead"]["limits"]["poll_ms_max"] == 100.0
+    assert "pcie_tx_rx" in summary["missing"]
+    assert isinstance(summary["warnings"], list)
+
+
+def test_sampler_disabled_summary_is_explicit():
+    summary = SystemSampler(enabled=False).summary()
+    assert summary["enabled"] is False
+    assert summary["samples"] == 0
+
+
+def test_engine_fields_parse_aliases_and_reject_invalid():
+    obj = {"timings": {"expert-vram-hit-pct": 96.7},
+           "usage": {"ple_rc_hit_pct": 71.0, "ple_rc_fill_pct": 100},
+           "ple_rc_fill_pct": 150}
+    parsed = extract_engine_fields(obj)
+    assert parsed["expert_vram_hit_pct"]["value"] == 96.7
+    assert parsed["ple_rc_hit_pct"]["value"] == 71.0
+    # Out-of-range top-level value is rejected; valid nested one wins.
+    assert parsed["ple_rc_fill_pct"]["value"] == 100.0
+    assert extract_engine_fields({"nothing": 1}) is None
+
+
+def test_engine_fields_summary_marks_missing_never_zero():
+    res = {"single_stream": {"prose": [
+        {"engine": {"expert_vram_hit_pct": {"value": 90.0,
+                                             "source": "server_response"}}}
+    ]}}
+    s = summarize_engine_fields(res)
+    assert s["fields"]["expert_vram_hit_pct"]["mean"] == 90.0
+    assert s["fields"]["ple_rc_hit_pct"]["status"] == MISSING
+    assert s["fields"]["ple_rc_hit_pct"]["mean"] is None
+    assert "ple_rc_hit_pct" in s["missing"]
+    # Adapter entries with explicit n keep the sample count.
+    res2 = {"server_adapter": {"engine_fields": {
+        "ple_rc_hit_pct": {"value": 80.0, "n": 4, "phase": "prefill",
+                           "source": "engine_log"}}}}
+    s2 = summarize_engine_fields(res2)
+    assert s2["phases"]["prefill"]["ple_rc_hit_pct"]["n"] == 4
+    assert s2["phases"]["prefill"]["ple_rc_hit_pct"]["sources"] == ["engine_log"]
+
+
+def test_cold_warm_marks_contamination_and_server_verification():
+    res = {
+        "config": {"warmup": 2, "prefill_warmup": 2, "unique_nonce": True,
+                   "prefill_cacheable": False},
+        "single_stream": {"prose": [{"ok": True, "cached_tokens": 0},
+                                     {"ok": True, "cached_tokens": 12}]},
+        "prefill": [{"target_depth": 8000, "skipped": False,
+                     "cached_tokens": [0, 0], "cold_first": {
+                         "prompt_tokens": 8000, "ttft_ms": 2000.0,
+                         "pp_tps": 4000.0, "cached_share": 0.0}}],
+    }
+    cw = analyze_cold_warm(res)
+    assert cw["headline"] == "warm"
+    assert cw["cold_contaminated"] is True
+    assert any("single_stream" in r for r in cw["contaminated_reasons"])
+    assert cw["warm_verification"]["status"] == "client_preconditions_only"
+    cold = build_cold_block(res)
+    assert cold["load_s"] == MISSING
+    assert cold["first_prefill"][0]["pp_tps"] == 4000.0
+
+    verified = dict(res)
+    verified["prefill"] = [{"target_depth": 8000, "skipped": False,
+                            "cached_tokens": [0]}]
+    verified["single_stream"] = {"prose": [{"ok": True, "cached_tokens": 0}]}
+    verified["server_adapter"] = {"warm_verified": True,
+                                  "arc_state": "warm"}
+    cw2 = analyze_cold_warm(verified)
+    assert cw2["cold_contaminated"] is False
+    assert cw2["warm_verification"]["status"] == "server_verified"
+
+
+def test_cold_warm_flags_short_warmup_and_prefill_cache_hits():
+    res = {
+        "config": {"warmup": 0, "prefill_warmup": 0,
+                   "unique_nonce": True, "prefill_cacheable": False},
+        "single_stream": {"prose": [{"ok": True}]},
+        "prefill": [{"target_depth": 8000, "cached_tokens": [100]}],
+    }
+    cw = analyze_cold_warm(res)
+    assert cw["cold_contaminated"] is True
+    assert any("warmup" in r for r in cw["reasons"])
+    assert any("prefill" in r for r in cw["contaminated_reasons"])
+
+
+def _fresh_results():
+    return {
+        "schema": 3,
+        "betterbench_version": "26.12.3.0",
+        "corpus_version": "1.0",
+        "env": {"timestamp": "2026-12-30T14:30:00Z", "model": "m",
+                "endpoint": "http://x/v1", "host": "hp", "revision": "abc",
+                "corpus_hash": "a" * 64,
+                "notes": {"server_host": "P16"}},
+        "config": {"warmup": 2, "prefill_warmup": 2, "unique_nonce": True,
+                   "prefill_cacheable": False, "runs_per_category": 5,
+                   "greedy": True, "weights": {"prose": 1.0}},
+        "single_stream": {"prose": [
+            {"ok": True, "category": "prose", "ttft_ms": 100.0,
+             "decode_tps": 200.0, "decode_wall_ms": 2000.0,
+             "completion_tokens": 400, "n_chunks": 400,
+             "update_gaps_ms": [5.0] * 399, "decode_tps": 200.0,
+             "engine": {"expert_vram_hit_pct": {"value": 96.7,
+                                                "source": "server_response"}}}
+            for _ in range(5)]},
+        "prefill": [{"target_depth": 8000, "skipped": False,
+                     "prompt_tokens": [8000.0, 8000.0],
+                     "ttft_ms": [40.0, 41.0], "pp_tps": [200.0, 195.0],
+                     "cached_share": [0.0, 0.0], "cached_tokens": [0, 0],
+                     "cold_first": {"prompt_tokens": 8000, "ttft_ms": 80.0,
+                                    "pp_tps": 100.0, "cached_share": 0.0}}],
+        "machine": collect_machine({"server_host": "P16"},
+                                   {"gpu0": "RTX PRO 6000"}),
+        "system": {"enabled": True, "samples": 2, "interval_s": 1.0,
+                   "duration_s": 10.0,
+                   "per_phase": {"single_stream": {
+                       "samples": 2,
+                       "mem_free_gib": {"mean": 60.0},
+                       "swap_used_gib": {"mean": 0.0},
+                       "zram_used_gib": {"mean": 5.8},
+                       "arc_gib": {"mean": 39.0},
+                       "load1": {"mean": 8.2},
+                       "cpu_pct": {"mean": 34.0},
+                       "io_read_mb_s": {"mean": 412.0},
+                       "io_write_mb_s": {"mean": 12.0}}},
+                   "gpus": {"0:u": {"name": "GPU0", "pci_bus_id": "0000:01",
+                                     "pcie_gen": {"mean": 4},
+                                     "pcie_width": {"mean": 16}}},
+                   "missing": {"pcie_tx_rx": "no counters"},
+                   "overhead": {"polls": 2, "poll_ms_mean": 10.0,
+                                "poll_ms_max": 20.0,
+                                "sampler_cpu_fraction": 0.001},
+                   "warnings": []},
+        "engine_fields": summarize_engine_fields({
+            "single_stream": {"prose": [
+                {"engine": {"expert_vram_hit_pct": {
+                    "value": 96.7, "source": "server_response"}}}]},
+        }),
+        "cold_warm": {},
+    }
+
+
+def test_report_detail_grades_full_standard_compact():
+    res = _fresh_results()
+    res["cold_warm"] = analyze_cold_warm(res)
+    full = render_markdown(res)
+    for heading in ("## 1. Setup", "## 2. System state", "## 3. Structure",
+                    "## 4. Core table", "## 5. Engine", "## 6. Honesty"):
+        assert heading in full
+    assert "not supplied" in full          # missing adapter fields explicit
+    assert "96.7%" in full                 # parsed engine field rendered
+    standard = render_markdown(res, detail="standard")
+    assert "## 3." in standard and "## 4." in standard and "## 6." in standard
+    assert "## 1." not in standard and "## 2." not in standard
+    assert "## 5." not in standard
+    compact = render_markdown(res, detail="compact", source_path="r.json")
+    assert "## 4. Core table" in compact
+    assert "Full report: r.json" in compact
+    assert "## 1." not in compact and "## 6." not in compact
+    with pytest.raises(ValueError):
+        normalize_detail("verbose")
+
+
+def test_report_detail_renders_stufe_a_fields_when_present():
+    res = _fresh_results()
+    res["cold_warm"] = analyze_cold_warm(res)
+    out = render_markdown(res, detail="standard")
+    # Row fields from Stufe A (Glimmer) are rendered when present, not invented.
+    assert "6.1" in out or "ms/window" in out
+    assert "TPOT p95" in out
+
+
+def test_compact_html_is_standalone_minimal():
+    from betterbench.html_report import render_html
+    res = _fresh_results()
+    res["cold_warm"] = analyze_cold_warm(res)
+    page = render_html(res, detail="compact")
+    assert "<!doctype html>" in page
+    assert "## 4. Core table" in page
+
+
+def test_legacy_envelope_keeps_native_full_markdown_unchanged():
+    legacy = {"schema": 2, "corpus_version": "1.0", "env": {}, "config": {},
+              "single_stream": {"prose": [{
+                  "ok": True, "ttft_ms": 10.0, "decode_tps": 100.0,
+                  "update_gaps_ms": [5.0] * 9, "completion_tokens": 10,
+                  "n_chunks": 10}]}}
+    assert render_markdown(legacy).startswith("# BetterBench report")
+
+
+def test_cli_run_persists_hardening_blocks_and_cold_first(server, tmp_path):
+    from betterbench.cli import main
+    cfg_path = tmp_path / "cfg.json"
+    cfg_path.write_text(json.dumps({
+        "warmup": 2, "runs_per_category": 1,
+        "run_concurrency": False, "prefill_depths": [200],
+        "prefill_runs": 1, "prefill_warmup": 2,
+    }))
+    out = tmp_path / "r.json"
+    main(["run", "--endpoint", server(), "--model", "mock",
+          "--config", str(cfg_path), "--out", str(out), "--no-html",
+          "--no-sampler", "--report-detail", "compact"])
+    res = json.loads(out.read_text())
+    assert res["machine"]["machine"]["source"] == "client_local"
+    assert res["machine"]["server"]["values"]["pool_params"] == MISSING
+    assert res["system"]["enabled"] is False
+    assert res["cold_warm"]["headline"] == "warm"
+    assert res["prefill"][0]["cold_first"]["pp_tps"] is not None
+    assert "expert_vram_hit_pct" in res["engine_fields"]["missing"]

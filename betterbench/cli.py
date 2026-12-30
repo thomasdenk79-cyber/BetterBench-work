@@ -14,6 +14,10 @@ from .config import REASONING_EFFORTS, Config
 from .corpus import load_corpus, order_corpus
 from .compat import build_compat
 from .env import corpus_content_hash, fingerprint
+from .engine_fields import summarize_engine_fields
+from .hardening import (DETAILS, analyze_cold_warm, build_cold_block,
+                        normalize_detail)
+from .machine import collect_machine
 from .metrics import paired_compare
 from .html_report import render_html
 from .report import (build_measurement, render_ab_markdown, render_markdown,
@@ -23,6 +27,7 @@ from .runner import concurrency_sweep, paired_ab, prefill_sweep, single_stream
 from .multiturn import cache_sweep, multiturn_descriptor
 from .prefill import prefill_descriptor
 from .runs import allocate_run_dir, betterbench_home, RUNS_SUBDIR
+from .sampler import SystemSampler
 from . import update
 
 
@@ -70,6 +75,12 @@ def _load(cfg_path, overrides: dict) -> Config:
             setattr(cfg, k, v)
     if cfg.reasoning_effort is not None and cfg.reasoning_effort not in REASONING_EFFORTS:
         sys.exit(f"reasoning_effort must be null or one of {', '.join(REASONING_EFFORTS)}")
+    try:
+        cfg.report_detail = normalize_detail(cfg.report_detail)
+    except ValueError as e:
+        sys.exit(str(e))
+    if not isinstance(cfg.sampler_interval_s, (int, float)) or cfg.sampler_interval_s < 0.1:
+        sys.exit("sampler_interval_s must be a number >= 0.1")
     return cfg
 
 
@@ -98,12 +109,13 @@ def _html_path(out: str, html_out: str | None) -> Path:
     return Path(html_out) if html_out else Path(out).with_suffix(".html")
 
 
-def _emit_html(results: dict, out: str, html_out: str | None, disabled: bool) -> None:
+def _emit_html(results: dict, out: str, html_out: str | None, disabled: bool,
+               detail: str | None = None) -> None:
     """Write the standalone HTML report beside the results JSON."""
     if disabled:
         return
     path = _html_path(out, html_out)
-    _atomic_write(path, render_html(results))
+    _atomic_write(path, render_html(results, detail=detail))
     print(f"\nwrote {path}  —  open it in a browser for the charted report:")
     print(f"    file://{path.resolve()}")
 
@@ -196,6 +208,9 @@ def cmd_run(args):
         "unique_nonce": args.unique_nonce,
         "prefill_cacheable": args.prefill_cacheable or None,
         "chat_template_kwargs": args.chat_template_kwargs,
+        "report_detail": args.report_detail,
+        "sampler_enabled": False if args.no_sampler else None,
+        "sampler_interval_s": args.sampler_interval,
         **_phase_overrides(args),
     })
     phases = [name for name, field in PHASES.items() if getattr(cfg, field)]
@@ -228,6 +243,15 @@ def cmd_run(args):
     if cfg.run_single_stream:
         print(f"{cfg.warmup} warmup + {cfg.runs_per_category} measured passes per category"
               f"{'  (quick mode — smoke check, not a publishable result)' if args.quick else ''}")
+
+    server_meta = {}
+    if getattr(args, "server_meta", None):
+        try:
+            server_meta = json.loads(Path(args.server_meta).read_text())
+            if not isinstance(server_meta, dict):
+                sys.exit("--server-meta JSON must be an object")
+        except (OSError, json.JSONDecodeError) as e:
+            sys.exit(f"--server-meta: {e}")
 
     results = {
         "schema": RESULTS_SCHEMA,
@@ -294,23 +318,34 @@ def cmd_run(args):
     # one being measured.
     update.settle()
 
-    if cfg.run_single_stream:
-        results["single_stream"] = asyncio.run(
-            single_stream(args.endpoint, args.model, corpus, cfg, api_key=api_key))
-    if cfg.run_prefill:
-        results["prefill"] = asyncio.run(
-            prefill_sweep(args.endpoint, args.model, cfg, max_ctx=max_ctx,
-                          api_key=api_key))
-    if cfg.run_concurrency:
-        results["concurrency"] = asyncio.run(
-            concurrency_sweep(args.endpoint, args.model, corpus, cfg,
-                              max_ctx=max_ctx, api_key=api_key))
-    # Last: unlike the nonce'd phases, this one deliberately warms the server's
-    # prefix cache, and it must not leave that warmth on anyone else's numbers.
-    if cfg.run_cache:
-        results["cache"] = asyncio.run(
-            cache_sweep(args.endpoint, args.model, cfg, max_ctx=max_ctx,
-                        api_key=api_key))
+    sampler = SystemSampler(interval_s=cfg.sampler_interval_s,
+                            enabled=cfg.sampler_enabled)
+    sampler.start()
+    try:
+        if cfg.run_single_stream:
+            sampler.set_phase("single_stream")
+            results["single_stream"] = asyncio.run(
+                single_stream(args.endpoint, args.model, corpus, cfg, api_key=api_key))
+        if cfg.run_prefill:
+            sampler.set_phase("prefill")
+            results["prefill"] = asyncio.run(
+                prefill_sweep(args.endpoint, args.model, cfg, max_ctx=max_ctx,
+                              api_key=api_key))
+        if cfg.run_concurrency:
+            sampler.set_phase("concurrency")
+            results["concurrency"] = asyncio.run(
+                concurrency_sweep(args.endpoint, args.model, corpus, cfg,
+                                  max_ctx=max_ctx, api_key=api_key))
+        # Last: unlike the nonce'd phases, this one deliberately warms the server's
+        # prefix cache, and it must not leave that warmth on anyone else's numbers.
+        if cfg.run_cache:
+            sampler.set_phase("cache")
+            results["cache"] = asyncio.run(
+                cache_sweep(args.endpoint, args.model, cfg, max_ctx=max_ctx,
+                            api_key=api_key))
+    finally:
+        sampler.stop()
+    results["system"] = sampler.summary()
 
     # Persist which percentiles are under-sampled, so the report's footnote is
     # a recorded fact rather than a claim recomputed at render time.
@@ -320,24 +355,46 @@ def cmd_run(args):
     # Additive compatibility view for cross-tool fixture comparisons.  The
     # schema version and all native BetterBench fields remain unchanged.
     results["compat"] = build_compat(results)
+    machine = collect_machine(dict(args.note or []), server_meta)
+    machine["tools"]["betterbench"] = {
+        "version": __version__, "revision": results["env"].get("revision"),
+    }
+    machine["tools"]["basalt_bench"] = (
+        server_meta.get("basalt_bench")
+        or dict(args.note or []).get("basalt_bench")
+        or server_meta.get("basalt_bench_version")
+        or dict(args.note or []).get("basalt_bench_version")
+        or "not supplied"
+    )
+    results["machine"] = machine
+    if server_meta:
+        results["server_adapter"] = server_meta
+    results["cold"] = build_cold_block(results)
+    results["cold_warm"] = analyze_cold_warm(results)
+    results["engine_fields"] = summarize_engine_fields(results)
     for issue in validate_results(results):
         print(f"warning: schema — {issue}")
 
     _atomic_write(out, json.dumps(results, indent=2))
     print(f"\nwrote {out}")
-    print(render_markdown(results))
-    _emit_html(results, str(out), args.html_out, args.no_html)
+    print(render_markdown(results, detail=cfg.report_detail,
+                          source_path=str(out)))
+    _emit_html(results, str(out), args.html_out, args.no_html,
+               detail=cfg.report_detail)
 
 
 def cmd_report(args):
     results = json.loads(Path(args.results).read_text())
+    detail = args.report_detail or (results.get("config") or {}).get(
+        "report_detail") or "full"
+    detail = normalize_detail(detail)
     if args.html:
         path = _html_path(args.results, args.out)
-        _atomic_write(path, render_html(results))
+        _atomic_write(path, render_html(results, detail=detail))
         print(f"wrote {path}")
         print(f"    file://{path.resolve()}")
         return
-    md = render_markdown(results)
+    md = render_markdown(results, detail=detail, source_path=args.results)
     if args.out:
         _atomic_write(args.out, md)
         print(f"wrote {args.out}")
@@ -509,6 +566,17 @@ def main(argv=None):
                         "(default: the model name)")
     r.add_argument("--note", action="append", type=_kv, metavar="KEY=VALUE",
                    help='free-form metadata recorded in results.json, e.g. --note image=v0.9.3 --note quant=mxfp4 --note tp=2. Repeatable. These are the details that decide whether two results are comparable at all, and there was no way to record them.')
+    r.add_argument("--report-detail", choices=DETAILS, default=None,
+                   help="report detail grade: full (all sections), standard "
+                        "(§3+§4+§6), compact (§4 rows + full-report pointer)")
+    r.add_argument("--server-meta", default=None, metavar="JSON",
+                   help="JSON file with server-adapter fields (host/guest_vm/"
+                        "gpu0/driver_cuda/power_limit/pool_params/...) for the "
+                        "machine block; missing fields stay 'not supplied'")
+    r.add_argument("--no-sampler", action="store_true",
+                   help="disable the background system sampler")
+    r.add_argument("--sampler-interval", type=float, default=None,
+                   metavar="SEC", help="system sampler poll interval (default 1.0)")
     r.add_argument("--out", default=None,
                    help="explicit output path; default: a versioned directory "
                         "under $BETTERBENCH_HOME (default ~/.betterbench)/runs/ — "
@@ -520,6 +588,8 @@ def main(argv=None):
 
     rep = sub.add_parser("report", help="render a results.json as markdown", parents=[common])
     rep.add_argument("results"); rep.add_argument("--out")
+    rep.add_argument("--report-detail", choices=DETAILS, default=None,
+                     help="report detail grade: full | standard | compact")
     rep.add_argument("--html", action="store_true",
                      help="render the standalone HTML report instead of markdown")
     rep.set_defaults(func=cmd_report)

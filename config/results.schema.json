@@ -143,6 +143,30 @@
     },
     "sample_gate": {
       "type": "object"
+    },
+    "machine": {
+      "description": "Two-part machine block: client_local facts and explicit server_adapter fields (missing values are the literal placeholder 'not supplied').",
+      "type": "object"
+    },
+    "server_adapter": {
+      "description": "Optional structured server-adapter input (warm verification, engine fields, server setup, pool parameters).",
+      "type": "object"
+    },
+    "system": {
+      "description": "Background system sampler summary (loadavg, CPU%, memory, swap/zram, ARC, diskstats IO MB/s, per-GPU nvidia-smi, overhead, missing fields).",
+      "type": "object"
+    },
+    "cold": {
+      "description": "Cold block: engine load (server adapter only) plus first-prefill row per depth before warmup.",
+      "type": "object"
+    },
+    "cold_warm": {
+      "description": "Cold/warm classification: warm preconditions, server warm-verification status, cold_contaminated flag and reasons.",
+      "type": "object"
+    },
+    "engine_fields": {
+      "description": "Optional engine fields (expert VRAM hit, PLE row-cache hit/fill) parsed only from explicit server/adapter values; missing is 'not supplied', never zero.",
+      "type": "object"
     }
   },
   "allOf": [

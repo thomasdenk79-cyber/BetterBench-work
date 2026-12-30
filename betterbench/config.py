@@ -81,6 +81,11 @@ class Config:
     timeout_s: float = 600.0
     reasoning_effort: str | None = None  # omit the field to keep the server default
 
+    # hardening report / system sampler
+    report_detail: str = "full"          # full | standard | compact
+    sampler_enabled: bool = True         # system sampler during the run
+    sampler_interval_s: float = 1.0      # poll interval (>= 0.1 s)
+
     def effective_temp(self) -> float:
         return 0.0 if self.greedy else self.temperature
 

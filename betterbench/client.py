@@ -39,6 +39,8 @@ import urllib.parse
 from dataclasses import dataclass, field
 from typing import Any
 
+from .engine_fields import extract_engine_fields
+
 
 # How far usage.completion_tokens may exceed the chunk count before we stop
 # calling a stream one-token-per-chunk. Both a ratio and an absolute slack:
@@ -262,6 +264,10 @@ class RunResult:
     truncated_in_reasoning: bool = False
     wall_ms: float | None = None
     error: str | None = None
+    # Optional engine-internal fields explicitly supplied by the server
+    # (response/usage extension aliases; see engine_fields.py). None = the
+    # server said nothing — never synthesised, never zero.
+    engine: dict | None = None
 
     @property
     def itl_ms(self) -> list[float]:
@@ -501,6 +507,7 @@ def stream_chat_sync(base_url: str, model: str, messages: list[dict], *,
     tl = _Timeline()
     text_parts: list[str] = []
     usage: dict | None = None
+    engine_seen: dict | None = None
     t0 = time.perf_counter()
     try:
         path = u.path + (("?" + u.query) if u.query else "")
@@ -541,6 +548,13 @@ def stream_chat_sync(base_url: str, model: str, messages: list[dict], *,
                 return res
             if obj.get("usage"):
                 usage = obj["usage"]
+            eng_obj = extract_engine_fields(obj)
+            if eng_obj:
+                engine_seen = {**(engine_seen or {}), **eng_obj}
+            if usage:
+                eng_usage = extract_engine_fields(usage)
+                if eng_usage:
+                    engine_seen = {**(engine_seen or {}), **eng_usage}
             choices = obj.get("choices") or []
             if not choices:
                 continue
@@ -572,6 +586,8 @@ def stream_chat_sync(base_url: str, model: str, messages: list[dict], *,
     # Finalize first: failed, aborted and empty streams must not trigger a probe.
     t_end = time.perf_counter()
     res = _finalize(res, tl, t0, t_end, usage)
+    if engine_seen:
+        res.engine = engine_seen
     if res.ok:
         prompt_count = res.prompt_tokens
         if not (isinstance(prompt_count, int) and not isinstance(prompt_count, bool)

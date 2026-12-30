@@ -13,6 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 
 from .client import RunResult, delivery_gaps, is_context_length_error, stream_chat
+from .engine_fields import ALIASES
 from .config import Config
 from .corpus import Prompt, nonce, with_nonce
 from .metrics import (paired_ci_halfwidth_pct, paired_compare,
@@ -54,6 +55,22 @@ def _effective_tokens(r) -> int:
         return ct
     n = getattr(r, "n_chunks", None)
     return n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else 0
+
+
+def _engine_field_lists(recs: list[RunResult]) -> dict[str, list[float]]:
+    """Per-run engine field values (if the server supplied any), by alias."""
+    out: dict[str, list[float]] = {}
+    for r in recs:
+        eng = getattr(r, "engine", None)
+        if not isinstance(eng, dict):
+            continue
+        for field in ALIASES:
+            entry = eng.get(field)
+            if isinstance(entry, dict):
+                entry = entry.get("value")
+            if isinstance(entry, (int, float)) and not isinstance(entry, bool):
+                out.setdefault(field, []).append(float(entry))
+    return out
 
 
 async def _one(endpoint: str, model: str, p: Prompt, cfg: Config,
@@ -215,6 +232,7 @@ async def concurrency_sweep(endpoint: str, model: str,
                               if r.cached_tokens is not None],
             "batched_runs": sum(1 for r in ok if r.chunk_token_mismatch),
             "token_sources": [getattr(r, "token_source", None) or "unknown" for r in ok],
+            **_engine_field_lists(ok),
         }
         if multiturn:
             # Hit needs the prompt denominator the pooled row never stored;
@@ -311,8 +329,20 @@ async def prefill_sweep(endpoint: str, model: str, cfg: Config, log=print,
             if not r.ok:
                 log(f"  ! prefill depth {depth}: {r.error}")
         ok = [r for r in measured if r.ok]
+        cold_first = None
+        if recs and recs[0].ok:
+            c0 = recs[0]
+            cold_first = {
+                "prompt_tokens": c0.prompt_tokens,
+                "ttft_ms": c0.ttft_ms,
+                "pp_tps": c0.pp_tps,
+                "cached_share": (c0.cached_tokens / c0.prompt_tokens
+                                 if c0.prompt_tokens and c0.cached_tokens is not None
+                                 else None),
+            }
         out.append({
             "target_depth": depth,
+            "cold_first": cold_first,
             "prompt_tokens": [r.prompt_tokens for r in ok if r.prompt_tokens],
             "ttft_ms": [r.ttft_ms for r in ok if r.ttft_ms],
             "pp_tps": [r.pp_tps for r in ok if r.pp_tps],
@@ -328,6 +358,7 @@ async def prefill_sweep(endpoint: str, model: str, cfg: Config, log=print,
             "batched_runs": sum(1 for r in ok if r.chunk_token_mismatch),
             "cacheable": cfg.prefill_cacheable,
             "token_sources": [getattr(r, "token_source", None) or "unknown" for r in ok],
+            **_engine_field_lists(ok),
         })
     return out
 

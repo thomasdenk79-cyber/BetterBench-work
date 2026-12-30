@@ -598,7 +598,7 @@ def provenance_warnings(results: dict) -> list[str]:
     return out
 
 
-def render_markdown(results: dict) -> str:
+def _render_native_markdown(results: dict) -> str:
     L = []
     fp = results.get("env", {})
     cfg = results.get("config", {})
@@ -981,3 +981,28 @@ def render_ab_markdown(ab: dict) -> str:
         else:
             L.append(f"- **{d['verdict']}**\n")
     return "\n".join(L)
+
+
+def render_markdown(results: dict, detail: str | None = None,
+                    source_path: str | None = None) -> str:
+    """Render markdown with a hardening detail grade (full|standard|compact).
+
+    Legacy envelopes without hardening keys keep their existing native report
+    under the default ``full`` grade; fresh runs (machine/system/cold_warm/
+    engine_fields present) get the §1–§6 pattern followed by the native
+    BetterBench sections. ``standard`` renders §3+§4+§6 and ``compact`` only
+    the §4 core rows plus the full-report pointer.
+    """
+    from .hardening import (hardening_present, normalize_detail,
+                            render_hardening_markdown)
+    resolved = detail or (results.get("config") or {}).get(
+        "report_detail") or "full"
+    resolved = normalize_detail(resolved)
+    if resolved == "full" and not hardening_present(results):
+        return _render_native_markdown(results)
+    hard = render_hardening_markdown(results, resolved, source_path=source_path)
+    if resolved == "full":
+        # Native report first keeps the historical header at the top for
+        # downstream parsers/tests; the hardening §1–§6 pattern follows it.
+        return _render_native_markdown(results) + "\n\n---\n\n" + hard
+    return hard

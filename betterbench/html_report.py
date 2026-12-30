@@ -697,8 +697,31 @@ def render_document(sections: dict) -> str:
     return page
 
 
-def render_html(results: dict) -> str:
-    return render_document(render_sections(results))
+def render_html(results: dict, detail: str | None = None) -> str:
+    from .hardening import (hardening_present, normalize_detail,
+                            render_hardening_markdown)
+    resolved = normalize_detail(
+        detail or (results.get("config") or {}).get("report_detail") or "full")
+    if resolved != "full":
+        md = render_hardening_markdown(results, resolved)
+        title = _esc(f'BetterBench — {results.get("env", {}).get("model", "run")}'
+                     f' ({resolved})')
+        return ("<!doctype html><html><head><meta charset=\"utf-8\">"
+                f"<title>{title}</title><style>body{{font-family:system-ui,"
+                "sans-serif;max-width:1100px;margin:2rem auto;padding:0 1rem}"
+                "pre{white-space:pre-wrap;font:13px/1.45 ui-monospace,"
+                "monospace}</style></head><body>"
+                f"<h1>{title}</h1><pre>{html.escape(md)}</pre></body></html>")
+    sections = render_sections(results)
+    if hardening_present(results):
+        hard_md = render_hardening_markdown(results, "full")
+        sections["header"] = sections["header"] + (
+            '<section class="hardening">'
+            '<pre style="white-space:pre-wrap;font:12px/1.4 ui-monospace,monospace;'
+            'background:var(--surface);border:1px solid var(--border);'
+            'border-radius:12px;padding:12px;overflow-x:auto">'
+            + html.escape(hard_md) + "</pre></section>")
+    return render_document(sections)
 
 
 def _footer(results, env, cfg) -> str:
