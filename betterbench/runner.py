@@ -784,21 +784,28 @@ def _aggregate_abba_cycles(cycles: list[dict], endpoint_a: str, endpoint_b: str,
             "stop_reason": stop_reason,
             "stopped_early": len(cycles) < planned,
             "ci_width_pct_threshold": threshold,
+            "ci_width_threshold_note": (
+                "threshold is an MDE assumption (smallest effect of interest), not a derived bound; "
+                "default falls back to cfg.target_mde_pct when no explicit threshold is set."
+            ),
             "ci_width_pct_observed": (ci["ci_width_pct"] if ci else None),
             "conf": conf,
             "multiple_testing_note": (
                 "Multiple looks / optional early stopping: cycles were evaluated "
                 "sequentially against a pre-set CI-width threshold. "
                 "Significance is reported only when the full pre-planned cycle count "
-                "was executed (significance_eligible=true). Do not treat an early-stopped "
-                "narrow CI as confirmatory significance."
+                "was executed (significance_eligible=true). The decision to run a 3rd cycle "
+                "is data-dependent (after looking at cycle 2), so no alpha correction is "
+                "applied and significance is descriptive only, not confirmatory. "
+                "Do not treat an early-stopped narrow CI as confirmatory significance."
             ),
             "statistics_unit": (
                 "B-A percent difference per full ABBA cycle (A1/B1/B2/A2), not per request"
             ),
             "ci_method": (
-                "two-sided t-interval over per-cycle pct_diff using dependency-free _t_crit; "
-                "assumption (audit left method open). _t_crit Cornish-Fisher is rough for df=1 (2 cycles)."
+                "two-sided t-interval over per-cycle pct_diff using dependency-free _t_crit "
+                "(exact table for df<=5/common conf; Cornish-Fisher fallback otherwise); "
+                "assumption (audit left method open). df=1 (2 cycles) uses exact t_{0.975,1}=12.706."
             ),
         },
         "server_gpu": None, "server_power": None,

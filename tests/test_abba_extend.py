@@ -230,3 +230,17 @@ def test_cli_abba_max_cycles_1_keeps_legacy_shape(server, tmp_path):
     assert len(ab["blocks"]) == 4
     assert "extension" not in ab
     assert "cycles" not in ab
+
+
+def test_t_crit_df1_95_exact_and_small_df_sample():
+    # Blocking fix (Hy41 BBA-12): Cornish-Fisher gave df=1 95% ~9.71 (too narrow).
+    # Exact two-sided t critical values (reference: standard t table / scipy).
+    from betterbench.metrics import _t_crit
+    assert abs(_t_crit(1, 0.95) - 12.706204736432095) < 1e-9
+    assert abs(_t_crit(1, 0.90) - 6.313751514675041) < 1e-9
+    assert abs(_t_crit(1, 0.99) - 63.65674116287158) < 1e-9
+    # Stichprobe df=2,5 gegen Standardwerte (exakt tabelliert)
+    assert abs(_t_crit(2, 0.95) - 4.302652729911275) < 1e-9
+    assert abs(_t_crit(5, 0.95) - 2.5705818366147395) < 1e-9
+    # df=10 not in small table -> Cornish-Fisher fallback (known small error)
+    assert abs(_t_crit(10, 0.95) - 2.2281388519649385) < 0.01

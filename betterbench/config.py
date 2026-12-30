@@ -97,8 +97,9 @@ class Config:
     # pre-set t-confidence interval over per-cycle B-A differences is narrow enough.
     abba_max_cycles: int = 1
     # CI width threshold (percentage points) for abba_max_cycles > 1.
-    # None => use target_mde_pct. Assumption (audit left threshold open): MDE is
-    # the smallest effect the operator cares about, so a CI wider than MDE is "unclear".
+    # None => use target_mde_pct. MDE-Annahme (nicht hergeleitete Schranke): target_mde_pct
+    # ist die kleinste operativ relevante Effektgroesse; CI breiter als MDE gilt als "unklar".
+    # Annahme, Audit liess Schwelle offen.
     abba_ci_width_pct: float | None = None
 
     # misc
