@@ -10,10 +10,13 @@ assumption, see module docstring):
 - A *cell* is a mapping describing one planned measurement cell.
 - Required: ``topic`` (non-empty string).  The buffered rule refuses a cell
   without topic.
-- Load-key fields (all optional, missing => None, participate in grouping):
+- Load-key fields (all participate in grouping):
   ``binary_sha``, ``pack_sha``, ``pack_path``, ``filesystem``,
   ``gpu_assignment``, ``kv_format``, ``ple_io``, ``row_cache``,
   ``engine_flags``.
+  BBA-8 review fix: ``binary_sha`` and ``pack_sha`` are REQUIRED (non-empty);
+  a missing/empty required load key rejects the cell with a reason (never
+  silently grouped as None).
 - Buffered indicator: ``buffered`` is true, or ``io_mode == "buffered"``, or
   ``ple_io == "buffered"``.  (BBA-2 uses ``ple_io``; this accepts the explicit
   flag too.)
@@ -25,7 +28,21 @@ assumption, see module docstring):
 Buffered rule (audit BBA-8): buffered is allowed only when the cell is entitled
 by topic/mode (``ple_io_mode``, ``statfs_direct``) or ``buffered_entitled`` is
 true.  Exception: ``buffered_exception`` with reason, task_id, cells and
-expires_at (not expired).  Never silently drop; rejected cells are reported.
+expires_at (not expired), and the cell must be named in ``exception.cells``.
+Never silently drop; rejected cells are reported.
+
+Open integration gap (I, BBA-8 review / DS-105): this planner expects flat cell
+mappings with ``topic`` + the 9 load-key fields above.  smart-run/1 (DS
+smart_schema) uses ``cells[]`` with ``category``/``stage`` and measurements carry
+``peer_group``/``client_count``/``prefix_state`` (no ``topic`` field, different
+shape).  Translation smart-run/1 cell -> planner input is NOT implemented here
+(no format guessing).  Needed mapping (to be defined by DS integration):
+  - topic: <UNBELEGT — smart_schema cell has no topic; candidate: category or
+    an explicit planner-topic field; do not guess>
+  - binary_sha/pack_sha/pack_path/filesystem/gpu_assignment/kv_format/ple_io/
+    row_cache/engine_flags: from run/baseline metadata or per-cell overrides
+    (exact source TBD by DS integration).
+Until this mapping is specified, callers must supply planner-native cells.
 """
 from __future__ import annotations
 
@@ -52,12 +69,15 @@ ABBA_INDEX: dict[str, int] = {name: i for i, name in enumerate(ABBA_ORDER)}
 
 # Audit BBA-8: "Buffered ist nur bei `ple_io_mode`, `statfs_direct` oder
 # `buffered_entitled` erlaubt."  #5134 is the PLE-IO-mode topic (audit table).
+# BBA-8 review fix: exact match only (no prefix) so '#5134x' is not entitled.
 BUFFERED_ALLOWED_TOPICS: frozenset[str] = frozenset({
     "ple_io_mode",
     "statfs_direct",
     "5134",
     "#5134",
 })
+
+REQUIRED_LOAD_KEY_FIELDS: tuple[str, ...] = ("binary_sha", "pack_sha")
 
 BUFFERED_EXCEPTION_FIELDS: tuple[str, ...] = ("reason", "task_id", "cells", "expires_at")
 
@@ -99,6 +119,16 @@ def load_key_id(key: Mapping[str, Any]) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
 
+def _missing_required_load_keys(cell: Mapping[str, Any]) -> list[str]:
+    """BBA-8 review fix: required load-key fields must not be missing/empty."""
+    missing: list[str] = []
+    for field in REQUIRED_LOAD_KEY_FIELDS:
+        value = cell.get(field)
+        if value is None or (isinstance(value, str) and not value.strip()):
+            missing.append(field)
+    return missing
+
+
 def is_buffered(cell: Mapping[str, Any]) -> bool:
     """True when the cell is a buffered cell (must pass buffered rule)."""
     if cell.get("buffered") is True:
@@ -113,19 +143,13 @@ def is_buffered(cell: Mapping[str, Any]) -> bool:
 
 
 def _topic_allowed_for_buffered(topic: str) -> bool:
+    # BBA-8 review fix: exact match only (audit names ple_io_mode/statfs_direct;
+    # #5134 named literally in audit table). No prefix matching ("#5134x" must NOT pass).
     t = topic.strip()
     if t in BUFFERED_ALLOWED_TOPICS:
         return True
     tl = t.lower()
-    if tl in {"ple_io_mode", "statfs_direct"}:
-        return True
-    # Audit table names #5134 as PLE-IO-mode topic; accept explicit 5134 forms.
-    if tl == "5134" or tl == "#5134":
-        return True
-    if tl.startswith("#5134") or tl.startswith("5134"):
-        # keep tight: only 5134-prefixed topic ids
-        return True
-    return False
+    return tl in {"ple_io_mode", "statfs_direct", "5134", "#5134"}
 
 
 def _parse_iso_date(value: Any) -> date | None:
@@ -239,17 +263,24 @@ def evaluate_buffered(
     if not _is_text(task_id):
         problems.append("task_id missing")
     # "cells" must be present and non-empty (list of cell ids/names or count-bearing description).
+    cell_ids_allowed: set[str] = set()
     if cells is None:
         problems.append("cells missing")
     elif isinstance(cells, (list, tuple, set)):
         if len(cells) == 0:
             problems.append("cells empty")
+        else:
+            cell_ids_allowed = {str(v).strip() for v in cells if isinstance(v, (str, int)) and str(v).strip()}
+            if not cell_ids_allowed:
+                problems.append("cells empty")
     elif isinstance(cells, str):
         if not cells.strip():
             problems.append("cells empty")
+        else:
+            cell_ids_allowed = {cells.strip()}
     elif isinstance(cells, int) and not isinstance(cells, bool):
-        if cells <= 0:
-            problems.append("cells must be > 0")
+        # count is not name-bound; BBA-8 review fix requires named cells.
+        problems.append("cells must name cell ids (count is not name-bound)")
     else:
         problems.append("cells missing/invalid")
 
@@ -258,6 +289,18 @@ def evaluate_buffered(
         problems.append(expiry_err)
     elif expiry_date is not None and expiry_date < today:
         problems.append(f"expired ({expiry_date.isoformat()} < {today.isoformat()})")
+
+    # BBA-8 review fix: exception may only release the named cell(s).
+    if not problems and cell_ids_allowed:
+        my_ids = {
+            str(cell.get(k)).strip()
+            for k in ("id", "name", "label", "cell_id")
+            if isinstance(cell.get(k), (str, int)) and str(cell.get(k)).strip()
+        }
+        if not (my_ids & cell_ids_allowed):
+            problems.append(
+                f"cell not named in buffered_exception.cells (cell ids={sorted(my_ids) or ['<none>']}, allowed={sorted(cell_ids_allowed)})"
+            )
 
     if problems:
         return BufferedDecision(
@@ -452,6 +495,17 @@ def plan_cells(
                 "topic": ref.get("topic"),
                 "buffered": ref["buffered"],
                 "reason": decision.reason,
+            })
+            continue
+        # BBA-8 review fix: missing/empty required load key -> reject (never group as None).
+        missing_keys = _missing_required_load_keys(cell)
+        if missing_keys:
+            rejected.append({
+                "index": idx,
+                "id": ref["id"],
+                "topic": ref.get("topic"),
+                "buffered": ref["buffered"],
+                "reason": "missing required load key(s): " + ", ".join(missing_keys) + " (cell not grouped)",
             })
             continue
         accepted.append({
