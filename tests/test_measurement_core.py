@@ -1035,3 +1035,39 @@ def test_run_gaps_ms_ignores_invalid_usage_counts():
                         "n_chunks": 17}) == [10.0]
     assert run_gaps_ms({"itl_ms": [10.0], "completion_tokens": 85,
                         "n_chunks": 17}) == [50.0]
+
+
+# --------------------------------------------------------------------------- #
+# B4a: raw server timings capture (passthrough, no normalization)
+# --------------------------------------------------------------------------- #
+
+def test_stream_chat_sync_captures_raw_timings(server):
+    """Raw timings dict is passed through unchanged (no whitelist/rename/math)."""
+    timings = {
+        "predicted_ms": 1234.5,
+        "decode_windows": 7,
+        "prompt_per_second": 4321.0,
+        "draft_n": 40,
+        "draft_n_accepted": 30,
+        "draft_acceptance_rate": 0.75,
+        "unexpected_future_field": {"nested": [1, 2, 3]},
+    }
+    url = server(tokens=8, timings=timings)
+    res = stream_chat_sync(url, "mock", [{"role": "user", "content": "hi"}],
+                           max_tokens=8, temperature=0.0)
+    assert res.ok
+    assert res.timings == timings
+    assert res.timings is not timings  # serialized/transport copy, not same object
+    assert res.timings["unexpected_future_field"] == {"nested": [1, 2, 3]}
+    d = res.as_dict()
+    assert d["timings"] == timings
+
+
+def test_stream_chat_sync_timings_missing_is_none(server):
+    """Missing timings keeps RunResult.timings as None without crashing."""
+    url = server(tokens=8)
+    res = stream_chat_sync(url, "mock", [{"role": "user", "content": "hi"}],
+                           max_tokens=8, temperature=0.0)
+    assert res.ok
+    assert res.timings is None
+    assert res.as_dict()["timings"] is None

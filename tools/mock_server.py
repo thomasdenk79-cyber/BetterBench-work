@@ -27,7 +27,8 @@ def make_handler(ttft_ms: float, itl_ms: float, tokens: int, max_ctx: int = 0, *
                  count_tokens: int | None = None,
                  tokenize_tokens: int | None = None,
                  tokenize_field: str = "tokens",
-                 tokenize_content_only: bool = False):
+                 tokenize_content_only: bool = False,
+                 timings: dict | None = None):
     """Build the request handler.
 
     Beyond the fixed-timing defaults (one token per chunk, which is what the
@@ -256,6 +257,8 @@ def make_handler(ttft_ms: float, itl_ms: float, tokens: int, max_ctx: int = 0, *
                 if reasoning_tokens > 0 and reasoning != "off":
                     last["usage"]["completion_tokens_details"] = {
                         "reasoning_tokens": min(reasoning_tokens, comp)}
+            if timings is not None:
+                last["timings"] = timings
             sse(last)
             self.wfile.write(b"data: [DONE]\n\n")
             self.wfile.flush()

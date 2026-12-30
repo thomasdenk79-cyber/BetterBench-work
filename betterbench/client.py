@@ -268,6 +268,10 @@ class RunResult:
     # (response/usage extension aliases; see engine_fields.py). None = the
     # server said nothing — never synthesised, never zero.
     engine: dict | None = None
+    # Raw server timings block (e.g. Basalt/llama.cpp `timings`), passed
+    # through unchanged when present. None = not provided. Not interpreted,
+    # not normalised, not derived from client clocks.
+    timings: dict | None = None
 
     @property
     def itl_ms(self) -> list[float]:
@@ -508,6 +512,7 @@ def stream_chat_sync(base_url: str, model: str, messages: list[dict], *,
     text_parts: list[str] = []
     usage: dict | None = None
     engine_seen: dict | None = None
+    timings_seen: dict | None = None
     t0 = time.perf_counter()
     try:
         path = u.path + (("?" + u.query) if u.query else "")
@@ -548,6 +553,9 @@ def stream_chat_sync(base_url: str, model: str, messages: list[dict], *,
                 return res
             if obj.get("usage"):
                 usage = obj["usage"]
+            raw_timings = obj.get("timings")
+            if isinstance(raw_timings, dict):
+                timings_seen = raw_timings
             eng_obj = extract_engine_fields(obj)
             if eng_obj:
                 engine_seen = {**(engine_seen or {}), **eng_obj}
@@ -588,6 +596,8 @@ def stream_chat_sync(base_url: str, model: str, messages: list[dict], *,
     res = _finalize(res, tl, t0, t_end, usage)
     if engine_seen:
         res.engine = engine_seen
+    if timings_seen is not None:
+        res.timings = timings_seen
     if res.ok:
         prompt_count = res.prompt_tokens
         if not (isinstance(prompt_count, int) and not isinstance(prompt_count, bool)
