@@ -33,13 +33,18 @@ import asyncio
 import hashlib
 import http.client
 import json
+import os
 import threading
 import time
 import urllib.parse
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 
 from .engine_fields import extract_engine_fields
+
+# One clock identity per process epoch: events carry seq and relative t_ns
+# within that epoch, so simultaneous events stay ordered by seq.
+CLIENT_CLOCK_ID = f"perf_counter_ns:{os.getpid()}:{time.time_ns()}"
 
 
 # How far usage.completion_tokens may exceed the chunk count before we stop
@@ -138,6 +143,10 @@ class _Timeline:
     because until the stream ends we do not know whether unmarked content was
     thinking or answering. Deliberately tiny — no transcript, one short carry
     buffer for a marker that straddles two updates.
+
+    ``events`` stores monotonic integer-ns bounds relative to the run origin
+    (first event), with a strict seq so simultaneous events keep arrival order.
+    The clock is injectable for deterministic tests.
     """
     times: list[float] = field(default_factory=list)
     # reasoning arriving on its own delta field
@@ -154,21 +163,59 @@ class _Timeline:
     pre_marker_chunks: int = 0
     post_marker_at: int | None = None
     carry: str = ""
+    clock: Callable[[], int] = time.perf_counter_ns
+    clock_id: str = CLIENT_CLOCK_ID
+    origin_ns: int | None = None
+    seq: int = 0
+    events: list[dict] = field(default_factory=list)
 
     @property
     def saw_reasoning_channel(self) -> bool:
         return self.chan_chunks > 0
 
-    def add(self, content: str | None, reasoning: str | None) -> None:
+    def _now_ns(self) -> int:
+        value = self.clock()
+        return int(value)
+
+    def record(self, kind: str, *, t_ns: int | None = None, **fields) -> dict:
+        """Append one ordered event with relative integer-ns time."""
+        t = self._now_ns() if t_ns is None else int(t_ns)
+        if self.origin_ns is None:
+            self.origin_ns = t
+        event = {
+            "seq": self.seq,
+            "clock_id": self.clock_id,
+            "t_ns": t - self.origin_ns,
+            "kind": kind,
+        }
+        for key, value in fields.items():
+            if value is not None:
+                event[key] = value
+        self.seq += 1
+        self.events.append(event)
+        return event
+
+    def add(self, content: str | None, reasoning: str | None, *,
+            now_ns: int | None = None, role: str | None = None) -> None:
+        t = self._now_ns() if now_ns is None else int(now_ns)
         idx = len(self.times)
-        self.times.append(time.perf_counter())
+        self.times.append(t / 1e9)
         if reasoning:
             self.chan_chars += len(reasoning)
             self.chan_chunks += 1
+        if content:
+            self.content_chars += len(content)
+            self.content_chunks += 1
+        channel = ("mixed" if content and reasoning
+                   else "reasoning" if reasoning
+                   else "content" if content else "meta")
+        if idx == 0 and (content or reasoning):
+            self.record("first_semantic", t_ns=t, channel=channel,
+                        source="stream_delta")
+        self.record("update", t_ns=t, channel=channel, role=role,
+                    source="stream_delta")
         if not content:
             return
-        self.content_chars += len(content)
-        self.content_chunks += 1
         if self.first_content_at is None:
             self.first_content_at = idx
         if self.saw_reasoning_channel or self.closed:
@@ -276,6 +323,10 @@ class RunResult:
     # caller explicitly requests them via ``measure_overhead=True``. Never
     # mixed into server/engine timings and never used to adjust TTFT.
     client_overhead: dict | None = None
+    # v4 monotonic event timeline: integer ns relative to the run origin and
+    # strict seq per event, plus the clock identity for that process epoch.
+    clock_id: str | None = None
+    events: list[dict] = field(default_factory=list)
 
     @property
     def itl_ms(self) -> list[float]:
@@ -359,9 +410,15 @@ def _resolve_split(res: RunResult, tl: _Timeline, t0: float, comp: int) -> None:
         res.answer_tokens_est = comp - res.reasoning_tokens_est
 
 
+def _record_end(tl: _Timeline, t_ns: int, reason: str | None = None) -> None:
+    tl.record("end", t_ns=t_ns, source="client", reason=reason)
+
+
 def _finalize(res: RunResult, tl: _Timeline, t0: float, t_end: float,
               usage: dict | None) -> RunResult:
     chunk_times = tl.times
+    res.clock_id = tl.clock_id
+    res.events = list(tl.events)
     res.wall_ms = (t_end - t0) * 1000.0
     res.n_chunks = len(chunk_times)
     if usage:
@@ -512,7 +569,8 @@ def stream_chat_sync(base_url: str, model: str, messages: list[dict], *,
                      extra_body: dict | None = None,
                      timeout: float = 600.0, api_key: str | None = None,
                      capture_text: bool = False,
-                     measure_overhead: bool = False) -> RunResult:
+                     measure_overhead: bool = False,
+                     clock: Callable[[], int] | None = None) -> RunResult:
     """One streamed request, timed. With `capture_text` the streamed *content*
     (never the reasoning deltas — an agent replays messages, not thoughts)
     arrives as `res.text` for the caller to replay; see RunResult.as_dict."""
@@ -530,12 +588,14 @@ def stream_chat_sync(base_url: str, model: str, messages: list[dict], *,
                else http.client.HTTPConnection)
     conn = ConnCls(u.hostname, u.port or (443 if u.scheme == "https" else 80),
                    timeout=timeout)
-    tl = _Timeline()
+    tl = _Timeline(clock=clock or time.perf_counter_ns)
     text_parts: list[str] = []
     usage: dict | None = None
     engine_seen: dict | None = None
     timings_seen: dict | None = None
-    t0 = time.perf_counter()
+    t0_ns = tl._now_ns()
+    tl.record("start", t_ns=t0_ns, source="client")
+    t0 = t0_ns / 1e9
     try:
         path = u.path + (("?" + u.query) if u.query else "")
         if overhead is not None:
@@ -556,7 +616,13 @@ def stream_chat_sync(base_url: str, model: str, messages: list[dict], *,
                          _stream_headers(api_key))
             resp = conn.getresponse()
         if resp.status != 200:
+            now_ns = tl._now_ns()
             res.error = f"HTTP {resp.status}: {resp.read()[:300].decode('utf-8','replace')}"
+            tl.record("error", t_ns=now_ns, source="client", reason=res.error)
+            _record_end(tl, now_ns, reason=res.error)
+            res.wall_ms = (now_ns / 1e9 - t0) * 1000.0
+            res.clock_id = tl.clock_id
+            res.events = list(tl.events)
             return res
         for raw in resp:                       # yields dechunked lines
             line = raw.decode("utf-8", "replace").strip()
@@ -564,6 +630,7 @@ def stream_chat_sync(base_url: str, model: str, messages: list[dict], *,
                 continue
             data = line[5:].strip()
             if data == "[DONE]":
+                tl.record("terminator", source="client")
                 break
             try:
                 obj = json.loads(data)
@@ -588,15 +655,21 @@ def stream_chat_sync(base_url: str, model: str, messages: list[dict], *,
                     detail = err
                 else:
                     detail = json.dumps(err, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+                now_ns = tl._now_ns()
                 res.ok = False
                 res.error = f"SSE error event: {detail}"
-                res.wall_ms = (time.perf_counter() - t0) * 1000.0
+                tl.record("error", t_ns=now_ns, source="client", reason=detail)
+                _record_end(tl, now_ns, reason=detail)
+                res.wall_ms = (now_ns / 1e9 - t0) * 1000.0
                 res.n_chunks = len(tl.times)
+                res.clock_id = tl.clock_id
+                res.events = list(tl.events)
                 if timings_seen is not None:
                     res.timings = timings_seen
                 return res
-            if obj.get("usage"):
-                usage = obj["usage"]
+            frame_usage = obj.get("usage")
+            if frame_usage:
+                usage = frame_usage
             eng_obj = extract_engine_fields(obj)
             if eng_obj:
                 engine_seen = {**(engine_seen or {}), **eng_obj}
@@ -605,26 +678,41 @@ def stream_chat_sync(base_url: str, model: str, messages: list[dict], *,
                 if eng_usage:
                     engine_seen = {**(engine_seen or {}), **eng_usage}
             choices = obj.get("choices") or []
-            if not choices:
-                continue
-            ch = choices[0]
-            if ch.get("finish_reason"):
-                res.finish_reason = ch["finish_reason"]
-            delta = ch.get("delta") or {}
-            content = delta.get("content")
-            reasoning = delta.get("reasoning_content")
-            if reasoning is None:
-                reasoning = delta.get("reasoning")
-            if not isinstance(content, str) or not content:
-                content = None
-            if not isinstance(reasoning, str) or not reasoning:
-                reasoning = None
-            if content is not None or reasoning is not None:
-                tl.add(content, reasoning)
-                if content and capture_text:
-                    text_parts.append(content)
+            if choices:
+                ch = choices[0]
+                if ch.get("finish_reason"):
+                    res.finish_reason = ch["finish_reason"]
+                    tl.record("finish", source="server",
+                              reason=res.finish_reason)
+                delta = ch.get("delta") or {}
+                role = delta.get("role")
+                if isinstance(role, str) and role:
+                    tl.record("role", role=role, channel="meta", source="server_meta")
+                content = delta.get("content")
+                reasoning = delta.get("reasoning_content")
+                if reasoning is None:
+                    reasoning = delta.get("reasoning")
+                if not isinstance(content, str) or not content:
+                    content = None
+                if not isinstance(reasoning, str) or not reasoning:
+                    reasoning = None
+                if content is not None or reasoning is not None:
+                    tl.add(content, reasoning)
+                    if content and capture_text:
+                        text_parts.append(content)
+            if frame_usage:
+                tl.record("usage", source="server_usage",
+                          prompt_tokens=frame_usage.get("prompt_tokens"),
+                          completion_tokens=frame_usage.get("completion_tokens"))
     except Exception as e:  # noqa: BLE001
+        now_ns = tl._now_ns()
         res.error = f"{type(e).__name__}: {e}"
+        tl.record("error", t_ns=now_ns, source="client", reason=res.error)
+        _record_end(tl, now_ns, reason=res.error)
+        res.wall_ms = (now_ns / 1e9 - t0) * 1000.0
+        res.n_chunks = len(tl.times)
+        res.clock_id = tl.clock_id
+        res.events = list(tl.events)
         if timings_seen is not None:
             res.timings = timings_seen
         return res
@@ -635,7 +723,9 @@ def stream_chat_sync(base_url: str, model: str, messages: list[dict], *,
             pass
     # Do not include an optional tokenization probe in the measured wall time.
     # Finalize first: failed, aborted and empty streams must not trigger a probe.
-    t_end = time.perf_counter()
+    t_end_ns = tl._now_ns()
+    t_end = t_end_ns / 1e9
+    _record_end(tl, t_end_ns)
     res = _finalize(res, tl, t0, t_end, usage)
     if engine_seen:
         res.engine = engine_seen

@@ -58,6 +58,51 @@ def test_token_source_local_fallback_without_usage():
     assert res.decode_tps is not None
 
 
+def test_timeline_injected_clock_simultaneous_events_keep_seq_and_bounds():
+    ticks = iter([1_000_000_000, 1_000_000_000, 1_000_000_000, 1_500_000_000])
+    tl = _Timeline(clock=lambda: next(ticks), clock_id="fake-clock")
+    tl.record("start")
+    tl.add("hi", None)                        # first_semantic + update at same ns
+    tl.record("usage", completion_tokens=1)
+    tl.record("end")
+    events = tl.events
+    assert [e["seq"] for e in events] == list(range(len(events)))
+    assert all(e["clock_id"] == "fake-clock" for e in events)
+    assert [e["kind"] for e in events] == [
+        "start", "first_semantic", "update", "usage", "end"]
+    assert events[0]["t_ns"] == 0
+    assert [e["t_ns"] for e in events[1:4]] == [0, 0, 0]
+    assert events[-1]["t_ns"] == 500_000_000
+
+
+def test_stream_events_role_usage_and_trailer_preserve_order_and_end(server):
+    url = server(ttft_ms=25.0, itl_ms=2.0, tokens=4, emit_role=True)
+    res = stream_chat_sync(url, "mock", [{"role": "user", "content": "hi"}],
+                           max_tokens=4, temperature=0.0, timeout=10.0)
+    assert res.ok
+    kinds = [e["kind"] for e in res.events]
+    assert kinds[0] == "start" and kinds[-1] == "end"
+    assert "role" in kinds and kinds.index("role") < kinds.index("first_semantic")
+    assert kinds.index("first_semantic") < kinds.index("update")
+    assert kinds.index("finish") < kinds.index("usage") < kinds.index("end")
+    assert [e["seq"] for e in res.events] == list(range(len(res.events)))
+    assert res.ttft_ms >= 18.0               # role frame did not start TTFT
+    assert res.clock_id == res.events[0]["clock_id"]
+
+
+def test_stream_failed_response_events_preserve_order_and_end(server):
+    url = server(tokens=4, sse_error_after_chunks=1)
+    res = stream_chat_sync(url, "mock", [{"role": "user", "content": "hi"}],
+                           max_tokens=4, temperature=0.0, timeout=10.0)
+    assert not res.ok
+    kinds = [e["kind"] for e in res.events]
+    assert kinds[0] == "start"
+    assert "update" in kinds and "error" in kinds
+    assert kinds.index("update") < kinds.index("error") < kinds.index("end")
+    assert kinds[-1] == "end"
+    assert res.events[-1]["reason"] == res.events[-2]["reason"]
+
+
 @pytest.mark.parametrize("field", ["tokens", "token_ids"])
 def test_tokenize_fallback_uses_prompt_count_and_cache(server, monkeypatch, field):
     import betterbench.client as client

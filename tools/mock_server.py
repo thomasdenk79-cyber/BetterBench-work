@@ -39,6 +39,7 @@ def make_handler(ttft_ms: float, itl_ms: float, tokens: int, max_ctx: int = 0, *
                  timings_prompt_n: int | None = None,
                  timings_prefill_tps: float | None = None,
                  no_done: bool = False,
+                 emit_role: bool = False,
                  hang_after_chunks: int = 0,
                  hang_s: float = 0.0):
     """Build the request handler.
@@ -232,6 +233,9 @@ def make_handler(ttft_ms: float, itl_ms: float, tokens: int, max_ctx: int = 0, *
                     self.wfile.flush()
                     pending.clear()
 
+            if emit_role:
+                sse({"choices": [{"delta": {"role": "assistant"},
+                                  "finish_reason": None}]})
             time.sleep(ttft_ms / 1000.0)
             per = max(1, tokens_per_chunk)
             n_think = min(reasoning_tokens, n) if reasoning != "off" else 0
