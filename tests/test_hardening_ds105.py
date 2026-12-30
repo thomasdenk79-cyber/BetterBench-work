@@ -429,3 +429,79 @@ def test_schema_v3_additive_blocks_validate_types():
     issues = validate_results(res)
     assert any("machine must be an object" in i for i in issues)
     assert any("engine_fields must be an object" in i for i in issues)
+
+
+def test_build_cold_block_passes_timings_through_1to1():
+    """Runner-T1-Zwilling: cold_first.timings dict wird 1:1 kopiert (inkl. unbekannter Felder)."""
+    timings = {"prompt_per_second": 8000.0, "cache_n": 0, "prompt_ms": 2000.0,
+               "unexpected_future_field": {"nested": [1, 2]}}
+    res = {
+        "prefill": [{
+            "target_depth": 16000, "skipped": False,
+            "cold_first": {"prompt_tokens": 16000, "ttft_ms": 10.0,
+                           "pp_tps": 7777.0, "cached_share": 0.0,
+                           "timings": dict(timings)},
+        }],
+        "server_adapter": {"load_s": 12.5},
+    }
+    block = build_cold_block(res)
+    assert block["load_s"] == 12.5
+    assert block["first_prefill_status"] == "reported"
+    assert len(block["first_prefill"]) == 1
+    entry = block["first_prefill"][0]
+    assert entry["target_depth"] == 16000
+    assert entry["prompt_tokens"] == 16000
+    assert entry["ttft_ms"] == 10.0
+    assert entry["pp_tps"] == 7777.0
+    assert entry["cached_share"] == 0.0
+    assert entry["source"] == "first request per depth before warmup"
+    assert entry["timings"] == timings
+    assert entry["timings"] is not res["prefill"][0]["cold_first"]["timings"]
+    # unbekannte Felder im timings-Dict bleiben roh erhalten (kein Whitelisting)
+    assert entry["timings"]["unexpected_future_field"] == {"nested": [1, 2]}
+
+
+def test_build_cold_block_omits_timings_key_when_absent():
+    """Runner-T2-Zwilling: kein timings-Key -> kein timings im Block (kein Null, kein Alias)."""
+    res = {
+        "prefill": [{
+            "target_depth": 16000, "skipped": False,
+            "cold_first": {"prompt_tokens": 16000, "ttft_ms": 10.0,
+                           "pp_tps": 7777.0, "cached_share": 0.0},
+        }],
+    }
+    block = build_cold_block(res)
+    entry = block["first_prefill"][0]
+    assert "timings" not in entry
+    # auch keine Alias/Null-Form
+    assert set(entry.keys()) == {"target_depth", "prompt_tokens", "ttft_ms",
+                                 "pp_tps", "cached_share", "source"}
+
+
+def test_build_cold_block_omits_timings_for_none_or_nondict():
+    """Runner-Pfad-Regel: None/nicht-dict ist durch Block-Konstruktion erreichbar -> Key fehlt."""
+    cases = [None, "not-a-dict", ["timings"], 42, 0.0, True]
+    for bad in cases:
+        res = {
+            "prefill": [{
+                "target_depth": 1024, "skipped": False,
+                "cold_first": {"prompt_tokens": 1024, "ttft_ms": 1.0,
+                               "pp_tps": 100.0, "cached_share": None,
+                               "timings": bad},
+            }],
+        }
+        block = build_cold_block(res)
+        entry = block["first_prefill"][0]
+        assert "timings" not in entry, f"timings-Key darf bei {bad!r} nicht gesetzt sein"
+    # Leeres Dict ist ein gueltiges dict -> wird durchgereicht (isinstance-Regel, kein Truthy-Gate).
+    res_empty = {
+        "prefill": [{
+            "target_depth": 1024, "skipped": False,
+            "cold_first": {"prompt_tokens": 1024, "ttft_ms": 1.0,
+                           "pp_tps": 100.0, "cached_share": None,
+                           "timings": {}},
+        }],
+    }
+    entry_empty = build_cold_block(res_empty)["first_prefill"][0]
+    assert entry_empty["timings"] == {}
+    assert entry_empty["timings"] is not res_empty["prefill"][0]["cold_first"]["timings"]
