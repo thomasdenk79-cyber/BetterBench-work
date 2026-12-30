@@ -32,29 +32,148 @@ from typing import Any
 _SECRET_FLAG = re.compile(
     r"(api[-_]?key|token|secret|password)", re.IGNORECASE)
 
+# R1: explicit per-name sensitive flags (whole-value redaction). Case-insensitive
+# exact names; api-key/api_key is a prefix family so --api-key-a still matches.
+_SECRET_WHOLE_VALUE_NAMES = {
+    "auth", "authorization", "cookie", "token", "secret", "password",
+    "proxy-user",
+}
+_SECRET_API_KEY_PREFIX = re.compile(r"^api[-_]?key", re.IGNORECASE)
+# R1: header flags whose value is "Name: Value" (redact only the value part
+# when the header name is sensitive; otherwise leave to R2).
+_HEADER_FLAGS = {"--header", "-H"}
+_SENSITIVE_HEADER_NAMES = {
+    "authorization", "proxy-authorization", "cookie", "set-cookie",
+    "x-api-key", "api-key", "x-auth-token", "token", "secret", "password",
+}
+# R2: auth-scheme at value start or after a header ":", followed by a credential
+# token (>=8 chars) and anchored to end. Keeps the scheme keyword.
+_AUTH_SCHEME_VALUE = re.compile(
+    r"^(\s*(?i:bearer|basic|digest|token)\s+)"
+    r"([A-Za-z0-9+/=_.-]{8,})\s*$")
+_AUTH_SCHEME_HEADER = re.compile(
+    r"^(\s*[A-Za-z0-9-]+:\s*(?i:bearer|basic|digest|token)\s+)"
+    r"([A-Za-z0-9+/=_.-]{8,})\s*$")
+# R3: URL userinfo (user[:pass]@) in any argv token.
+_URL_USERINFO = re.compile(
+    r"([a-z][a-z0-9+.-]*://)([^/@\s:]+)(:[^/@\s]*)?@")
+
+
+def _is_secret_whole_value_name(name: str) -> bool:
+    n = name.lower()
+    return n in _SECRET_WHOLE_VALUE_NAMES or bool(_SECRET_API_KEY_PREFIX.match(n))
+
+
+def _redact_header_value(value: str) -> str:
+    """R1 header rule + R2 fallback for a 'Name: Value' (or bare) header value."""
+    if ":" in value:
+        hname, _, _hval = value.partition(":")
+        if hname.strip().lower() in _SENSITIVE_HEADER_NAMES:
+            return f"{hname}: <redacted>"
+        # Non-sensitive header name: still apply R2 header-form safety net.
+        m = _AUTH_SCHEME_HEADER.match(value)
+        if m:
+            return m.group(1) + "<redacted>"
+        return value
+    # No ':' -> leave to R2 (value-start form may still catch a bare scheme).
+    return _redact_auth_scheme(value)
+
+
+def _redact_auth_scheme(value: str) -> str:
+    """R2: redact auth-scheme credential at value start or header form."""
+    m = _AUTH_SCHEME_VALUE.match(value)
+    if m:
+        return m.group(1) + "<redacted>"
+    m = _AUTH_SCHEME_HEADER.match(value)
+    if m:
+        return m.group(1) + "<redacted>"
+    return value
+
+
+def _redact_url_userinfo(text: str) -> str:
+    """R3: replace URL userinfo with <redacted> (keep scheme/host/path)."""
+    def _repl(m: re.Match[str]) -> str:
+        scheme = m.group(1)
+        has_pass = m.group(3) is not None
+        if has_pass:
+            return f"{scheme}<redacted>:<redacted>@"
+        return f"{scheme}<redacted>@"
+    return _URL_USERINFO.sub(_repl, text)
+
+
+def _redact_value(value: str) -> str:
+    """Apply R2 then R3 to a non-secret-named value string."""
+    return _redact_url_userinfo(_redact_auth_scheme(value))
+
 
 def redact_command(argv: list[str] | tuple[str, ...] | None) -> list[str] | None:
-    """Return argv as a list with secret flag values replaced by ``<redacted>``."""
+    """Return argv as a list with secret values replaced by ``<redacted>``.
+
+    R1 redacts whole values for explicit secret flag names (and header
+    Name: Value payloads for sensitive header names). R2 redacts auth-scheme
+    tokens (Bearer/Basic/Digest/Token + credential) at value start or in a
+    header form. R3 redacts URL userinfo in every token. --proxy is never
+    redacted by name (R3 only); --user-agent is never redacted by name (R2
+    only). R4 (generic entropy) is intentionally not implemented here.
+    """
     if argv is None:
         return None
     out: list[str] = []
-    redact_next = False
+    # redact_next: None | "whole" | "header" | "value"
+    redact_next: str | None = None
     for item in argv:
         text = str(item)
-        if redact_next:
+        if redact_next == "whole":
             out.append("<redacted>")
-            redact_next = False
+            redact_next = None
+            continue
+        if redact_next == "header":
+            out.append(_redact_url_userinfo(_redact_header_value(text)))
+            redact_next = None
+            continue
+        if redact_next == "value":
+            out.append(_redact_value(text))
+            redact_next = None
             continue
         if text.startswith("-"):
-            name, sep, _value = text.partition("=")
-            if _SECRET_FLAG.search(name.lstrip("-")):
+            name, sep, value = text.partition("=")
+            lname = name.lower()
+            # -u short flag (R1 whole value)
+            if name == "-u" or name == "-U":
                 if sep:
                     out.append(f"{name}=<redacted>")
                 else:
                     out.append(text)
-                    redact_next = True
+                    redact_next = "whole"
                 continue
-        out.append(text)
+            # R1: explicit whole-value secret names (includes --proxy-user,
+            # excludes --proxy and --user-agent and --tokenizer by design).
+            if lname.startswith("--") and _is_secret_whole_value_name(lname[2:]):
+                if sep:
+                    out.append(f"{name}=<redacted>")
+                else:
+                    out.append(text)
+                    redact_next = "whole"
+                continue
+            # R1: header flags (-H/--header) parse Name: Value
+            if name in _HEADER_FLAGS or lname == "--header":
+                if sep:
+                    out.append(f"{name}={_redact_url_userinfo(_redact_header_value(value))}")
+                else:
+                    out.append(text)
+                    redact_next = "header"
+                continue
+            # Non-secret flag name: keep flag, but sanitize its =value (R2/R3).
+            if sep:
+                out.append(f"{name}={_redact_value(value)}")
+                continue
+            # Unknown flag (space form): do not consume the next token as a
+            # value (it might be another flag). The next token will be processed
+            # normally and still get R2/R3 as a positional/standalone value.
+            out.append(text)
+            continue
+        # Positional / standalone token: apply R3 and R2.
+        out.append(_redact_value(text))
     return out
 
 
