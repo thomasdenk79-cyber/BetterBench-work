@@ -213,9 +213,20 @@ planner.
   those fields still come from adapter evidence (`unknown` /
   `unknown thermal state` without it). A failed resume warmup aborts the run
   (`resume warmup failed`) instead of producing cells.
-- Open before the first acceptance smart-run: `attempt_index` is still hard
-  coded to `0`; the cascade/repeat-session path with a new nonce (BBA-4) is not
-  implemented yet and needs its own gate decision.
+- I3 integration (attempt/cascade): `run_growing()` now carries `attempt_index`
+  per session/cell (0 at start, +1 per repeat) and `attempt_nonces` lists the
+  nonces of all attempts. A non-context-limit stage error or a mid-cell
+  `engine_instance_id` change triggers `decide_after_stage_failure()` with the
+  fixed `MAX_SESSION_RESTARTS = 1` budget: the session restarts from S1 with a
+  fresh nonce, and after budget exhaustion the gate/cascade status stays
+  honest (`incomplete`/`fail`/`not_attempted_upstream_invalid`). Mid-cell
+  instance changes never form an acceptance cell (`instance_change_detected`,
+  `acceptance_eligible: false`); higher stages after an upstream stop are
+  emitted as cascade cells. Remaining limits: no per-attempt gate snapshot
+  (the cell carries the final gate plus `attempt_index`/`attempt_nonces` and
+  `sessions[]` shows each attempt); a failed stage with zero measurements has
+  no cell (schema requires a measurement unless the cell is a cascade cell);
+  and a detected restart does not re-send an explicit warmup request.
 - `cell_plan.py` takes planner-native cells (`topic` plus 9 load-key fields).
   Translating `smart-run/1` cells to planner input is not implemented because
   `smart-run/1` cells carry `category`/`stage`, not `topic`; callers must

@@ -38,10 +38,16 @@ from . import checkpoint as checkpoint_mod
 from . import cell_gate as gate_mod
 from .cell_gate import (
     ACCEPTANCE_MIN_REPLICATES,
+    MAX_SESSION_RESTARTS,
     SCREENING_MIN_REPLICATES,
+    STATUS_INCOMPLETE,
+    STATUS_NOT_ATTEMPTED_UPSTREAM_INVALID,
+    STATUS_PASS,
+    STATUS_SCREENING_PASS,
     GateVariant,
     OsCacheEvidence,
     WarmupEvidence,
+    decide_after_stage_failure,
     evaluate_cv_gate,
     evaluate_warm_proof,
     median_diagnostic,
@@ -471,224 +477,293 @@ async def run_growing(endpoint: str, model: str, stages: list[int],
         for category in rotated_categories(cats, replicate):
             if (replicate, category) in done_sessions:
                 continue
-            if evidence_provider is not None:
-                ev_now = evidence_provider()
-                new_eid, engine_state, storage_state = resolve_adapter_evidence(
-                    ev_now, current_engine_instance_id, engine_state, storage_state)
-                if new_eid != current_engine_instance_id:
-                    instance_change_events.append({
-                        "session_id": f"r{replicate}-{category}",
+            attempt_index = 0
+            attempt_nonces_for_session: list[str] = []
+            while True:
+                if evidence_provider is not None:
+                    ev_now = evidence_provider()
+                    new_eid, engine_state, storage_state = resolve_adapter_evidence(
+                        ev_now, current_engine_instance_id, engine_state, storage_state)
+                    if new_eid != current_engine_instance_id:
+                        instance_change_events.append({
+                            "session_id": (
+                                f"r{replicate}-{category}" if attempt_index == 0
+                                else f"r{replicate}-{category}-a{attempt_index}"),
+                            "replicate": replicate,
+                            "category": category,
+                            "attempt_index": attempt_index,
+                            "from": current_engine_instance_id,
+                            "to": new_eid,
+                        })
+                    current_engine_instance_id = new_eid
+                    ev_os = _os_cache_evidence_from_adapter(
+                        ev_now if isinstance(ev_now, dict) else None)
+                    if ev_os is not None:
+                        os_cache_evidence = ev_os
+                    adapter_evidence = ev_now if isinstance(ev_now, dict) else adapter_evidence
+                session_nonce = make_nonce(rng)
+                attempt_nonces_for_session.append(session_nonce)
+                session_id = (f"r{replicate}-{category}" if attempt_index == 0
+                              else f"r{replicate}-{category}-a{attempt_index}")
+                task = CATEGORY_TASKS[category]
+                messages: list[dict] = []
+                measurements: list[dict] = []
+                prev_prompt_actual: int | None = None
+                last_answer_tokens = 0
+                stopped: dict | None = None
+                retry_requested = False
+                # Observed characters per server token, bounded by a sane range;
+                # updated after every completed stage from the actual prompt_tokens
+                # so S2+ filler derives from the real token count rather than a
+                # fixed 4-chars/token guess (BBA-3 review (A)).
+                chars_per_token = float(_CHARS_PER_TOKEN)
+
+                for stage_index, (target, label) in enumerate(
+                        zip(parsed_stages, labels)):
+                    # Mid-session engine instance change: end the session honestly
+                    # (BBA-4 restart rule), never mix instances silently.
+                    if evidence_provider is not None and stage_index > 0:
+                        ev_now = evidence_provider()
+                        new_eid, engine_state, storage_state = resolve_adapter_evidence(
+                            ev_now, current_engine_instance_id, engine_state,
+                            storage_state)
+                        if new_eid != current_engine_instance_id:
+                            change = {
+                                "session_id": session_id,
+                                "replicate": replicate,
+                                "category": category,
+                                "stage": label,
+                                "attempt_index": attempt_index,
+                                "from": current_engine_instance_id,
+                                "to": new_eid,
+                            }
+                            instance_change_events.append(change)
+                            decision = decide_after_stage_failure(
+                                stages=labels,
+                                failed_stage=label,
+                                attempt_index=attempt_index,
+                                max_restarts=MAX_SESSION_RESTARTS,
+                                restart_detected=True,
+                                attempt_nonces=tuple(attempt_nonces_for_session),
+                            )
+                            stopped = {
+                                "stage": label,
+                                "reason": "engine_instance_change",
+                                "error": (
+                                    f"engine instance {current_engine_instance_id!r} "
+                                    f"changed to {new_eid!r}"),
+                                "cascade_status": decision.status,
+                                "cascade_reasons": list(decision.reasons),
+                            }
+                            retry_requested = decision.repeat_session
+                            ev_os = _os_cache_evidence_from_adapter(
+                                ev_now if isinstance(ev_now, dict) else None)
+                            if ev_os is not None:
+                                os_cache_evidence = ev_os
+                            adapter_evidence = (
+                                ev_now if isinstance(ev_now, dict)
+                                else adapter_evidence)
+                            break
+                        current_engine_instance_id = new_eid
+                    if stage_index == 0:
+                        existing = _approx_context_tokens(messages)
+                        need_tokens = target - existing
+                        filler_chars = max(0, int(round(need_tokens * _CHARS_PER_TOKEN)))
+                        prefix = format_nonce_tag(session_nonce)
+                    else:
+                        existing = _content_chars(messages) / chars_per_token
+                        need_tokens = target - existing
+                        task_overhead = len(task) + 2  # "\n\n" separator
+                        filler_chars = max(
+                            0, int(round(need_tokens * chars_per_token - task_overhead)))
+                        prefix = ""
+                    filler = _filler(filler_chars, f"{session_nonce}-{stage_index}") \
+                        if filler_chars else ""
+                    body = f"{prefix}{filler}"
+                    if body:
+                        body = f"{body}\n\n{task}"
+                    else:
+                        body = task
+                    messages.append({"role": "user", "content": body})
+                    request_chars = _content_chars(messages)
+
+                    req_start_mono = time.monotonic()
+                    start_ms = req_start_mono * 1000.0
+                    between_ms = (max(0.0, (req_start_mono - prev_end_mono) * 1000.0)
+                                  if prev_end_mono is not None else None)
+                    result = await stream_chat(
+                        endpoint, model, list(messages),
+                        max_tokens=output_tokens, temperature=temperature,
+                        top_p=top_p, top_k=top_k, seed=seed,
+                        category=category,
+                        prompt_id=f"{session_id}-{label}",
+                        extra_body=extra_body, timeout=timeout, api_key=api_key,
+                        capture_text=True,
+                        **({"measure_overhead": True}
+                           if measure_client_overhead else {}),
+                    )
+                    req_end_mono = time.monotonic()
+                    prev_end_mono = req_end_mono
+                    end_ms = max(start_ms, req_end_mono * 1000.0)
+
+                    if not result.ok:
+                        reason = ("context_limit"
+                                  if is_context_length_error(result.error)
+                                  else "error")
+                        stopped = {
+                            "stage": label,
+                            "reason": reason,
+                            "error": result.error,
+                        }
+                        if reason == "error":
+                            decision = decide_after_stage_failure(
+                                stages=labels,
+                                failed_stage=label,
+                                attempt_index=attempt_index,
+                                max_restarts=MAX_SESSION_RESTARTS,
+                                attempt_nonces=tuple(attempt_nonces_for_session),
+                            )
+                            stopped["cascade_status"] = decision.status
+                            stopped["cascade_reasons"] = list(decision.reasons)
+                            retry_requested = decision.repeat_session
+                        if log:
+                            log(f"[smart-run] {session_id} stopped at {label}: {reason}")
+                        break
+
+                    # Replay the captured answer byte-for-byte on the next turn.
+                    answer_text = getattr(result, "text", None)
+                    if not isinstance(answer_text, str):
+                        answer_text = ""
+                    messages.append({"role": "assistant", "content": answer_text})
+
+                    timings = dict(result.timings) if isinstance(result.timings, dict) else None
+                    cache_n, prompt_n, prefill_rate = _timings_evidence(timings)
+                    prompt_tokens = _valid_int(result.prompt_tokens)
+                    completion_tokens = _valid_int(result.completion_tokens)
+                    missing: set[str] = set()
+
+                    if prompt_tokens is None:
+                        missing.add("prompt_tokens")
+                    if completion_tokens is None:
+                        missing.add("completion_tokens")
+                    if timings is None:
+                        missing.add("timings")
+                    if cache_n is None:
+                        missing.add("cache_n")
+                    if prompt_n is None:
+                        missing.add("prompt_n")
+
+                    delta_context_tokens = None
+                    if prompt_tokens is not None and prev_prompt_actual is not None:
+                        delta_context_tokens = max(0, prompt_tokens - prev_prompt_actual)
+                    elif prompt_tokens is not None and stage_index == 0:
+                        delta_context_tokens = prompt_tokens
+                    if delta_context_tokens is None:
+                        missing.add("delta_context_tokens")
+
+                    ttft_ms = _valid_num(result.ttft_ms)
+                    wall_ms = _valid_num(result.wall_ms)
+                    if ttft_ms is None:
+                        missing.add("ttft_ms")
+                    if wall_ms is None:
+                        missing.add("wall_ms")
+
+                    rate_col = _rate_column(stage_index)
+                    if prefill_rate is None:
+                        missing.add(rate_col)
+
+                    prefix_state = prefix_state_for(
+                        stage_index, cache_n, prev_prompt_actual)
+                    if prompt_tokens is not None and prompt_tokens > 0:
+                        observed = request_chars / prompt_tokens
+                        if 0.5 <= observed <= 20.0:
+                            chars_per_token = observed
+                    status = "ok"
+                    off_target = (prompt_tokens is not None and target > 0
+                                  and abs(prompt_tokens - target) / target
+                                  > _CONTEXT_OFF_TARGET_LIMIT)
+                    if stage_index == 0 and cache_n is not None and cache_n > 0:
+                        # S1 must be prefix-cold; a non-zero cache_n is a real
+                        # isolation/nonce anomaly, not merely "no evidence".
+                        status = S1_PREFIX_ANOMALY_STATUS
+                    elif off_target:
+                        status = "context_off_target"
+
+                    finish_reason = result.finish_reason
+                    if not isinstance(finish_reason, str) or not finish_reason.strip():
+                        finish_reason = "unknown"
+
+                    measurement = {
+                        "session_id": session_id,
                         "replicate": replicate,
                         "category": category,
-                        "from": current_engine_instance_id,
-                        "to": new_eid,
-                    })
-                current_engine_instance_id = new_eid
-                ev_os = _os_cache_evidence_from_adapter(
-                    ev_now if isinstance(ev_now, dict) else None)
-                if ev_os is not None:
-                    os_cache_evidence = ev_os
-                adapter_evidence = ev_now if isinstance(ev_now, dict) else adapter_evidence
-            session_nonce = make_nonce(rng)
-            session_id = f"r{replicate}-{category}"
-            task = CATEGORY_TASKS[category]
-            messages: list[dict] = []
-            measurements: list[dict] = []
-            prev_prompt_actual: int | None = None
-            last_answer_tokens = 0
-            stopped: dict | None = None
-            # Observed characters per server token, bounded by a sane range;
-            # updated after every completed stage from the actual prompt_tokens
-            # so S2+ filler derives from the real token count rather than a
-            # fixed 4-chars/token guess (BBA-3 review (A)).
-            chars_per_token = float(_CHARS_PER_TOKEN)
-
-            for stage_index, (target, label) in enumerate(
-                    zip(parsed_stages, labels)):
-                if stage_index == 0:
-                    existing = _approx_context_tokens(messages)
-                    need_tokens = target - existing
-                    filler_chars = max(0, int(round(need_tokens * _CHARS_PER_TOKEN)))
-                    prefix = format_nonce_tag(session_nonce)
-                else:
-                    existing = _content_chars(messages) / chars_per_token
-                    need_tokens = target - existing
-                    task_overhead = len(task) + 2  # "\n\n" separator
-                    filler_chars = max(
-                        0, int(round(need_tokens * chars_per_token - task_overhead)))
-                    prefix = ""
-                filler = _filler(filler_chars, f"{session_nonce}-{stage_index}") \
-                    if filler_chars else ""
-                body = f"{prefix}{filler}"
-                if body:
-                    body = f"{body}\n\n{task}"
-                else:
-                    body = task
-                messages.append({"role": "user", "content": body})
-                request_chars = _content_chars(messages)
-
-                req_start_mono = time.monotonic()
-                start_ms = req_start_mono * 1000.0
-                between_ms = (max(0.0, (req_start_mono - prev_end_mono) * 1000.0)
-                              if prev_end_mono is not None else None)
-                result = await stream_chat(
-                    endpoint, model, list(messages),
-                    max_tokens=output_tokens, temperature=temperature,
-                    top_p=top_p, top_k=top_k, seed=seed,
-                    category=category,
-                    prompt_id=f"{session_id}-{label}",
-                    extra_body=extra_body, timeout=timeout, api_key=api_key,
-                    capture_text=True,
-                    **({"measure_overhead": True}
-                       if measure_client_overhead else {}),
-                )
-                req_end_mono = time.monotonic()
-                prev_end_mono = req_end_mono
-                end_ms = max(start_ms, req_end_mono * 1000.0)
-
-                if not result.ok:
-                    reason = ("context_limit"
-                              if is_context_length_error(result.error)
-                              else "error")
-                    stopped = {
                         "stage": label,
-                        "reason": reason,
-                        "error": result.error,
+                        "target_context_tokens": target,
+                        "peer_group": peer_group,
+                        "client_count": client_count,
+                        "prompt_tokens": prompt_tokens,
+                        "delta_context_tokens": delta_context_tokens,
+                        "cache_n": cache_n,
+                        "prompt_n": prompt_n,
+                        "max_tokens": output_tokens,
+                        "completion_tokens": completion_tokens,
+                        "finish_reason": finish_reason,
+                        "ttft_ms": ttft_ms,
+                        "wall_ms": wall_ms,
+                        "timings": timings,
+                        "start_monotonic_ms": start_ms,
+                        "end_monotonic_ms": end_ms,
+                        "engine_instance_id": current_engine_instance_id,
+                        "engine_state": engine_state,
+                        "prefix_state": prefix_state,
+                        "storage_state": storage_state,
+                        "status": status,
+                        "missing": sorted(missing),
+                        rate_col: prefill_rate,
                     }
-                    if log:
-                        log(f"[smart-run] {session_id} stopped at {label}: {reason}")
-                    break
+                    if measure_client_overhead:
+                        ov = dict(getattr(result, "client_overhead", None) or {})
+                        ov["between_requests_ms"] = between_ms
+                        measurement["client_overhead"] = ov
+                    measurements.append(measurement)
+                    all_measurements.append(measurement)
 
-                # Replay the captured answer byte-for-byte on the next turn.
-                answer_text = getattr(result, "text", None)
-                if not isinstance(answer_text, str):
-                    answer_text = ""
-                messages.append({"role": "assistant", "content": answer_text})
+                    prev_prompt_actual = prompt_tokens
+                    last_answer_tokens = completion_tokens or 0
+                    if prev_prompt_actual is None:
+                        # Keep growth driven by actual answers even when the
+                        # server omitted usage; measurement stays null/missing.
+                        prev_prompt_actual = None
+                        last_answer_tokens = completion_tokens or 0
 
-                timings = dict(result.timings) if isinstance(result.timings, dict) else None
-                cache_n, prompt_n, prefill_rate = _timings_evidence(timings)
-                prompt_tokens = _valid_int(result.prompt_tokens)
-                completion_tokens = _valid_int(result.completion_tokens)
-                missing: set[str] = set()
-
-                if prompt_tokens is None:
-                    missing.add("prompt_tokens")
-                if completion_tokens is None:
-                    missing.add("completion_tokens")
-                if timings is None:
-                    missing.add("timings")
-                if cache_n is None:
-                    missing.add("cache_n")
-                if prompt_n is None:
-                    missing.add("prompt_n")
-
-                delta_context_tokens = None
-                if prompt_tokens is not None and prev_prompt_actual is not None:
-                    delta_context_tokens = max(0, prompt_tokens - prev_prompt_actual)
-                elif prompt_tokens is not None and stage_index == 0:
-                    delta_context_tokens = prompt_tokens
-                if delta_context_tokens is None:
-                    missing.add("delta_context_tokens")
-
-                ttft_ms = _valid_num(result.ttft_ms)
-                wall_ms = _valid_num(result.wall_ms)
-                if ttft_ms is None:
-                    missing.add("ttft_ms")
-                if wall_ms is None:
-                    missing.add("wall_ms")
-
-                rate_col = _rate_column(stage_index)
-                if prefill_rate is None:
-                    missing.add(rate_col)
-
-                prefix_state = prefix_state_for(
-                    stage_index, cache_n, prev_prompt_actual)
-                if prompt_tokens is not None and prompt_tokens > 0:
-                    observed = request_chars / prompt_tokens
-                    if 0.5 <= observed <= 20.0:
-                        chars_per_token = observed
-                status = "ok"
-                off_target = (prompt_tokens is not None and target > 0
-                              and abs(prompt_tokens - target) / target
-                              > _CONTEXT_OFF_TARGET_LIMIT)
-                if stage_index == 0 and cache_n is not None and cache_n > 0:
-                    # S1 must be prefix-cold; a non-zero cache_n is a real
-                    # isolation/nonce anomaly, not merely "no evidence".
-                    status = S1_PREFIX_ANOMALY_STATUS
-                elif off_target:
-                    status = "context_off_target"
-
-                finish_reason = result.finish_reason
-                if not isinstance(finish_reason, str) or not finish_reason.strip():
-                    finish_reason = "unknown"
-
-                measurement = {
+                session = {
                     "session_id": session_id,
                     "replicate": replicate,
                     "category": category,
-                    "stage": label,
-                    "target_context_tokens": target,
-                    "peer_group": peer_group,
-                    "client_count": client_count,
-                    "prompt_tokens": prompt_tokens,
-                    "delta_context_tokens": delta_context_tokens,
-                    "cache_n": cache_n,
-                    "prompt_n": prompt_n,
-                    "max_tokens": output_tokens,
-                    "completion_tokens": completion_tokens,
-                    "finish_reason": finish_reason,
-                    "ttft_ms": ttft_ms,
-                    "wall_ms": wall_ms,
-                    "timings": timings,
-                    "start_monotonic_ms": start_ms,
-                    "end_monotonic_ms": end_ms,
+                    "nonce": session_nonce,
+                    "attempt_index": attempt_index,
                     "engine_instance_id": current_engine_instance_id,
-                    "engine_state": engine_state,
-                    "prefix_state": prefix_state,
-                    "storage_state": storage_state,
-                    "status": status,
-                    "missing": sorted(missing),
-                    rate_col: prefill_rate,
+                    "measurements": measurements,
                 }
-                if measure_client_overhead:
-                    ov = dict(getattr(result, "client_overhead", None) or {})
-                    ov["between_requests_ms"] = between_ms
-                    measurement["client_overhead"] = ov
-                measurements.append(measurement)
-                all_measurements.append(measurement)
-
-                prev_prompt_actual = prompt_tokens
-                last_answer_tokens = completion_tokens or 0
-                if prev_prompt_actual is None:
-                    # Keep growth driven by actual answers even when the
-                    # server omitted usage; measurement stays null/missing.
-                    prev_prompt_actual = None
-                    last_answer_tokens = completion_tokens or 0
-
-            session = {
-                "session_id": session_id,
-                "replicate": replicate,
-                "category": category,
-                "nonce": session_nonce,
-                "attempt_index": 0,
-                "engine_instance_id": current_engine_instance_id,
-                "measurements": measurements,
-            }
-            if stopped is not None:
-                session["stopped"] = stopped
-            if checkpoint_path is not None:
-                # Only after the whole session finished; never mid-request.
-                if measure_client_overhead:
-                    persist_ms = checkpoint_mod.append_session_timed(
-                        checkpoint_path, session, identity)
-                    session["client_overhead"] = {
-                        "persist_ms": persist_ms,
-                        "render_ms": None,
-                    }
-                else:
-                    checkpoint_mod.append_session(
-                        checkpoint_path, session, identity)
-            sessions.append(session)
+                if stopped is not None:
+                    session["stopped"] = stopped
+                if checkpoint_path is not None:
+                    # Only after the whole session finished; never mid-request.
+                    if measure_client_overhead:
+                        persist_ms = checkpoint_mod.append_session_timed(
+                            checkpoint_path, session, identity)
+                        session["client_overhead"] = {
+                            "persist_ms": persist_ms,
+                            "render_ms": None,
+                        }
+                    else:
+                        checkpoint_mod.append_session(
+                            checkpoint_path, session, identity)
+                sessions.append(session)
+                if retry_requested:
+                    attempt_index += 1
+                    continue
+                break
 
     doc["run"]["instance_changes"] = list(instance_change_events)
     doc["sessions"] = sessions
@@ -704,13 +779,93 @@ async def run_growing(endpoint: str, model: str, stages: list[int],
     # the cell status/reasons come from cell_gate.evaluate_cv_gate, never from
     # a locally invented verdict.
     cells: list[dict] = []
+    label_index = {label: i for i, label in enumerate(labels)}
     for category in cats:
         prev_prompt_by_stage: dict[int, int | None] = {}
+        cat_sessions = [s for s in sessions if s.get("category") == category]
         for stage_index, (target, label) in enumerate(
                 zip(parsed_stages, labels)):
             group = [m for m in all_measurements
                      if m["category"] == category and m["stage"] == label]
             if not group:
+                # BBA-4 cascade: higher stages skipped after an upstream stage
+                # stop of the same category get an honest cascade cell
+                # (smart_schema exempts not_attempted_upstream_invalid cells
+                # from the measurement binding).
+                cascade_hits = []
+                for s in cat_sessions:
+                    stopped = s.get("stopped")
+                    if not isinstance(stopped, dict):
+                        continue
+                    stopped_idx = label_index.get(stopped.get("stage"))
+                    if stopped_idx is not None and stopped_idx < stage_index:
+                        cascade_hits.append(s)
+                if cascade_hits:
+                    reps = sorted({
+                        s.get("replicate") for s in cascade_hits
+                        if isinstance(s.get("replicate"), int)
+                    })
+                    related = [
+                        s for s in cat_sessions
+                        if s.get("replicate") in reps
+                    ]
+                    attempt_idx = max(
+                        (s.get("attempt_index", 0)
+                         for s in related
+                         if isinstance(s.get("attempt_index"), int)
+                         and not isinstance(s.get("attempt_index"), bool)),
+                        default=0)
+                    nonces = []
+                    for s in related:
+                        nonce = s.get("nonce")
+                        if isinstance(nonce, str) and nonce:
+                            if nonce not in nonces:
+                                nonces.append(nonce)
+                    col = _rate_column(stage_index)
+                    cells.append({
+                        "category": category,
+                        "stage": label,
+                        "target_context_tokens": target,
+                        "replicate_count": max(1, len(cascade_hits)),
+                        "rc_fill": RC_FILL_SENTINEL,
+                        "prefix_state": "unknown",
+                        "prefix_states_uniform": False,
+                        "prompt_tokens": [],
+                        "cache_n": [],
+                        "prompt_n": [],
+                        col: [],
+                        "statuses": [
+                            STATUS_NOT_ATTEMPTED_UPSTREAM_INVALID
+                        ] * max(1, len(cascade_hits)),
+                        "status": STATUS_NOT_ATTEMPTED_UPSTREAM_INVALID,
+                        "gate_reasons": ["upstream_stage_failed"],
+                        "attempt_index": attempt_idx,
+                        "attempt_nonces": nonces,
+                        "instance_change_detected": False,
+                        "gate": {
+                            "status": STATUS_NOT_ATTEMPTED_UPSTREAM_INVALID,
+                            "variant": None,
+                            "replicates_used": 0,
+                            "replicates_min": 0,
+                            "replicates_max": 0,
+                            "prefix_state": "unknown",
+                            "prefix_states_uniform": False,
+                            "decode_cv": None,
+                            "prefill_cv": None,
+                            "can_stop_early": False,
+                            "acceptance_eligible": False,
+                            "headline_eligible": False,
+                            "thermal_label": "unknown thermal state",
+                            "reasons": ["upstream_stage_failed"],
+                            "attempt_index": attempt_idx,
+                            "attempt_nonces": nonces,
+                            "diagnostic_median": None,
+                            "diagnostic_median_only": False,
+                        },
+                        "engine_state": "unknown",
+                        "thermal_label": "unknown thermal state",
+                        "headline_eligible": False,
+                    })
                 continue
             col = _rate_column(stage_index)
             states = [m["prefix_state"] for m in group]
@@ -718,7 +873,42 @@ async def run_growing(endpoint: str, model: str, stages: list[int],
                             for m in group]
             prefill_rates = [m.get(col) for m in group]
             distinct_instances = {m.get("engine_instance_id") for m in group}
-            instance_changed = len(distinct_instances) > 1
+            reps = {m.get("replicate") for m in group}
+            related_sessions = [
+                s for s in cat_sessions if s.get("replicate") in reps
+            ]
+            session_instances = {
+                s.get("engine_instance_id") for s in related_sessions
+                if s.get("engine_instance_id") not in (None, "unknown")
+            }
+            instance_change_seen = any(
+                isinstance(s.get("stopped"), dict)
+                and s["stopped"].get("reason") == "engine_instance_change"
+                for s in related_sessions
+            )
+            instance_changed = (
+                len(distinct_instances) > 1
+                or len(session_instances) > 1
+                or instance_change_seen
+            )
+            # Attempt metadata per cell: all session attempts for the
+            # contributing replicates (failed first attempts included) supply
+            # the nonces and the highest attempt_index.
+            attempt_index_cell = max(
+                (s.get("attempt_index", 0) for s in related_sessions
+                 if isinstance(s.get("attempt_index"), int)
+                 and not isinstance(s.get("attempt_index"), bool)),
+                default=0)
+            cell_nonces: list[str] = []
+            for s in related_sessions:
+                nonce = s.get("nonce")
+                if isinstance(nonce, str) and nonce and nonce not in cell_nonces:
+                    cell_nonces.append(nonce)
+            for m in group:
+                nonce = session_nonces_by_measurement.get(m.get("session_id"))
+                if isinstance(nonce, str) and nonce and nonce not in cell_nonces:
+                    cell_nonces.append(nonce)
+            attempt_nonces = tuple(cell_nonces)
             warmup_ev = _warmup_evidence_from_adapter(
                 adapter_evidence if isinstance(adapter_evidence, dict) else None,
                 current_engine_instance_id,
@@ -742,9 +932,6 @@ async def run_growing(endpoint: str, model: str, stages: list[int],
                               if len(group) >= SCREENING_MIN_REPLICATES
                               else len(group))
             replicates_max = max(ACCEPTANCE_MIN_REPLICATES, len(group))
-            attempt_nonces = tuple(
-                session_nonces_by_measurement.get(m.get("session_id")) or ""
-                for m in group)
             gate = evaluate_cv_gate(
                 decode_rates=decode_rates,
                 prefill_rates=prefill_rates,
@@ -754,13 +941,21 @@ async def run_growing(endpoint: str, model: str, stages: list[int],
                 replicates_min=replicates_min,
                 replicates_max=replicates_max,
                 completed_rounds=len(group),
-                attempt_index=0,
+                attempt_index=attempt_index_cell,
                 attempt_nonces=attempt_nonces,
                 diagnostic_median=median_diagnostic(decode_rates),
             )
             gate_reasons = list(gate.reasons)
+            cell_status = gate.status
+            acceptance_eligible = gate.acceptance_eligible
+            headline_eligible = gate.headline_eligible
             if instance_changed:
                 gate_reasons.append("engine_instance_change_detected")
+                # BBA-4: never mix engine instances in an acceptance cell.
+                if cell_status in (STATUS_PASS, STATUS_SCREENING_PASS):
+                    cell_status = STATUS_INCOMPLETE
+                acceptance_eligible = False
+                headline_eligible = False
             cells.append({
                 "category": category,
                 "stage": label,
@@ -774,13 +969,13 @@ async def run_growing(endpoint: str, model: str, stages: list[int],
                 "prompt_n": [m["prompt_n"] for m in group],
                 col: [m.get(col) for m in group],
                 "statuses": [m["status"] for m in group],
-                "status": gate.status,
+                "status": cell_status,
                 "gate_reasons": gate_reasons,
                 "attempt_index": gate.attempt_index,
                 "attempt_nonces": list(gate.attempt_nonces),
                 "instance_change_detected": instance_changed,
                 "gate": {
-                    "status": gate.status,
+                    "status": cell_status,
                     "variant": gate.variant,
                     "replicates_used": gate.replicates_used,
                     "replicates_min": gate.replicates_min,
@@ -790,8 +985,8 @@ async def run_growing(endpoint: str, model: str, stages: list[int],
                     "decode_cv": _cv_result_dict(gate.decode_cv),
                     "prefill_cv": _cv_result_dict(gate.prefill_cv),
                     "can_stop_early": gate.can_stop_early,
-                    "acceptance_eligible": gate.acceptance_eligible,
-                    "headline_eligible": gate.headline_eligible,
+                    "acceptance_eligible": acceptance_eligible,
+                    "headline_eligible": headline_eligible,
                     "thermal_label": gate.thermal_label,
                     "reasons": gate_reasons,
                     "attempt_index": gate.attempt_index,
@@ -801,7 +996,7 @@ async def run_growing(endpoint: str, model: str, stages: list[int],
                 },
                 "engine_state": warm_proof.engine_state,
                 "thermal_label": warm_proof.thermal_label,
-                "headline_eligible": gate.headline_eligible,
+                "headline_eligible": headline_eligible,
             })
             prev_prompt_by_stage[stage_index] = first.get("prompt_tokens")
     doc["cells"] = cells
