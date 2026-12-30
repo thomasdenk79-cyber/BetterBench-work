@@ -200,3 +200,70 @@ def test_parity_and_standard_configs_unchanged():
         data = json.loads((CONFIG / name).read_text())
         assert "ple_io" not in data
         assert "output_rationale" not in data
+
+# --- Hy41 review follow-ups (BBA-2) ----------------------------------------
+# request_timeout_s values 600/900/1200 are UNCALIBRATED assumptions (set before
+# BBA-5). BBA-5 calibrates and enforces request_timeout_s >= 2x longest expected
+# TTFT (audit BBA-5, 80/74 tok/s assumptions). No value change without BBA-5 evidence.
+
+
+def test_stages_as_string_rejected():
+    data = _valid_profile()
+    data["stages"] = "1000,4000,16000"
+    issues = validate_profile(data, source="type")
+    assert any("stages must be a non-empty list" in i for i in issues)
+    with pytest.raises(ValueError):
+        load_profile_data(data, source="type")
+
+
+def test_output_tokens_string_rejected():
+    data = _valid_profile()
+    data["output_tokens"] = "256"
+    issues = validate_profile(data, source="type")
+    assert any("output_tokens must be a positive integer" in i for i in issues)
+    with pytest.raises(ValueError):
+        load_profile_data(data, source="type")
+
+
+def test_output_tokens_float_rejected():
+    data = _valid_profile()
+    data["output_tokens"] = 256.0
+    issues = validate_profile(data, source="type")
+    assert any("output_tokens must be a positive integer" in i for i in issues)
+    with pytest.raises(ValueError):
+        load_profile_data(data, source="type")
+
+
+def test_request_timeout_missing_rejected():
+    data = _valid_profile()
+    del data["request_timeout_s"]
+    issues = validate_profile(data, source="missing-timeout")
+    assert issues == ["missing-timeout: missing required key: request_timeout_s"]
+    with pytest.raises(ValueError) as exc:
+        load_profile_data(data, source="missing-timeout")
+    assert "request_timeout_s" in str(exc.value)
+
+
+def test_request_timeout_zero_rejected():
+    data = _valid_profile()
+    data["request_timeout_s"] = 0
+    issues = validate_profile(data, source="timeout0")
+    assert any("request_timeout_s must be a positive number" in i for i in issues)
+    with pytest.raises(ValueError):
+        load_profile_data(data, source="timeout0")
+
+
+def test_request_timeout_negative_rejected():
+    data = _valid_profile()
+    data["request_timeout_s"] = -1
+    issues = validate_profile(data, source="timeoutneg")
+    assert any("request_timeout_s must be a positive number" in i for i in issues)
+
+
+def test_duplicate_stages_rejected():
+    data = _valid_profile()
+    data["stages"] = [1000, 4000, 4000]
+    issues = validate_profile(data, source="dup")
+    assert any("must not contain duplicates" in i for i in issues)
+    with pytest.raises(ValueError):
+        load_profile_data(data, source="dup")

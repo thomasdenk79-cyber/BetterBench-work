@@ -5,12 +5,14 @@ validated strictly (unknown keys and missing rationale are errors) and loaded
 by this module — ``Config.load()`` is intentionally not changed because
 existing configs depend on it.
 
-The ple_io field declares the intended PLE-IO mode for the profile. Per audit
-§2.3 (buffered discipline), buffered is only for buffered-topic measurements;
-compact/standard/full are solo reference profiles, so they default to "direct"
-(explicit non-buffered, avoids loader page-cache heuristic ambiguity). "ram" is
-also a valid non-buffered mode; the value is a profile declaration, not an
-engine command line.
+The ple_io field declares the intended serve-side PLE-IO mode for the profile.
+It controls the serve PLE mode only; the loader/read IO path is a separate
+fact and must be proven independently (BBA-9 ``loader_path_violation`` must not
+be dropped because ``ple_io`` says ``direct``). Per audit §2.3 (buffered
+discipline), buffered is only for buffered-topic measurements; compact/standard/
+full are solo reference profiles, so they default to "direct" (explicit
+non-buffered serve mode). "ram" is also a valid non-buffered mode; the value
+is a profile declaration, not an engine command line.
 """
 from __future__ import annotations
 
@@ -92,6 +94,10 @@ def validate_profile(data: Any, *, source: str = "<profile>") -> list[str]:
                 issues.append(
                     f"{source}: replicates_min ({rmin}) must be <= replicates_max ({rmax})")
     if "request_timeout_s" in data:
+        # Uncalibrated assumption values (compact/standard/full: 600/900/1200 s)
+        # were set before BBA-5 calibration; BBA-5 will enforce
+        # request_timeout_s >= 2x longest expected TTFT (audit BBA-5, 80/74 tok/s
+        # assumptions). Do not retune values here without BBA-5 evidence.
         issues.extend(_validate_positive_number("request_timeout_s", data["request_timeout_s"], source))
     if "ple_io" in data:
         issues.extend(_validate_ple_io(data["ple_io"], source))
