@@ -31,7 +31,9 @@ import json
 import math
 import random
 import time
+from pathlib import Path
 
+from . import checkpoint as checkpoint_mod
 from .client import is_context_length_error, stream_chat
 from .corpus import nonce as make_nonce
 from .prefill import _filler, format_nonce_tag
@@ -207,6 +209,26 @@ def _rate_column(stage_index: int) -> str:
     return COLD_COLUMN if stage_index == 0 else INCREMENTAL_COLUMN
 
 
+async def _resume_warmup(endpoint: str, model: str, *,
+                         temperature: float, top_p: float, top_k: int | None,
+                         seed: int | None, timeout: float,
+                         api_key: str | None, extra_body: dict | None,
+                         rng: random.Random, log=None) -> None:
+    """Fresh warmup request after a resumed run (BBA-6)."""
+    w_nonce = make_nonce(rng)
+    body = (f"{format_nonce_tag(w_nonce)}Warmup after resume.\n\n"
+            "Reply with the single word: ok.")
+    result = await stream_chat(
+        endpoint, model, [{"role": "user", "content": body}],
+        max_tokens=1, temperature=temperature, top_p=top_p, top_k=top_k,
+        seed=seed, category="warmup", prompt_id="resume-warmup",
+        extra_body=extra_body, timeout=timeout, api_key=api_key,
+    )
+    if log:
+        state = "ok" if result.ok else f"failed: {result.error}"
+        log(f"[smart-run] resume warmup {state}")
+
+
 async def run_growing(endpoint: str, model: str, stages: list[int],
                       categories: list[str] | None = None, *,
                       replicates: int = 1, output_tokens: int = 256,
@@ -220,6 +242,11 @@ async def run_growing(endpoint: str, model: str, stages: list[int],
                       engine_state: str = "unknown",
                       storage_state: str = "unknown",
                       adapter_evidence: dict | None = None,
+                      profile_hash: str | None = None,
+                      binary_sha256: str | None = None,
+                      pack_sha256: str | None = None,
+                      checkpoint_path: str | Path | None = None,
+                      resume: bool = False,
                       rng: random.Random | None = None,
                       log=None) -> dict:
     """Run the BBA-3 growing loop and return a ``smart-run/1`` document."""
@@ -242,7 +269,41 @@ async def run_growing(endpoint: str, model: str, stages: list[int],
 
     engine_instance_id, engine_state, storage_state = resolve_adapter_evidence(
         adapter_evidence, engine_instance_id, engine_state, storage_state)
+    identity = checkpoint_mod.build_identity(
+        profile=profile, model=model, endpoint=endpoint,
+        binary_sha256=binary_sha256, pack_sha256=pack_sha256,
+        profile_hash_value=profile_hash)
+    sessions: list[dict] = []
+    all_measurements: list[dict] = []
+    done_sessions: set[tuple[int, str]] = set()
+    resumed = False
+    if checkpoint_path is not None:
+        if resume:
+            loaded, warnings = checkpoint_mod.prepare_resume(
+                checkpoint_path, identity)
+            for warning in warnings:
+                if log:
+                    log(f"[smart-run] {warning}")
+            sessions = loaded
+            for prior in sessions:
+                rep, cat = prior.get("replicate"), prior.get("category")
+                if isinstance(rep, int) and isinstance(cat, str):
+                    done_sessions.add((rep, cat))
+                for m in prior.get("measurements", []):
+                    if isinstance(m, dict):
+                        all_measurements.append(m)
+            resumed = True
+        else:
+            checkpoint_mod.reset_checkpoint(checkpoint_path)
+    elif resume:
+        raise ValueError("resume requires a checkpoint_path")
+
     rng = rng or random.Random()
+    if resumed:
+        await _resume_warmup(
+            endpoint, model, temperature=temperature, top_p=top_p,
+            top_k=top_k, seed=seed, timeout=timeout, api_key=api_key,
+            extra_body=extra_body, rng=rng, log=log)
     doc = new_document()
     doc["run"] = {
         "rc_fill": None,
@@ -262,13 +323,13 @@ async def run_growing(endpoint: str, model: str, stages: list[int],
         "prefill_rate_columns": {
             lab: _rate_column(i) for i, lab in enumerate(labels)
         },
+        "resumed": resumed,
     }
-
-    sessions: list[dict] = []
-    all_measurements: list[dict] = []
 
     for replicate in range(1, replicates + 1):
         for category in rotated_categories(cats, replicate):
+            if (replicate, category) in done_sessions:
+                continue
             session_nonce = make_nonce(rng)
             session_id = f"r{replicate}-{category}"
             task = CATEGORY_TASKS[category]
@@ -444,6 +505,9 @@ async def run_growing(endpoint: str, model: str, stages: list[int],
             if stopped is not None:
                 session["stopped"] = stopped
             sessions.append(session)
+            if checkpoint_path is not None:
+                # Only after the whole session finished; never mid-request.
+                checkpoint_mod.append_session(checkpoint_path, session, identity)
 
     doc["sessions"] = sessions
 

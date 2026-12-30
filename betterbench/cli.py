@@ -19,6 +19,7 @@ from .hardening import (DETAILS, analyze_cold_warm, build_cold_block,
                         normalize_detail)
 from .machine import collect_machine
 from .metrics import paired_compare
+from .atomic_io import _atomic_write
 from .html_report import render_html
 from .report import (build_measurement, render_ab_markdown, render_markdown,
                      sample_gate)
@@ -86,27 +87,6 @@ def _load(cfg_path, overrides: dict) -> Config:
             or cfg.system_sample_interval_s < 0.1):
         sys.exit("system_sample_interval_s must be a number >= 0.1")
     return cfg
-
-
-def _atomic_write(path: str | Path, text: str) -> None:
-    """Write `text` to `path`: a temp file in the same directory, fsync'd,
-    then renamed onto the target. A run that dies mid-write therefore
-    leaves neither a half-written file — the target is either old or
-    complete new, never part of both — nor a stray temp file: the temp is
-    cleaned up on failure.
-    """
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-    try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            f.write(text)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
 
 
 def _html_path(out: str, html_out: str | None) -> Path:
@@ -515,28 +495,79 @@ def cmd_ab(args):
 
 def cmd_smart_run(args):
     from .growing import CATEGORY_TASKS, parse_stage_tokens, smart_run
+    from . import calibrate, checkpoint as checkpoint_mod
     cfg = Config.load(args.config)
     key = _api_key(args.api_key)
     stages = [parse_stage_tokens(s) for s in args.stages]
-    out = _resolve_out(args.out, args.model, args.name, "smart-run.json")
+    cats = list(args.categories or CATEGORY_TASKS)
+    fname = "calibration.json" if args.calibrate_only else "smart-run.json"
+    out = _resolve_out(args.out, args.model, args.name, fname)
+    checkpoint_path = (Path(args.checkpoint) if args.checkpoint
+                       else Path(out).parent / checkpoint_mod.CHECKPOINT_FILENAME)
+    identity = checkpoint_mod.build_identity(
+        profile=args.profile, model=args.model, endpoint=args.endpoint,
+        binary_sha256=args.binary_sha256, pack_sha256=args.pack_sha256)
+    if args.resume:
+        try:
+            _, _, existing_identity = checkpoint_mod.read_checkpoint(checkpoint_path)
+            reasons = (["resume refused: checkpoint does not exist"]
+                       if not checkpoint_path.exists()
+                       else checkpoint_mod.check_resume_identity(
+                           identity, existing_identity))
+            if reasons:
+                raise checkpoint_mod.ResumeRefused("; ".join(reasons))
+        except checkpoint_mod.ResumeRefused as e:
+            sys.exit(str(e))
     print(f"output: {out}")
     update.settle()
-    doc = asyncio.run(smart_run(
-        args.endpoint, args.model, stages,
-        list(args.categories or CATEGORY_TASKS),
-        replicates=args.replicates,
-        output_tokens=args.output_tokens,
-        profile=args.profile,
-        peer_group=args.peer_group,
-        temperature=0.0,
-        top_p=cfg.top_p, top_k=cfg.top_k, seed=cfg.seed,
+    cal = asyncio.run(calibrate.run_calibration(
+        args.endpoint, args.model,
+        plan_stages=stages, plan_output_tokens=args.output_tokens,
+        replicates=args.replicates, categories=cats,
+        temperature=0.0, top_p=cfg.top_p, top_k=cfg.top_k, seed=cfg.seed,
         timeout=cfg.timeout_s, api_key=key,
         extra_body=cfg.extra_body() or None,
-        engine_instance_id=args.engine_instance_id,
+        log=print,
     ))
+    estimate = cal["estimate"]
+    if args.calibrate_only:
+        _atomic_write(out, json.dumps(cal, indent=2))
+        print(f"wrote {out}")
+        return
+    timeout_issues = calibrate.validate_request_timeout(
+        cfg.timeout_s, estimate, stages)
+    if timeout_issues:
+        if estimate.get("status") == "ok":
+            sys.exit("; ".join(timeout_issues))
+        else:
+            print("warning: " + "; ".join(timeout_issues))
+    if args.max_minutes is not None:
+        budget_issues = calibrate.check_max_minutes(estimate, args.max_minutes)
+        if budget_issues:
+            sys.exit("; ".join(budget_issues))
+    try:
+        doc = asyncio.run(smart_run(
+            args.endpoint, args.model, stages, cats,
+            replicates=args.replicates,
+            output_tokens=args.output_tokens,
+            profile=args.profile,
+            peer_group=args.peer_group,
+            temperature=0.0,
+            top_p=cfg.top_p, top_k=cfg.top_k, seed=cfg.seed,
+            timeout=cfg.timeout_s, api_key=key,
+            extra_body=cfg.extra_body() or None,
+            engine_instance_id=args.engine_instance_id,
+            binary_sha256=args.binary_sha256,
+            pack_sha256=args.pack_sha256,
+            checkpoint_path=checkpoint_path,
+            resume=args.resume,
+        ))
+    except checkpoint_mod.ResumeRefused as e:
+        sys.exit(str(e))
+    doc["run"]["calibration"] = cal
     for issue in validate_smart_run(doc):
         print(f"warning: schema — {issue}")
-    _atomic_write(out, json.dumps(doc, indent=2))
+    checkpoint_mod.write_document(out, doc)
     print(f"wrote {out}")
 
 
@@ -768,6 +799,20 @@ def main(argv=None):
                     help="profile label recorded in the document")
     sr.add_argument("--peer-group", default="solo")
     sr.add_argument("--engine-instance-id", default="unknown")
+    sr.add_argument("--binary-sha256", default=None,
+                    help="engine binary SHA-256 for checkpoint resume gate")
+    sr.add_argument("--pack-sha256", default=None,
+                    help="model pack SHA-256 for checkpoint resume gate")
+    sr.add_argument("--checkpoint", default=None,
+                    help="checkpoint measurements.jsonl path "
+                         "(default: beside --out)")
+    sr.add_argument("--resume", action="store_true",
+                    help="resume a run from its checkpoint when identity matches")
+    sr.add_argument("--calibrate-only", action="store_true",
+                    help="run calibration probes and write the estimate only")
+    sr.add_argument("--max-minutes", type=float, default=None,
+                    help="abort before the session starts when the calibrated "
+                         "estimate exceeds this budget")
     sr.add_argument("--config")
     sr.add_argument("--api-key", default=None)
     sr.add_argument("--name", default=None)
