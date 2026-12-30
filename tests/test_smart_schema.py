@@ -204,3 +204,80 @@ def test_json_roundtrip_is_lossless():
     restored = json.loads(text)
     assert restored == doc
     assert validate_smart_run(restored) == []
+
+
+# --------------------------------------------------------------------------- #
+# BBA-1 review fixes (Hy41 F1-F4)
+# --------------------------------------------------------------------------- #
+def test_cells_live_at_root_and_are_not_part_of_run_rc_scan():
+    doc = complete_document()
+    assert "cells" in doc and isinstance(doc["cells"], list)
+    assert "cells" not in doc["run"]
+    assert doc["cells"][0]["rc_fill"] == RC_FILL_SENTINEL
+    assert validate_smart_run(doc) == []
+
+
+def test_mixed_key_ple_hot_does_not_raise():
+    doc = complete_document()
+    doc["run"]["ple_hot_pct"] = {1: 1.0, "a": 2.0}
+    issues = validate_smart_run(doc)
+    assert isinstance(issues, list)
+    assert any("ple_hot_pct" in x for x in issues)
+
+
+def test_cyclic_document_reports_issue_not_recursion_error():
+    doc = complete_document()
+    loop: dict = {}
+    loop["self"] = loop
+    doc["run"]["cycle"] = loop
+    issues = validate_smart_run(doc)
+    assert isinstance(issues, list)
+    assert any("cyclic reference" in x for x in issues)
+
+
+def test_cell_metrics_rc_fill_bypass_is_flagged():
+    doc = complete_document()
+    doc["cells"][0]["metrics"] = {"rc_fill": 12.5}
+    issues = validate_smart_run(doc)
+    assert any("metrics.rc_fill" in x for x in issues)
+
+
+def test_cell_rc_pct_alias_and_session_rc_number_are_flagged():
+    doc = complete_document()
+    doc["cells"][0]["rc_pct"] = 12.5
+    doc["sessions"][0]["measurements"][0]["metrics"] = {"rc_fill": 3.0}
+    issues = validate_smart_run(doc)
+    assert any("rc_pct" in x for x in issues)
+    assert any("measurements[0].metrics.rc_fill" in x for x in issues)
+
+
+def test_ple_hot_phase_mapping_under_other_key_is_flagged():
+    doc = complete_document()
+    doc["run"]["ple_hot_phase"] = {"prefill": 40.0, "decode": 41.0}
+    issues = validate_smart_run(doc)
+    assert any("ple_hot_phase" in x for x in issues)
+
+
+def test_backwards_start_monotonic_ms_is_flagged():
+    doc = complete_document()
+    m0 = doc["sessions"][0]["measurements"][0]
+    m1 = doc["sessions"][0]["measurements"][1]
+    m1["start_monotonic_ms"] = m0["start_monotonic_ms"] - 10.0
+    m1["end_monotonic_ms"] = m1["start_monotonic_ms"] + 10.0
+    issues = validate_smart_run(doc)
+    assert any("runs backwards" in x for x in issues)
+
+
+def test_cell_must_bind_to_an_existing_category_and_stage():
+    doc = complete_document()
+    doc["cells"][0]["stage"] = "64k"
+    doc["cells"][0]["target_context_tokens"] = 65536
+    issues = validate_smart_run(doc)
+    assert any("has no measurement" in x for x in issues)
+
+
+def test_cell_target_must_match_measurement():
+    doc = complete_document()
+    doc["cells"][0]["target_context_tokens"] = 9999
+    issues = validate_smart_run(doc)
+    assert any("does not match" in x for x in issues)

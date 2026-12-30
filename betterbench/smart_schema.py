@@ -36,7 +36,14 @@ PREFIX_STATES = ("cold", "incremental", "not_reused", "unknown")
 STORAGE_STATES = ("verified_warm", "unverified", "unknown")
 
 RC_FILL_KEYS = ("rc_fill", "rc_fill_pct", "ple_rc_fill_pct")
+# Broader alias set used to catch nested/renamed RC-fill bypasses inside
+# cells, sessions and measurements.  ``rc_fill`` itself is only valid as the
+# cell-level sentinel (or once as a cumulative scalar under run).
+RC_ALIAS_KEYS = RC_FILL_KEYS + (
+    "rc_pct", "rc_fill_percent", "ple_rc_fill", "ple_rc_fill_percent",
+)
 PLE_HOT_KEYS = ("ple_hot", "ple_hot_pct")
+_MAX_DEPTH = 200
 
 _ASSIGNMENT_FIELDS = (
     "session_id", "replicate", "category", "stage", "target_context_tokens",
@@ -101,6 +108,10 @@ def _is_stage(v: Any) -> bool:
     return _is_text(v) or (_is_int(v) and v >= 0)
 
 
+def _is_ple_hot_key(key: Any) -> bool:
+    return isinstance(key, str) and key.lower().startswith("ple_hot")
+
+
 def _check_ple_hot(value: Any, path: str, issues: list[str]) -> None:
     if value is None:
         return
@@ -110,7 +121,7 @@ def _check_ple_hot(value: Any, path: str, issues: list[str]) -> None:
             f"scope 'snapshot', not a phase value"
         )
         return
-    extra = sorted(set(value) - {"pre", "post", "delta", "scope"})
+    extra = sorted(set(value) - {"pre", "post", "delta", "scope"}, key=str)
     if extra:
         issues.append(
             f"{path}: only pre/post/delta/scope allowed, got {extra!r}"
@@ -128,35 +139,113 @@ def _check_ple_hot(value: Any, path: str, issues: list[str]) -> None:
         issues.append(f"{path}.delta must be empty when pre is missing")
 
 
-def _walk_ple_hot(obj: Any, path: str, issues: list[str]) -> None:
-    if isinstance(obj, dict):
-        for key in PLE_HOT_KEYS:
-            if key in obj:
-                _check_ple_hot(obj[key], f"{path}.{key}" if path else key, issues)
-        for key, value in obj.items():
-            if key in PLE_HOT_KEYS:
-                continue
-            child = f"{path}.{key}" if path else str(key)
-            _walk_ple_hot(value, child, issues)
-    elif isinstance(obj, list):
-        for i, value in enumerate(obj):
-            _walk_ple_hot(value, f"{path}[{i}]", issues)
+def _walk_ple_hot(obj: Any, path: str, issues: list[str], *,
+                  _active: set[int] | None = None, _depth: int = 0) -> None:
+    if _active is None:
+        _active = set()
+    if isinstance(obj, (dict, list)):
+        if _depth > _MAX_DEPTH:
+            issues.append(f"{path}: nesting too deep for PLE-hot validation")
+            return
+        oid = id(obj)
+        if oid in _active:
+            issues.append(f"{path}: cyclic reference in PLE-hot structure")
+            return
+        _active.add(oid)
+    try:
+        if isinstance(obj, dict):
+            for key, value in obj.items():
+                if _is_ple_hot_key(key):
+                    _check_ple_hot(value, f"{path}.{key}" if path else str(key),
+                                   issues)
+            for key, value in obj.items():
+                if _is_ple_hot_key(key):
+                    continue
+                child = f"{path}.{key}" if path else str(key)
+                _walk_ple_hot(value, child, issues, _active=_active,
+                              _depth=_depth + 1)
+        elif isinstance(obj, list):
+            for i, value in enumerate(obj):
+                _walk_ple_hot(value, f"{path}[{i}]", issues, _active=_active,
+                              _depth=_depth + 1)
+    finally:
+        if isinstance(obj, (dict, list)):
+            _active.discard(id(obj))
 
 
-def _collect_rc_fill(obj: Any, path: str, found: list[tuple[str, Any]]) -> None:
-    if isinstance(obj, dict):
-        for key, value in obj.items():
-            p = f"{path}.{key}" if path else str(key)
-            if key in RC_FILL_KEYS:
-                found.append((p, value))
-            else:
-                _collect_rc_fill(value, p, found)
-    elif isinstance(obj, list):
-        for i, value in enumerate(obj):
-            _collect_rc_fill(value, f"{path}[{i}]", found)
+def _collect_rc_fill(obj: Any, path: str, found: list[tuple[str, Any]],
+                     issues: list[str] | None = None, *,
+                     _active: set[int] | None = None, _depth: int = 0) -> None:
+    if _active is None:
+        _active = set()
+    if isinstance(obj, (dict, list)):
+        if _depth > _MAX_DEPTH:
+            if issues is not None:
+                issues.append(f"{path}: nesting too deep for RC-fill validation")
+            return
+        oid = id(obj)
+        if oid in _active:
+            if issues is not None:
+                issues.append(f"{path}: cyclic reference in RC-fill structure")
+            return
+        _active.add(oid)
+    try:
+        if isinstance(obj, dict):
+            for key, value in obj.items():
+                p = f"{path}.{key}" if path else str(key)
+                if key in RC_ALIAS_KEYS:
+                    found.append((p, value))
+                else:
+                    _collect_rc_fill(value, p, found, issues, _active=_active,
+                                     _depth=_depth + 1)
+        elif isinstance(obj, list):
+            for i, value in enumerate(obj):
+                _collect_rc_fill(value, f"{path}[{i}]", found, issues,
+                                 _active=_active, _depth=_depth + 1)
+    finally:
+        if isinstance(obj, (dict, list)):
+            _active.discard(id(obj))
 
 
-def _check_cell(cell: Any, path: str, issues: list[str]) -> None:
+def _check_nested_rc(obj: Any, path: str, issues: list[str], *,
+                     _active: set[int] | None = None, _depth: int = 0) -> None:
+    """Reject any RC-fill key nested below a cell/session/measurement."""
+    if _active is None:
+        _active = set()
+    if isinstance(obj, (dict, list)):
+        if _depth > _MAX_DEPTH:
+            issues.append(f"{path}: nesting too deep for RC-fill validation")
+            return
+        oid = id(obj)
+        if oid in _active:
+            issues.append(f"{path}: cyclic reference in RC-fill structure")
+            return
+        _active.add(oid)
+    try:
+        if isinstance(obj, dict):
+            for key, value in obj.items():
+                p = f"{path}.{key}" if path else str(key)
+                if key in RC_ALIAS_KEYS:
+                    issues.append(
+                        f"{p}: RC-fill is only allowed as "
+                        f"rc_fill={RC_FILL_SENTINEL!r} directly in a cell or "
+                        f"once as a cumulative number under run, got {value!r}"
+                    )
+                    continue
+                _check_nested_rc(value, p, issues, _active=_active,
+                                 _depth=_depth + 1)
+        elif isinstance(obj, list):
+            for i, value in enumerate(obj):
+                _check_nested_rc(value, f"{path}[{i}]", issues,
+                                 _active=_active, _depth=_depth + 1)
+    finally:
+        if isinstance(obj, (dict, list)):
+            _active.discard(id(obj))
+
+
+def _check_cell(cell: Any, path: str, issues: list[str],
+                measurements_by_key: dict[tuple[Any, Any], list[dict]] | None = None
+                ) -> None:
     if not isinstance(cell, dict):
         issues.append(f"{path}: must be an object")
         return
@@ -175,21 +264,51 @@ def _check_cell(cell: Any, path: str, issues: list[str]) -> None:
             issues.append(
                 f"{path}.rc_fill must be {RC_FILL_SENTINEL!r}, got {value!r}"
             )
-    # Reject alias/phase forms of RC-fill inside a cell.
-    found: list[tuple[str, Any]] = []
-    for key in RC_FILL_KEYS:
-        if key != "rc_fill" and key in cell:
-            found.append((f"{path}.{key}", cell[key]))
-    if found:
-        for p, v in found:
+    # Reject alias/phase forms of RC-fill at cell top level and nested.
+    for key, val in cell.items():
+        if key == "rc_fill":
+            continue
+        if key in RC_ALIAS_KEYS:
             issues.append(
-                f"{p}: cell RC-fill is only allowed as rc_fill="
-                f"{RC_FILL_SENTINEL!r}, got {v!r}"
+                f"{path}.{key}: cell RC-fill is only allowed as rc_fill="
+                f"{RC_FILL_SENTINEL!r}, got {val!r}"
             )
+    for key, val in cell.items():
+        if key in RC_ALIAS_KEYS:
+            continue
+        _check_nested_rc(val, f"{path}.{key}", issues)
     if "replicate_count" in cell:
         rc = cell["replicate_count"]
         if not (_is_int(rc) and rc >= 1):
             issues.append(f"{path}.replicate_count: must be an integer >= 1")
+    cat = cell.get("category")
+    stage = cell.get("stage")
+    if cat is not None and not _is_text(cat):
+        issues.append(f"{path}.category: must be a non-empty string")
+    if stage is not None and not _is_stage(stage):
+        issues.append(f"{path}.stage: must be a non-empty string or integer >= 0")
+    if "category" not in cell:
+        issues.append(f"{path}.category missing")
+    if "stage" not in cell:
+        issues.append(f"{path}.stage missing")
+    if (isinstance(cat, str) and _is_stage(stage)
+            and measurements_by_key is not None):
+        matches = measurements_by_key.get((cat, stage))
+        if not matches:
+            issues.append(
+                f"{path}: cell category/stage ({cat!r}, {stage!r}) has no "
+                f"measurement"
+            )
+        elif "target_context_tokens" in cell:
+            tgt = cell["target_context_tokens"]
+            if not (_is_int(tgt) and tgt > 0):
+                issues.append(
+                    f"{path}.target_context_tokens: must be an integer > 0")
+            elif not any(m.get("target_context_tokens") == tgt for m in matches):
+                issues.append(
+                    f"{path}.target_context_tokens {tgt!r} does not match any "
+                    f"measurement for ({cat!r}, {stage!r})"
+                )
     _walk_ple_hot(cell, path, issues)
 
 
@@ -333,7 +452,7 @@ def validate_smart_run(doc: Any) -> list[str]:
     if run is not None:
         # Cumulative RC-fill at most once under run; no per-phase mapping.
         rc_found: list[tuple[str, Any]] = []
-        _collect_rc_fill(run, "run", rc_found)
+        _collect_rc_fill(run, "run", rc_found, issues)
         numeric = []
         for p, value in rc_found:
             if value is None:
@@ -360,6 +479,8 @@ def validate_smart_run(doc: Any) -> list[str]:
             )
         _walk_ple_hot(run, "run", issues)
 
+    measurements_by_key: dict[tuple[Any, Any], list[dict]] = {}
+    last_start: float | None = None
     if sessions is not None:
         for i, session in enumerate(sessions):
             spath = f"sessions[{i}]"
@@ -375,14 +496,33 @@ def validate_smart_run(doc: Any) -> list[str]:
                 issues.append(f"{spath}.measurements must be a list")
                 measurements = []
             _walk_ple_hot(session, spath, issues)
+            _check_nested_rc(session, spath, issues)
             for j, m in enumerate(measurements):
+                mpath = f"{spath}.measurements[{j}]"
                 _check_measurement(
-                    m, f"{spath}.measurements[{j}]", issues,
+                    m, mpath, issues,
                     parent_session_id=sid,
                 )
+                if isinstance(m, dict):
+                    cat, stg = m.get("category"), m.get("stage")
+                    if (_is_text(cat)
+                            and (isinstance(stg, (str, int))
+                                 and not isinstance(stg, bool))):
+                        key = (cat, stg)
+                        measurements_by_key.setdefault(key, []).append(m)
+                    start = m.get("start_monotonic_ms")
+                    if _is_num(start):
+                        if last_start is not None and start < last_start:
+                            issues.append(
+                                f"{mpath}.start_monotonic_ms {start!r} runs "
+                                f"backwards relative to the previous "
+                                f"measurement ({last_start!r})"
+                            )
+                        last_start = float(start)
 
     if cells is not None:
         for i, cell in enumerate(cells):
-            _check_cell(cell, f"cells[{i}]", issues)
+            _check_cell(cell, f"cells[{i}]", issues,
+                        measurements_by_key=measurements_by_key)
 
     return issues
