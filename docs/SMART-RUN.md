@@ -226,7 +226,10 @@ planner.
   (the cell carries the final gate plus `attempt_index`/`attempt_nonces` and
   `sessions[]` shows each attempt); a failed stage with zero measurements has
   no cell (schema requires a measurement unless the cell is a cascade cell);
-  and a detected restart does not re-send an explicit warmup request.
+  and a detected restart does not re-send an explicit warmup request. An
+  aborted cascade after stage errors (for example `incomplete` with
+  `retry_budget_exhausted` across two nonces) is not a CV verdict; the
+  `cascade_reasons` field distinguishes `stage_failed` from a measured CV.
 - `cell_plan.py` takes planner-native cells (`topic` plus 9 load-key fields).
   Translating `smart-run/1` cells to planner input is not implemented because
   `smart-run/1` cells carry `category`/`stage`, not `topic`; callers must

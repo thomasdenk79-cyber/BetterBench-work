@@ -65,6 +65,46 @@ def test_first_failure_retries_with_new_nonce_and_attempt_index_one(monkeypatch)
     assert cell["statuses"] == ["ok"]
 
 
+def test_retry_from_s1_has_cold_cache_with_fresh_nonce(server, monkeypatch):
+    base = server(ttft_ms=1.0, itl_ms=1.0, tokens=16, timings_tokens=True,
+                  prefix_cache=True)
+    real_stream = growing.stream_chat
+    state = {"failed_s2": False}
+
+    async def fail_first_s2(endpoint, model, messages, **kw):
+        if kw.get("prompt_id") == "r1-prose-2k" and not state["failed_s2"]:
+            state["failed_s2"] = True
+            r = RunResult(ok=False, error="transient s2 failure")
+            r.text = ""
+            return r
+        return await real_stream(endpoint, model, messages, **kw)
+
+    monkeypatch.setattr(growing, "stream_chat", fail_first_s2)
+    doc = asyncio.run(run_growing(
+        base, "mock", [1024, 2048], ["prose"], replicates=1,
+        output_tokens=16, rng=random.Random(7)))
+    assert validate_smart_run(doc) == []
+    first, retry = doc["sessions"]
+    assert first["attempt_index"] == 0 and retry["attempt_index"] == 1
+    assert first["nonce"] != retry["nonce"]
+    # Attempt 0 warmed the mock prefix cache at 2k but stopped there; the
+    # retry starts again at S1 with the fresh nonce => cache_n must be 0 and
+    # S1 must stay cold (no cache reuse from the old session).
+    assert first["measurements"][0]["stage"] == "1k"
+    retry_s1 = retry["measurements"][0]
+    assert retry_s1["stage"] == "1k"
+    assert retry_s1["cache_n"] == 0
+    assert retry_s1["missing"] == []
+    assert retry_s1["prefix_state"] == "cold"
+    assert retry_s1["status"] == "ok"
+    assert retry_s1["session_id"] == retry["session_id"]
+    cell_s1 = next(c for c in doc["cells"] if c["stage"] == "1k")
+    assert cell_s1["attempt_index"] == 1
+    assert cell_s1["attempt_nonces"] == [first["nonce"], retry["nonce"]]
+    assert cell_s1["cache_n"].count(0) == 2
+    assert cell_s1["statuses"] == ["ok", "ok"]
+
+
 def test_retry_budget_is_bounded_and_cascade_cell_is_emitted(monkeypatch):
     calls = {"n": 0}
 
