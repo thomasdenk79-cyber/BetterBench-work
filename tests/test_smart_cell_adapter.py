@@ -5,12 +5,22 @@ import json
 
 import pytest
 
-from betterbench.cell_plan import ALLOWED_TOOLS, plan_cells
+from betterbench.cell_plan import (
+    ALLOWED_TOOLS,
+    TOPIC_REGISTER,
+    is_buffered_allowed_topic,
+    is_issue_ref_topic,
+    plan_cells,
+)
 from betterbench.smart_cell_adapter import (
     ADAPTER_SCHEMA,
-    ALLOWED_PLANNER_TOPICS,
     OPTIONAL_LOAD_KEY_FIELDS,
     adapt_smart_cells,
+)
+
+REGISTER_TOPICS = sorted(
+    set(TOPIC_REGISTER["buffered_allowed"])
+    | set(TOPIC_REGISTER["planner_seed"])
 )
 
 BINARY_SHA = "a" * 64
@@ -163,12 +173,13 @@ def test_category_or_stage_value_as_topic_rejected(bad_topic):
     assert any("topic invalid" in issue for issue in res["issues"])
     reason = res["rejected_cells"][0]["reason"]
     assert "topic invalid" in reason
-    for allowed in sorted(ALLOWED_PLANNER_TOPICS):
+    for allowed in REGISTER_TOPICS:
         assert allowed in reason
+    assert TOPIC_REGISTER["issue_ref_pattern"] in reason
     assert "category/stage values are not topics" in reason
 
 
-@pytest.mark.parametrize("valid_topic", sorted(ALLOWED_PLANNER_TOPICS))
+@pytest.mark.parametrize("valid_topic", REGISTER_TOPICS)
 def test_every_valid_planner_topic_allowed(valid_topic):
     res = adapt_smart_cells(
         _mock_doc(), topic=valid_topic, tool="betterbench",
@@ -180,6 +191,46 @@ def test_every_valid_planner_topic_allowed(valid_topic):
     plan = _plan(res)
     assert plan["rejected_count"] == 0
     assert plan["loads_total"] == 1
+
+
+@pytest.mark.parametrize("issue_topic", ["#5312", "#9999", "#0", "#007"])
+def test_issue_ref_topics_accepted_by_register_pattern(issue_topic):
+    assert is_issue_ref_topic(issue_topic) is True
+    res = adapt_smart_cells(
+        _mock_doc(), topic=issue_topic, tool="betterbench",
+        identity=_identity(), profile=_profile(),
+    )
+    assert res["issues"] == []
+    assert res["rejected_count"] == 0
+    assert res["accepted_cells"] == 2
+    # Issue-ref topics are exception/entitlement carriers, not buffered
+    # entitlement by themselves (buffered gate stays strict).
+    assert is_buffered_allowed_topic(issue_topic) is False
+
+
+@pytest.mark.parametrize("bad_topic", ["#5134x", "5134x", "#", "##5134"])
+def test_issue_ref_pattern_edge_cases_rejected(bad_topic):
+    assert is_issue_ref_topic(bad_topic) is False
+    res = adapt_smart_cells(
+        _mock_doc(), topic=bad_topic, tool="betterbench",
+        identity=_identity(), profile=_profile(),
+    )
+    assert res["cells"] == []
+    assert res["rejected_count"] == 2
+    assert "topic invalid" in res["rejected_cells"][0]["reason"]
+
+
+def test_plain_digit_topic_5134_follows_register_semantics():
+    # 8e1307e ISSUE_REF_RE = ^#?\d+$ allows plain digits AND 5134 is in
+    # BUFFERED_ALLOWED_TOPICS; assert the canonical register truth honestly.
+    assert is_issue_ref_topic("5134") is True
+    assert is_buffered_allowed_topic("5134") is True
+    res = adapt_smart_cells(
+        _mock_doc(), topic="5134", tool="betterbench",
+        identity=_identity(), profile=_profile(),
+    )
+    assert res["rejected_count"] == 0
+    assert res["accepted_cells"] == 2
 
 
 def test_unresolved_optional_load_keys_are_visible_not_silent():

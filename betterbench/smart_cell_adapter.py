@@ -9,8 +9,13 @@ adapter is a pure translation/validation layer; it does not change
 
 Mapping rules (all fail-closed; rejected cells carry an explicit reason):
 
-* ``topic`` — **required explicit parameter**, validated against
-  ``ALLOWED_PLANNER_TOPICS``.  ``smart-run/1`` has no topic field and neither
+* ``topic`` — **required explicit parameter**, validated against the
+  canonical ``cell_plan`` topic register (``TOPIC_REGISTER``,
+  ``is_buffered_allowed_topic``, ``is_issue_ref_topic``): the register sets
+  (buffered-allowed + promoted planner seed) plus the exact issue-ref pattern.
+  Issue-ref topics (``#NNNN`` / digits) are exception/entitlement carriers,
+  not a free pass for arbitrary ``#`` strings; see the ``TOPIC_REGISTER``
+  comment in ``cell_plan.py``.  ``smart-run/1`` has no topic field and neither
   identity nor tier profile carries one.  The adapter never derives a topic
   from ``category`` or ``stage`` (honest error instead of an invented field),
   and rejects category/stage lookalikes such as ``prose``/``conv``/``1k``:
@@ -19,7 +24,7 @@ Mapping rules (all fail-closed; rejected cells carry an explicit reason):
   grouping and buffered policy.  Integration requirement: before the first
   real smart-run the topic provenance must be defined by the orchestrator
   (e.g. an explicit planner topic in the run document or profile) and passed
-  here; the canonical topic registry should move into ``cell_plan``.
+  here.
 * ``tool`` — **required explicit top-level parameter**, validated against
   ``cell_plan.ALLOWED_TOOLS`` (``betterbench`` / ``basalt-bench``).  BBA-10
   allows exactly one tool per plan run; a per-cell ``tool`` (A5 field, if a
@@ -69,22 +74,38 @@ from typing import Any, Mapping, Sequence
 
 from .cell_plan import (
     ALLOWED_TOOLS,
-    BUFFERED_ALLOWED_TOPICS,
     LOAD_KEY_ALIASES,
     LOAD_KEY_FIELDS,
+    TOPIC_REGISTER,
+    is_buffered_allowed_topic,
+    is_issue_ref_topic,
     plan_cells,
 )
 
 ADAPTER_SCHEMA = "betterbench-smart-cell-adapter/v1"
 
-# Planner topics derived from cell_plan: the explicit buffered-entitled topic
-# set (ple_io_mode, statfs_direct, #5134/5134) plus the smart-run reference
-# topic used by the existing contract/mock chain (compact_reference).  Note:
-# ``buffered_entitled`` is a cell flag in cell_plan, not a topic.  The
-# canonical registry should live in cell_plan (integration requirement).
-ALLOWED_PLANNER_TOPICS: frozenset[str] = frozenset(
-    BUFFERED_ALLOWED_TOPICS | {"compact_reference"}
-)
+
+def _is_allowed_planner_topic(topic: str) -> bool:
+    """Canonical cell_plan topic check (register sets + issue-ref pattern)."""
+    text = topic.strip()
+    if text in TOPIC_REGISTER["buffered_allowed"]:
+        return True
+    if text in TOPIC_REGISTER["planner_seed"]:
+        return True
+    if is_buffered_allowed_topic(text):
+        return True
+    return is_issue_ref_topic(text)
+
+
+def _allowed_topics_text() -> str:
+    names = sorted(
+        set(TOPIC_REGISTER["buffered_allowed"])
+        | set(TOPIC_REGISTER["planner_seed"])
+    )
+    return (
+        f"{names!r} or issue-ref pattern "
+        f"{TOPIC_REGISTER['issue_ref_pattern']}"
+    )
 
 OPTIONAL_LOAD_KEY_FIELDS: tuple[str, ...] = (
     "pack_path",
@@ -244,17 +265,17 @@ def adapt_smart_cells(
         issues.append("document has no cells[] list (or input is not a cell sequence)")
         raw_cells = []
 
-    topic_ok = _is_text(topic) and str(topic).strip() in ALLOWED_PLANNER_TOPICS
+    topic_ok = _is_text(topic) and _is_allowed_planner_topic(str(topic))
     if not _is_text(topic):
         issues.append(
             "topic missing: smart-run/1 has no topic field and category/stage "
             "must not be guessed as topic; pass an explicit topic "
-            f"(allowed: {sorted(ALLOWED_PLANNER_TOPICS)!r})"
+            f"(allowed: {_allowed_topics_text()})"
         )
     elif not topic_ok:
         issues.append(
-            f"topic invalid: must be a planner topic from "
-            f"{sorted(ALLOWED_PLANNER_TOPICS)!r} (category/stage values are "
+            f"topic invalid: must be a canonical cell_plan topic from "
+            f"{_allowed_topics_text()} (category/stage values are "
             f"not topics); got {str(topic)!r}"
         )
 
@@ -305,13 +326,13 @@ def adapt_smart_cells(
                 reason = (
                     "topic missing: smart-run/1 cells carry category/stage "
                     "only; adapter requires an explicit planner topic "
-                    f"(allowed: {sorted(ALLOWED_PLANNER_TOPICS)!r}; no "
+                    f"(allowed: {_allowed_topics_text()}; no "
                     "guessing from category)"
                 )
             else:
                 reason = (
-                    f"topic invalid: {str(topic)!r} is not a planner topic "
-                    f"(allowed: {sorted(ALLOWED_PLANNER_TOPICS)!r}; "
+                    f"topic invalid: {str(topic)!r} is not a canonical "
+                    f"cell_plan topic (allowed: {_allowed_topics_text()}; "
                     "category/stage values are not topics)"
                 )
             rejected.append({
