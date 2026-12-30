@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import socket
+import struct
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -21,14 +23,16 @@ def make_handler(ttft_ms: float, itl_ms: float, tokens: int, max_ctx: int = 0, *
                  no_usage: bool = False, reasoning: str = "off",
                  reasoning_tokens: int = 0, finish_reason: str = "stop",
                  api_key: str | None = None, burst: int = 1,
-                 prefix_cache: bool = False,
-                 models_404: bool = False, health_200: bool = False,
-                 no_prompt_tokens: bool = False,
+                 prefix_cache: bool = False, models_404: bool = False,
+                 health_200: bool = False, no_prompt_tokens: bool = False,
                  count_tokens: int | None = None,
                  tokenize_tokens: int | None = None,
                  tokenize_field: str = "tokens",
                  tokenize_content_only: bool = False,
-                 timings: dict | None = None):
+                 timings: dict | None = None,
+                 timings_by_chunk: dict[int, dict] | None = None,
+                 sse_error_after_chunks: int = 0,
+                 abort_after_chunks: int = 0):
     """Build the request handler.
 
     Beyond the fixed-timing defaults (one token per chunk, which is what the
@@ -236,7 +240,30 @@ def make_handler(ttft_ms: float, itl_ms: float, tokens: int, max_ctx: int = 0, *
                 emitted += k
                 chunk_i += 1
                 held = burst > 1 and chunk_i % burst and emitted < n
-                sse({"choices": [{"delta": delta, "finish_reason": None}]}, hold=held)
+                chunk_obj = {"choices": [{"delta": delta, "finish_reason": None}]}
+                if timings_by_chunk and chunk_i in timings_by_chunk:
+                    chunk_obj["timings"] = timings_by_chunk[chunk_i]
+                sse(chunk_obj, hold=held)
+                if sse_error_after_chunks and chunk_i >= sse_error_after_chunks:
+                    sse({"error": {"type": "server_error", "message": "boom after timings"}})
+                    self.wfile.write(b"data: [DONE]\n\n")
+                    self.wfile.flush()
+                    self.close_connection = True
+                    return
+                if abort_after_chunks and chunk_i >= abort_after_chunks:
+                    self.wfile.flush()
+                    # Abrupt RST so the client gets an exception (not clean EOF).
+                    try:
+                        self.connection.setsockopt(
+                            socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
+                    except Exception:
+                        pass
+                    try:
+                        self.connection.close()
+                    except Exception:
+                        pass
+                    self.close_connection = True
+                    return
                 if emitted < n and not held:
                     gap = itl_ms * k * max(1, burst)
                     if stall_every and chunk_i % stall_every == 0:

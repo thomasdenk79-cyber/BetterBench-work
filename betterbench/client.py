@@ -533,6 +533,12 @@ def stream_chat_sync(base_url: str, model: str, messages: list[dict], *,
                 obj = json.loads(data)
             except json.JSONDecodeError:
                 continue
+            raw_timings = obj.get("timings")
+            if isinstance(raw_timings, dict):
+                # Field-wise merge across chunks (later wins per field), like
+                # engine_seen. An explicit None must not delete an existing field.
+                updates = {k: v for k, v in raw_timings.items() if v is not None}
+                timings_seen = {**(timings_seen or {}), **updates}
             if obj.get("error") is not None:
                 err = obj["error"]
                 if isinstance(err, dict):
@@ -550,12 +556,11 @@ def stream_chat_sync(base_url: str, model: str, messages: list[dict], *,
                 res.error = f"SSE error event: {detail}"
                 res.wall_ms = (time.perf_counter() - t0) * 1000.0
                 res.n_chunks = len(tl.times)
+                if timings_seen is not None:
+                    res.timings = timings_seen
                 return res
             if obj.get("usage"):
                 usage = obj["usage"]
-            raw_timings = obj.get("timings")
-            if isinstance(raw_timings, dict):
-                timings_seen = raw_timings
             eng_obj = extract_engine_fields(obj)
             if eng_obj:
                 engine_seen = {**(engine_seen or {}), **eng_obj}
@@ -584,6 +589,8 @@ def stream_chat_sync(base_url: str, model: str, messages: list[dict], *,
                     text_parts.append(content)
     except Exception as e:  # noqa: BLE001
         res.error = f"{type(e).__name__}: {e}"
+        if timings_seen is not None:
+            res.timings = timings_seen
         return res
     finally:
         try:

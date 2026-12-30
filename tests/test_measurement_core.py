@@ -1071,3 +1071,128 @@ def test_stream_chat_sync_timings_missing_is_none(server):
     assert res.ok
     assert res.timings is None
     assert res.as_dict()["timings"] is None
+
+def test_stream_chat_sync_timings_multi_chunk_preserves_early_fields(server):
+    """Multi-chunk timings are merged field-wise; early fields survive later chunks."""
+    url = server(tokens=8,
+                 timings_by_chunk={1: {"prompt_ms": 10.0, "prompt_per_second": 100.0}},
+                 timings={"predicted_ms": 42.0, "decode_windows": 3})
+    res = stream_chat_sync(url, "mock", [{"role": "user", "content": "hi"}],
+                           max_tokens=8, temperature=0.0)
+    assert res.ok
+    assert res.timings["prompt_ms"] == 10.0
+    assert res.timings["prompt_per_second"] == 100.0
+    assert res.timings["predicted_ms"] == 42.0
+    assert res.timings["decode_windows"] == 3
+
+
+def test_stream_chat_sync_timings_later_chunk_overrides_field(server):
+    """A later chunk wins per field (field-wise merge, not whole-dict replace)."""
+    url = server(tokens=8,
+                 timings_by_chunk={1: {"prompt_ms": 10.0, "predicted_ms": 1.0}},
+                 timings={"prompt_ms": 99.0})
+    res = stream_chat_sync(url, "mock", [{"role": "user", "content": "hi"}],
+                           max_tokens=8, temperature=0.0)
+    assert res.ok
+    assert res.timings["prompt_ms"] == 99.0
+    assert res.timings["predicted_ms"] == 1.0
+
+
+def test_stream_chat_sync_timings_explicit_none_does_not_delete(server):
+    """An explicit None in a later chunk must not delete an existing field."""
+    url = server(tokens=8,
+                 timings_by_chunk={1: {"prompt_ms": 10.0, "prompt_per_second": 100.0}},
+                 timings={"prompt_ms": None, "predicted_ms": 5.0})
+    res = stream_chat_sync(url, "mock", [{"role": "user", "content": "hi"}],
+                           max_tokens=8, temperature=0.0)
+    assert res.ok
+    assert res.timings["prompt_ms"] == 10.0
+    assert res.timings["prompt_per_second"] == 100.0
+    assert res.timings["predicted_ms"] == 5.0
+
+
+def test_stream_chat_sync_timings_preserved_on_sse_error(server):
+    """SSE error after a timings chunk keeps already-seen timings on the error result."""
+    url = server(tokens=8,
+                 timings_by_chunk={1: {"prompt_ms": 10.0, "predicted_ms": 42.0}},
+                 sse_error_after_chunks=1)
+    res = stream_chat_sync(url, "mock", [{"role": "user", "content": "hi"}],
+                           max_tokens=8, temperature=0.0, timeout=10.0)
+    assert not res.ok
+    assert res.error is not None
+    assert "SSE error event" in res.error
+    assert res.timings == {"prompt_ms": 10.0, "predicted_ms": 42.0}
+    assert res.as_dict()["timings"] == {"prompt_ms": 10.0, "predicted_ms": 42.0}
+    assert res.wall_ms is not None and res.wall_ms > 0
+    assert res.n_chunks >= 1
+
+
+def test_stream_chat_sync_timings_preserved_on_exception(server):
+    """Abrupt connection abort after a timings chunk keeps timings on the error result."""
+    url = server(tokens=8,
+                 timings_by_chunk={1: {"prompt_ms": 10.0, "predicted_ms": 42.0}},
+                 abort_after_chunks=1)
+    res = stream_chat_sync(url, "mock", [{"role": "user", "content": "hi"}],
+                           max_tokens=8, temperature=0.0, timeout=10.0)
+    assert not res.ok
+    assert res.error is not None
+    assert res.timings == {"prompt_ms": 10.0, "predicted_ms": 42.0}
+
+def test_stream_chat_sync_merges_partial_timings_chunks(server):
+    """Spec A: field-wise merge, last non-None wins, unknown nested field preserved."""
+    url = server(tokens=8,
+                 timings_by_chunk={
+                     1: {"prompt_ms": 12.5, "prompt_per_second": 4000.0,
+                         "unexpected_future_field": {"nested": [1, 2]}},
+                     2: {"predicted_ms": 42.0, "decode_windows": 3},
+                 },
+                 timings={"predicted_ms": 77.0, "prompt_ms": None})
+    res = stream_chat_sync(url, "mock", [{"role": "user", "content": "hi"}],
+                           max_tokens=8, temperature=0.0)
+    assert res.ok
+    assert res.timings["prompt_ms"] == 12.5          # None did not overwrite
+    assert res.timings["prompt_per_second"] == 4000.0
+    assert res.timings["predicted_ms"] == 77.0        # last non-None wins
+    assert res.timings["decode_windows"] == 3
+    assert res.timings["unexpected_future_field"] == {"nested": [1, 2]}
+    assert res.as_dict()["timings"] == res.timings
+
+
+def test_stream_chat_sync_timings_null_and_nondict_keep_earlier(server):
+    """Spec A: null/non-dict timings are ignored; earlier dict stays unchanged."""
+    url = server(tokens=8,
+                 timings_by_chunk={1: {"prompt_ms": 10.0},
+                                   2: None, 3: [1, 2], 4: "x"})
+    res = stream_chat_sync(url, "mock", [{"role": "user", "content": "hi"}],
+                           max_tokens=8, temperature=0.0)
+    assert res.ok
+    assert res.timings == {"prompt_ms": 10.0}
+    # Only non-dicts ever seen -> timings stays None.
+    url2 = server(tokens=8, timings_by_chunk={1: None, 2: [1, 2], 3: "x"})
+    res2 = stream_chat_sync(url2, "mock", [{"role": "user", "content": "hi"}],
+                            max_tokens=8, temperature=0.0)
+    assert res2.ok
+    assert res2.timings is None
+
+
+def test_stream_chat_sync_timings_container_replace(server):
+    """Spec A: nested dict/list are replaced as whole values (no deep merge/concat)."""
+    url = server(tokens=8,
+                 timings_by_chunk={1: {"unexpected_future_field": {"nested": [1, 2]},
+                                       "samples": [1, 2]}},
+                 timings={"unexpected_future_field": {"v": 2}, "samples": [9]})
+    res = stream_chat_sync(url, "mock", [{"role": "user", "content": "hi"}],
+                           max_tokens=8, temperature=0.0)
+    assert res.ok
+    assert res.timings["unexpected_future_field"] == {"v": 2}
+    assert res.timings["samples"] == [9]
+
+
+def test_http_error_without_chunks_has_no_timings(server):
+    """Spec B-Schutz: HTTP error before first chunk -> no timings, no crash."""
+    url = server(tokens=8, api_key="secret")
+    res = stream_chat_sync(url, "mock", [{"role": "user", "content": "hi"}],
+                           max_tokens=8, temperature=0.0, timeout=10.0)
+    assert not res.ok
+    assert "HTTP 401" in (res.error or "")
+    assert res.timings is None
