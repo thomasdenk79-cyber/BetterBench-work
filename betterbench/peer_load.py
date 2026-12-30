@@ -55,6 +55,13 @@ ENGINE_RATE_DEFINITION = (
     "1000 * sum(timings.predicted_n) / sum(timings.predicted_ms); "
     "mean single-request rate, NOT aggregate throughput"
 )
+SUMMARY_SCALING_DEFINITION = (
+    "coarse queueing screen only: summary.scaling.allowed is true when "
+    "client_count <= summed running slots (and queueing_expected is false); "
+    "it is NOT the authoritative scaling gate. Authoritative scaling is "
+    "assess_scaling() with the same pair_id, stage, valid cells, template_sha256 "
+    "and parameters"
+)
 P95_RULE = "n >= 100 (metrics.enough_samples_for_percentile(n, 95))"
 _PROMPT_TASK = "Continue this passage with two plain sentences."
 _CHARS_PER_TOKEN = 4
@@ -437,8 +444,12 @@ def _summarize(doc: dict) -> None:
             "allowed": not queueing_expected,
             "reason": "queueing_expected" if queueing_expected else None,
             "statement": ("queueing_expected: no scaling statement"
-                          if queueing_expected else "eligible"),
+                          if queueing_expected else
+                          "coarse queueing screen passed; NOT an authoritative "
+                          "scaling statement (see assess_scaling)"),
+            "definition": SUMMARY_SCALING_DEFINITION,
         },
+        "scaling_definition": SUMMARY_SCALING_DEFINITION,
         "target_contributions": target_summaries,
     }
     doc["summary"] = summary
@@ -448,6 +459,7 @@ def _summarize(doc: dict) -> None:
     doc["run"]["total_slots"] = total_slots
     doc["run"]["queueing_expected"] = queueing_expected
     doc["run"]["scaling_allowed"] = not queueing_expected
+    doc["run"]["scaling_definition"] = SUMMARY_SCALING_DEFINITION
 
 
 async def run_peer_load(

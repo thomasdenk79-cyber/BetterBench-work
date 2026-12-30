@@ -52,6 +52,21 @@
 
 ### Fixed
 
+- **Smart-run resume warmup is fail-closed (BBA-13 review).** A failed fresh
+  warmup after `--resume` now aborts the run (`resume warmup failed`) before
+  any resumed session; previously it only logged. A successful resume warmup
+  does not invent a warm claim: cells keep `unknown` / `unknown thermal
+  state` without adapter evidence.
+- **Coarse peer scaling screen is labelled (BBA-13 review).**
+  `summary.scaling.allowed` / `run.scaling_allowed` now carry a definition
+  stating they are only a queueing screen; `assess_scaling()` remains the
+  authoritative scaling gate. Field names unchanged.
+- **Known issue: wall-clock flake in
+  `tests/test_peer_load.py::test_two_mock_servers_known_rate_and_per_target_contribution`.**
+  Its `agg_output_tps > 1.3 * engine_mean_single_request_rate_tps` assertion
+  depends on the real `common_wall_ms` measured under suite load; it passed
+  isolated and in repeated runs. The smart-run E2E test is not affected (no
+  wall-clock thresholds).
 - **Prompt-count fallback uses the server's message semantics.** Missing
   `usage.prompt_tokens` now probes `/v1/messages/count_tokens` with the original
   chat messages before trying `/tokenize`; this preserves chat-template and

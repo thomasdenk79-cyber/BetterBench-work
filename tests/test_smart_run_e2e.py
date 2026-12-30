@@ -163,6 +163,14 @@ def test_mock_e2e_chain_plan_calibration_compact_abort_resume_validate(
         assert second["prefix_state"] == "incremental"
         assert first["prefix_states_uniform"] is True
         assert second["prefix_states_uniform"] is True
+        # Resume warmup ok is NOT invented into a warm claim: without adapter
+        # evidence cells stay honest ("unknown" / "unknown thermal state").
+        assert first["engine_state"] == "unknown"
+        assert second["engine_state"] == "unknown"
+        assert first["thermal_label"] == "unknown thermal state"
+        assert second["thermal_label"] == "unknown thermal state"
+    assert all(m["engine_state"] == "unknown"
+               for s in doc["sessions"] for m in s["measurements"])
 
 
 def test_mock_growing_projection_is_deterministic_with_fixed_seed(server):
@@ -188,3 +196,62 @@ def test_mock_growing_projection_is_deterministic_with_fixed_seed(server):
     assert validate_smart_run(first) == []
     assert validate_smart_run(second) == []
     assert projection(first) == projection(second)
+
+def test_resume_warmup_failure_is_fail_closed(server, tmp_path, monkeypatch):
+    """A failed resume warmup aborts visibly; no resumed cell is measured."""
+    base = _mock_base(server)
+    out = tmp_path / "smart-run.json"
+    cp = tmp_path / "measurements.jsonl"
+    argv = [
+        "smart-run", "--endpoint", base, "--model", "mock",
+        "--stages", "1k", "2k", "--categories", "prose", "conv",
+        "--replicates", "2", "--output-tokens", "16",
+        "--profile", str(COMPACT_PROFILE),
+        "--binary-sha256", BINARY_SHA, "--pack-sha256", PACK_SHA,
+        "--checkpoint", str(cp), "--out", str(out), "--no-update-check",
+    ]
+    real_stream = growing.stream_chat
+    state = {"calls": 0}
+
+    async def interrupting_stream(endpoint, model, messages, **kw):
+        state["calls"] += 1
+        if state["calls"] == 5:
+            raise KeyboardInterrupt("simulated interrupt before session 3")
+        return await real_stream(endpoint, model, messages, **kw)
+
+    monkeypatch.setattr(growing, "stream_chat", interrupting_stream)
+    with pytest.raises(KeyboardInterrupt):
+        main(argv)
+    sessions, warnings, _ = checkpoint.read_checkpoint(cp)
+    assert warnings == []
+    assert [s["session_id"] for s in sessions] == ["r1-prose", "r1-conv"]
+
+    # Resume with a failing warmup: fail closed before rest sessions.
+    calls = {"resume": 0}
+
+    async def failing_resume_warmup(endpoint, model, messages, **kw):
+        calls["resume"] += 1
+        if kw.get("prompt_id") == "resume-warmup":
+            class _Failed:
+                ok = False
+                error = "mock warmup failure"
+            return _Failed()
+        return await real_stream(endpoint, model, messages, **kw)
+
+    monkeypatch.setattr(growing, "stream_chat", failing_resume_warmup)
+    with pytest.raises(SystemExit) as exc:
+        main(argv + ["--resume"])
+    assert "resume warmup failed" in str(exc.value)
+    assert calls["resume"] == 1
+    assert not out.exists()
+    sessions_after, warnings_after, _ = checkpoint.read_checkpoint(cp)
+    assert warnings_after == []
+    assert len(sessions_after) == 2
+
+    # A later resume with a successful warmup proceeds as before.
+    monkeypatch.setattr(growing, "stream_chat", real_stream)
+    main(argv + ["--resume"])
+    doc = json.loads(out.read_text(encoding="utf-8"))
+    assert validate_smart_run(doc) == []
+    assert len(doc["sessions"]) == 4
+

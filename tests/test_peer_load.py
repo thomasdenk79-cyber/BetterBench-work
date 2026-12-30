@@ -81,6 +81,12 @@ def test_two_mock_servers_known_rate_and_per_target_contribution(server):
     assert sum(c["output_tps_common_wall"]
                for c in summary["target_contributions"]) == pytest.approx(
                    summary["agg_output_tps"])
+    # Known Flake: the ratio assertion below depends on the real
+    # common_wall_ms measured with time.sleep under suite load; it passed
+    # isolated and in repeated runs but can dip under heavy parallel load on a
+    # slow box. The E2E test (test_smart_run_e2e.py) is NOT affected (it uses
+    # no wall-clock thresholds). Kept as-is for mock-rate coverage; no flaky
+    # pytest plugin is configured in this repo.
     # Known mock rate: 8 tokens over ~85 ms per request; per-request decode
     # rate is ~100 tok/s and the parallel aggregate is clearly above a single
     # request rate.
@@ -88,6 +94,11 @@ def test_two_mock_servers_known_rate_and_per_target_contribution(server):
         1000.0 * 8 / 80.0)
     assert summary["agg_output_tps"] > 1.3 * summary[
         "engine_mean_single_request_rate_tps"]
+    # Coarse scaling screen must name its definition and point to the
+    # authoritative assess_scaling gate.
+    assert "assess_scaling" in summary["scaling"]["definition"]
+    assert "NOT the authoritative scaling gate" in summary["scaling_definition"]
+    assert "assess_scaling" in summary["scaling"]["statement"]
     assert all(r["decode_tps"] is not None for r in doc["requests"])
 
 

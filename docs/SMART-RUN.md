@@ -177,14 +177,38 @@ planner.
 - `queue_slots` models max-queue and is not inferred: before a real Ada peer
   run, `--max-queue 2` must be supplied explicitly as `queue_slots: 2` in the
   target, otherwise the queueing check sees only running slots.
+- `summary.scaling.allowed`, `summary.scaling.statement` and
+  `run.scaling_allowed` are only a **coarse queueing screen**
+  (`client_count <= summed running slots`), not an authorized scaling verdict.
+  The authoritative gate is `assess_scaling()` (same `pair_id`, stage, valid
+  cells, slot rule, `template_sha256` and `parameters`). The definition travels
+  in `summary.scaling.definition`, `summary.scaling_definition` and
+  `run.scaling_definition`; field names stay unchanged for compatibility.
 - BBA-11 evidence so far is mock-only; real two-host/GPU runs are still open
   and peer execution belongs to the Task 107/108 gate.
 
 ## Limits
 
-- Mock-only tests (`tests/test_smart_run_e2e.py`) prove the chain wiring,
-  checkpoint resume and validator; they are no GPU measurement and no
-  acceptance result.
+- **Mock boundary (BBA-13).** The mock end-to-end chain
+  (`tests/test_smart_run_e2e.py`) proves wiring, checkpoint resume, identity
+  gates, validation and the deterministic mock projection without a GPU. It is
+  **not** a GPU measurement, **not** a warm proof (no real engine instance ID
+  `pid:<pid>@<start>` in the mock), **not** a cache-reuse proof on a persistent
+  server (determinism is tested with two fresh server instances; the same seed
+  on the same server process would give real S1 cache hits /
+  `anomaly_s1_prefix_reuse`), and **not** an acceptance result. Open gates
+  before acceptance: G1, G2b, G2, engine instance ID, load/IO path,
+  `attempt_index`/cascade.
+- The E2E test proves the structural resume chain (fresh warmup request,
+  remaining sessions, identity gates). A real process kill (SIGKILL) and a real
+  server-side warmup failure are mock limits, not a full recovery proof; the
+  failed resume warmup path is fail-closed via a simulated failure and aborts
+  before any resumed session.
+- Resume warmup visibility: a successful resume warmup does not set
+  `engine_state` or `thermal_label` (no new schema fields were invented);
+  those fields still come from adapter evidence (`unknown` /
+  `unknown thermal state` without it). A failed resume warmup aborts the run
+  (`resume warmup failed`) instead of producing cells.
 - Open before the first acceptance smart-run: `attempt_index` is still hard
   coded to `0`; the cascade/repeat-session path with a new nonce (BBA-4) is not
   implemented yet and needs its own gate decision.

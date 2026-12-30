@@ -315,12 +315,22 @@ def _rate_column(stage_index: int) -> str:
     return COLD_COLUMN if stage_index == 0 else INCREMENTAL_COLUMN
 
 
+class ResumeWarmupFailed(RuntimeError):
+    """Raised when the mandatory fresh warmup after resume did not succeed."""
+
+
 async def _resume_warmup(endpoint: str, model: str, *,
                          temperature: float, top_p: float, top_k: int | None,
                          seed: int | None, timeout: float,
                          api_key: str | None, extra_body: dict | None,
                          rng: random.Random, log=None) -> None:
-    """Fresh warmup request after a resumed run (BBA-6)."""
+    """Fresh warmup request after a resumed run (BBA-6).
+
+    Fail-closed: the success criterion is ``result.ok`` exactly like the
+    calibration warmup path.  A failed resume warmup aborts before any
+    resumed cell is measured; no acceptance cell may come from a run whose
+    warmup did not succeed.
+    """
     w_nonce = make_nonce(rng)
     body = (f"{format_nonce_tag(w_nonce)}Warmup after resume.\n\n"
             "Reply with the single word: ok.")
@@ -330,9 +340,12 @@ async def _resume_warmup(endpoint: str, model: str, *,
         seed=seed, category="warmup", prompt_id="resume-warmup",
         extra_body=extra_body, timeout=timeout, api_key=api_key,
     )
+    state = "ok" if result.ok else f"failed: {result.error}"
     if log:
-        state = "ok" if result.ok else f"failed: {result.error}"
         log(f"[smart-run] resume warmup {state}")
+    if not result.ok:
+        raise ResumeWarmupFailed(
+            f"resume warmup failed: {result.error or 'unknown error'}")
 
 
 async def run_growing(endpoint: str, model: str, stages: list[int],

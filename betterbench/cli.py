@@ -522,8 +522,8 @@ def _load_profile_arg(value):
 
 def cmd_smart_run(args):
     from .growing import (
-        CATEGORY_TASKS, canonical_engine_instance_id, parse_stage_tokens,
-        smart_run,
+        CATEGORY_TASKS, ResumeWarmupFailed, canonical_engine_instance_id,
+        parse_stage_tokens, smart_run,
     )
     from . import calibrate, checkpoint as checkpoint_mod
     if args.engine_instance_id not in (None, "unknown"):
@@ -605,7 +605,7 @@ def cmd_smart_run(args):
             resume=args.resume,
             measure_client_overhead=args.measure_client_overhead,
         ))
-    except checkpoint_mod.ResumeRefused as e:
+    except (checkpoint_mod.ResumeRefused, ResumeWarmupFailed) as e:
         sys.exit(str(e))
     doc["run"]["calibration"] = cal
     for issue in validate_smart_run(doc):
