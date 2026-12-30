@@ -23,6 +23,7 @@ from .html_report import render_html
 from .report import (build_measurement, render_ab_markdown, render_markdown,
                      sample_gate)
 from .schema_check import validate_results
+from .server_adapter import validate_server_adapter
 from .runner import (abba_ab, concurrency_sweep, paired_ab, prefill_sweep,
                      single_stream)
 from .multiturn import cache_sweep, multiturn_descriptor
@@ -188,6 +189,39 @@ def _resolve_out(explicit: str | None, model: str, name: str | None, fname: str)
     return p
 
 
+# Top-level keys only a server-adapter/1 document (Stufe-B design, section
+# 1.2) uses. The legacy flat --server-meta format (host, power_limit,
+# basalt_bench, ...) has none of them, so a file carrying one of these keys
+# is an adapter attempt and is validated strictly instead of being passed
+# through silently.
+_SERVER_ADAPTER_MARKERS = frozenset({
+    "schema", "captured_at", "cell", "guest", "gpus", "warm", "engine",
+    "engine_fields",
+})
+
+
+def _load_server_meta(path):
+    """Load a ``--server-meta`` JSON file.
+
+    Legacy flat objects pass through unchanged for the machine block.  A
+    server-adapter/1 document is checked with ``validate_server_adapter``
+    (``null`` only with a ``missing[]`` entry, never silently repaired);
+    any issue aborts the run before measuring, listing every reason.
+    """
+    try:
+        data = json.loads(Path(path).read_text())
+    except (OSError, json.JSONDecodeError) as e:
+        sys.exit(f"--server-meta: {e}")
+    if not isinstance(data, dict):
+        sys.exit("--server-meta JSON must be an object")
+    if _SERVER_ADAPTER_MARKERS & data.keys():
+        issues = validate_server_adapter(data)
+        if issues:
+            sys.exit("--server-meta: invalid server-adapter/1: "
+                     + "; ".join(issues))
+    return data
+
+
 def cmd_run(args):
     # --passes wins over the config file; --quick only fills in what wasn't asked
     # for explicitly, so `--quick --warmup 3` keeps the 3 warmups you asked for.
@@ -250,12 +284,7 @@ def cmd_run(args):
 
     server_meta = {}
     if getattr(args, "server_meta", None):
-        try:
-            server_meta = json.loads(Path(args.server_meta).read_text())
-            if not isinstance(server_meta, dict):
-                sys.exit("--server-meta JSON must be an object")
-        except (OSError, json.JSONDecodeError) as e:
-            sys.exit(f"--server-meta: {e}")
+        server_meta = _load_server_meta(args.server_meta)
 
     results = {
         "schema": RESULTS_SCHEMA,
