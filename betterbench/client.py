@@ -76,6 +76,10 @@ EXACT_REASONING_SOURCE = "usage.completion_tokens_details.reasoning_tokens"
 # what it actually measures is the client parsing a burst of messages that came
 # off the socket together.
 DELIVERY_GAP_MS = 1.0
+# Measurement grouping uses only a tiny parse/fusion epsilon so real sub-ms
+# updates (e.g. 0.4 ms) survive; DELIVERY_GAP_MS remains the legacy display
+# grouping used by old callers/tests.
+DELIVERY_FUSION_GAP_MS = 0.1
 
 # Optional server-side prompt counting, cached per endpoint/model and
 # authentication session. The historical _TOKENIZE_CACHE name covers both
@@ -107,22 +111,32 @@ def _sanitize_error(text, limit: int = 300) -> str:
     return text[:limit]
 
 
-def delivery_gaps(gaps_ms: list[float]) -> list[float]:
-    """Gaps between deliveries, from the gaps between SSE messages.
+def delivery_gaps(gaps_ms: list[float], *,
+                  threshold_ms: float = DELIVERY_GAP_MS) -> list[float]:
+    """Legacy grouping (default 1 ms) of SSE message gaps into deliveries.
 
-    Messages less than DELIVERY_GAP_MS after the previous one join its
-    delivery. Each returned gap runs from the start of one delivery to the
-    start of the next, so the series still sums to the same wall time. A stream
-    with no bursts comes back unchanged.
+    Each returned gap runs from the start of one delivery to the start of the
+    next, so the series still sums to the same wall time. Legacy display only;
+    measurement uses ``measured_delivery_gaps`` and raw gaps are retained.
     """
     out: list[float] = []
     acc = 0.0
     for g in gaps_ms:
         acc += g
-        if g >= DELIVERY_GAP_MS:
+        if g >= threshold_ms:
             out.append(acc)
             acc = 0.0
     return out
+
+
+def raw_delivery_gaps(gaps_ms: list[float]) -> list[float]:
+    """Raw update gaps unchanged, preserving real sub-ms values and zeros."""
+    return list(gaps_ms)
+
+
+def measured_delivery_gaps(gaps_ms: list[float]) -> list[float]:
+    """Measurement grouping with only the tiny parse/fusion epsilon."""
+    return delivery_gaps(gaps_ms, threshold_ms=DELIVERY_FUSION_GAP_MS)
 
 
 # Servers expose the thinking phase one of two ways: a separate delta field
@@ -367,6 +381,8 @@ class RunResult:
     token_evidence: dict | None = None
     channel_counts: dict | None = None
     validation_issues: list[str] = field(default_factory=list)
+    raw_delivery_gaps_ms: list[float] = field(default_factory=list)
+    update_count: int = 0
     # v4 stream status (M04): one terminal status plus partial evidence.
     terminal_status: str | None = None
     completed: bool | None = None
@@ -387,8 +403,8 @@ class RunResult:
         also stays out of `as_dict()`, so results.json carries the measured
         series once rather than twice.
         """
-        return (delivery_gaps(self.update_gaps_ms) if self.chunking == "per_token"
-                else [])
+        return (raw_delivery_gaps(self.update_gaps_ms)
+                if self.chunking == "per_token" else [])
 
     def as_dict(self) -> dict:
         d = dict(self.__dict__)
@@ -524,14 +540,17 @@ def _finalize(res: RunResult, tl: _Timeline, t0: float, t_end: float,
     # The measured series: wall-clock time between stream updates. Never derived.
     res.update_gaps_ms = [(chunk_times[i] - chunk_times[i - 1]) * 1000.0
                           for i in range(1, len(chunk_times))]
+    res.raw_delivery_gaps_ms = list(res.update_gaps_ms)
+    res.update_count = len(chunk_times)
 
     # Validated output count: observed zero stays zero; invalid/missing stays
     # None. Chunks/updates are never substituted for tokens.
     comp = res.completion_tokens if res.completion_tokens is not None else 0
-    # Classify on deliveries, not SSE messages: a burst of single-token
-    # messages that arrived together is several tokens per update.
-    n_deliveries = res.n_chunks - (len(res.update_gaps_ms)
-                                   - len(delivery_gaps(res.update_gaps_ms)))
+    # Classify on measured deliveries (fusion epsilon only) so real sub-ms
+    # updates are retained, unlike the legacy 1-ms display grouping.
+    n_deliveries = res.n_chunks - (
+        len(res.update_gaps_ms)
+        - len(measured_delivery_gaps(res.update_gaps_ms)))
     _valid = (res.completion_tokens
               if res.completion_tokens is not None
               and res.completion_tokens > 0 else None)

@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import numpy as np
 
-from .client import classify_chunking, delivery_gaps
+from .client import (classify_chunking, delivery_gaps,
+                     measured_delivery_gaps, raw_delivery_gaps)
 from .metrics import (Dist, enough_samples_for_percentile, itl_to_rate_samples,
                       summarize, tpot_ms, tpot_samples)
 
@@ -29,23 +30,27 @@ def run_gaps_ms(r: dict) -> list[float]:
     return list(itl)
 
 
-def run_delivery_gaps(r: dict) -> list[float]:
-    """Gaps between deliveries: SSE messages that arrived together merged.
+def run_raw_gaps_ms(r: dict) -> list[float]:
+    """Raw per-update gaps including real sub-ms values and zeros."""
+    return run_gaps_ms(r)
 
-    Derived from the stored message gaps at render time, so results recorded
-    before deliveries existed re-render with the same rule as fresh ones.
+
+def run_delivery_gaps(r: dict) -> list[float]:
+    """Measured delivery gaps: only tiny parse/fusion gaps are grouped.
+
+    Separate from the legacy 1-ms ``delivery_gaps`` display transform so a
+    0.4 ms update remains a real update in reports.
     """
-    return delivery_gaps(run_gaps_ms(r))
+    return measured_delivery_gaps(run_gaps_ms(r))
 
 
 def run_deliveries(r: dict) -> int:
-    """How many separate deliveries the run's stream arrived in: the message
-    count less every message that joined the delivery before it."""
+    """How many measured deliveries the run's stream arrived in."""
     gaps = run_gaps_ms(r)
     n = r.get("n_chunks")
     if not n:
-        return len(delivery_gaps(gaps)) + 1 if gaps else 0
-    return n - (len(gaps) - len(delivery_gaps(gaps)))
+        return len(measured_delivery_gaps(gaps)) + 1 if gaps else 0
+    return n - (len(gaps) - len(measured_delivery_gaps(gaps)))
 
 
 def run_chunking(r: dict) -> str:

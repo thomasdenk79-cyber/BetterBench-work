@@ -9,6 +9,7 @@ import statistics
 import pytest
 
 from betterbench.client import (DELIVERY_GAP_MS, classify_chunking, delivery_gaps,
+                                measured_delivery_gaps, raw_delivery_gaps,
                                 stream_chat_sync)
 
 MSGS = [{"role": "user", "content": "hello"}]
@@ -120,3 +121,34 @@ def test_single_token_messages_sent_in_bursts_are_batched(server):
     assert r.tokens_per_update == pytest.approx(3.0, rel=0.1)
     assert r.itl_ms == []
     assert min(delivery_gaps(r.update_gaps_ms)) >= DELIVERY_GAP_MS
+
+
+def test_raw_and_measured_gaps_keep_sub_ms_updates():
+    gaps = [0.4, 0.4, 0.4, 0.4]
+    assert raw_delivery_gaps(gaps) == gaps
+    assert measured_delivery_gaps(gaps) == pytest.approx(gaps)
+    assert delivery_gaps(gaps) == []                # legacy 1 ms grouping only
+
+
+def test_sub_ms_stream_updates_are_retained_with_native_itl(server):
+    base = server(ttft_ms=5.0, itl_ms=0.4, tokens=30)
+    r = _run(base, max_tokens=30)
+    assert r.n_chunks == 30
+    assert len(r.update_gaps_ms) == 29
+    assert r.raw_delivery_gaps_ms == r.update_gaps_ms
+    assert r.update_count == 30
+    assert r.chunking == "per_token"
+    assert r.decode_tps is not None
+    assert len(r.itl_ms) == 29
+    assert statistics.median(r.itl_ms) > 0.2
+
+
+def test_fused_token_event_has_no_token_itl(server):
+    base = server(ttft_ms=5.0, itl_ms=5.0, tokens=40, tokens_per_chunk=4)
+    r = _run(base, max_tokens=40)
+    assert r.chunking == "batched" and r.itl_ms == []
+    from betterbench.report import single_rows
+    rec = r.as_dict()
+    rec["category"] = "prose"
+    row = single_rows({"single_stream": {"prose": [rec]}})[0]
+    assert row["itl_med"] is None and row["batched"] is True
