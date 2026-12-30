@@ -5,6 +5,8 @@ import json
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
 
+from .metrics import validate_conf
+
 REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 
 
@@ -128,6 +130,9 @@ class Config:
     def as_dict(self) -> dict:
         return asdict(self)
 
+    def __post_init__(self) -> None:
+        validate_conf(self.conf)
+
     @classmethod
     def load(cls, path: str | Path | None) -> "Config":
         cfg = cls()
@@ -139,4 +144,5 @@ class Config:
                 if k == "chat_template_kwargs" and v is not None and not isinstance(v, dict):
                     raise ValueError("chat_template_kwargs must be a JSON object or null")
                 setattr(cfg, k, v)
+            validate_conf(cfg.conf)
         return cfg

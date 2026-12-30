@@ -268,6 +268,41 @@ def test_t_crit_df1_95_exact_and_small_df_sample():
     assert abs(_t_crit(10, 0.95) - 2.2281388519649385) < 0.01
 
 
+def test_unsupported_confidence_is_rejected_not_defaulted():
+    from betterbench.metrics import (_t_crit, paired_compare,
+                                     paired_ci_halfwidth_pct,
+                                     required_pairs_for_mde)
+    a = [100.0, 101.0, 99.0, 102.0]
+    b = [101.0, 100.0, 100.0, 103.0]
+    for bad in (0.80, 0.999, float("nan"), float("inf"), True, "0.95"):
+        with pytest.raises(ValueError, match="unsupported confidence"):
+            paired_compare(a, b, conf=bad)
+        with pytest.raises(ValueError, match="unsupported confidence"):
+            _t_crit(1, bad)
+        with pytest.raises(ValueError, match="unsupported confidence"):
+            required_pairs_for_mde(0.1, 1.0, conf=bad)
+        with pytest.raises(ValueError, match="unsupported confidence"):
+            paired_ci_halfwidth_pct(a, b, conf=bad)
+    for good in (0.90, 0.95, 0.99):
+        assert paired_compare(a, b, conf=good).conf == good
+        assert _t_crit(1, good) == _t_crit(1, float(good))
+
+
+def test_invalid_confidence_rejected_in_config_and_cli(tmp_path):
+    import json
+    path = tmp_path / "bad.json"
+    path.write_text(json.dumps({"conf": 0.8}))
+    with pytest.raises(ValueError, match="unsupported confidence"):
+        Config.load(path)
+    with pytest.raises(ValueError, match="unsupported confidence"):
+        Config(conf=0.8)
+    from betterbench.cli import main
+    with pytest.raises(SystemExit, match="unsupported confidence"):
+        main(["ab", "--endpoint-a", "http://a.test/v1",
+              "--endpoint-b", "http://b.test/v1", "--model", "mock",
+              "--config", str(path), "--out", str(tmp_path / "out.json")])
+
+
 def test_abba_extended_rejects_implausible_ci_width_threshold(monkeypatch):
     from betterbench.runner import abba_ab_extended
     from betterbench.config import Config

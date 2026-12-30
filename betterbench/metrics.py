@@ -151,12 +151,13 @@ def _t_crit(df: int, conf: float) -> float:
     inaccurate for df==1 (e.g. 95%: ~9.71 instead of 12.706, making CIs ~24% too
     narrow) and still off by a few percent for df==2. Falls back to Cornish-Fisher
     for larger df / other confidence levels (<~1% error for df>=2 in practice)."""
+    conf = validate_conf(conf)
     if df <= 0:
         return float("inf")
     tbl = _T_CRIT_TABLE.get((df, conf))
     if tbl is not None:
         return tbl
-    z = {0.90: 1.6448536, 0.95: 1.9599640, 0.99: 2.5758293}.get(conf, 1.9599640)
+    z = {0.90: 1.6448536, 0.95: 1.9599640, 0.99: 2.5758293}[conf]
     g1 = (z**3 + z) / 4.0
     g2 = (5 * z**5 + 16 * z**3 + 3 * z) / 96.0
     g3 = (3 * z**7 + 19 * z**5 + 17 * z**3 - 15 * z) / 384.0
@@ -178,6 +179,7 @@ def paired_compare(
     honest way to resolve sub-few-percent effects. A paired-t interval is used
     (well-calibrated at small n) rather than a percentile bootstrap (which
     under-covers and can manufacture phantom significance)."""
+    conf = validate_conf(conf)
     a = np.asarray(a, dtype=float)
     b = np.asarray(b, dtype=float)
     n = min(a.size, b.size)
@@ -212,6 +214,21 @@ def paired_compare(
 # Power analysis / minimum detectable effect
 # --------------------------------------------------------------------------- #
 _Z = {0.90: 1.645, 0.95: 1.960, 0.99: 2.576}
+SUPPORTED_CONFIDENCE = tuple(_Z)
+
+
+def validate_conf(conf: float) -> float:
+    """Return a supported confidence level, or fail closed.
+
+    The t critical table and normal quantiles only cover 0.90/0.95/0.99;
+    silently substituting 0.95 for another value would mislabel every CI.
+    """
+    if (isinstance(conf, bool) or not isinstance(conf, (int, float))
+            or float(conf) not in SUPPORTED_CONFIDENCE):
+        raise ValueError(
+            f"unsupported confidence {conf!r}; expected one of "
+            f"{', '.join(f'{v:.2f}' for v in SUPPORTED_CONFIDENCE)}")
+    return float(conf)
 
 
 def required_pairs_for_mde(paired_cv: float, mde_pct: float, conf: float = 0.95,
@@ -219,7 +236,8 @@ def required_pairs_for_mde(paired_cv: float, mde_pct: float, conf: float = 0.95,
     """Approx number of interleaved pairs needed to detect an mde_pct effect,
     given the observed coefficient of variation of the *paired difference*.
     n ~= ((z_alpha + z_beta) * CV / effect)^2  (effect as a fraction)."""
-    z_a = _Z.get(conf, 1.96)
+    conf = validate_conf(conf)
+    z_a = _Z[conf]
     z_b = {0.80: 0.842, 0.90: 1.282, 0.95: 1.645}.get(power, 0.842)
     eff = mde_pct / 100.0
     if eff <= 0 or paired_cv <= 0:
@@ -231,6 +249,7 @@ def paired_ci_halfwidth_pct(a: Sequence[float], b: Sequence[float],
                             conf: float = 0.95) -> float:
     """Current half-width of the CI on the % difference — used by the
     sequential 'run until tight enough' stopping rule."""
+    conf = validate_conf(conf)
     a = np.asarray(a, float); b = np.asarray(b, float)
     n = min(a.size, b.size)
     if n < 2:

@@ -18,7 +18,7 @@ from .engine_fields import summarize_engine_fields
 from .hardening import (DETAILS, analyze_cold_warm, build_cold_block,
                         normalize_detail)
 from .machine import collect_machine
-from .metrics import paired_compare
+from .metrics import paired_compare, validate_conf
 from .atomic_io import _atomic_write
 from .html_report import render_html
 from .report import (build_measurement, render_ab_markdown, render_markdown,
@@ -73,10 +73,17 @@ def _json_object(value: str) -> dict:
 
 
 def _load(cfg_path, overrides: dict) -> Config:
-    cfg = Config.load(cfg_path)
+    try:
+        cfg = Config.load(cfg_path)
+    except ValueError as e:
+        sys.exit(str(e))
     for k, v in overrides.items():
         if v is not None and hasattr(cfg, k):
             setattr(cfg, k, v)
+    try:
+        validate_conf(cfg.conf)
+    except ValueError as e:
+        sys.exit(str(e))
     if cfg.reasoning_effort is not None and cfg.reasoning_effort not in REASONING_EFFORTS:
         sys.exit(f"reasoning_effort must be null or one of {', '.join(REASONING_EFFORTS)}")
     try:
