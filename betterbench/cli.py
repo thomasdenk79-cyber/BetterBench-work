@@ -24,7 +24,7 @@ from .report import (build_measurement, render_ab_markdown, render_markdown,
                      sample_gate)
 from .schema_check import validate_results
 from .server_adapter import validate_server_adapter
-from .runner import (abba_ab, concurrency_sweep, paired_ab, prefill_sweep,
+from .runner import (abba_ab, abba_ab_extended, concurrency_sweep, paired_ab, prefill_sweep,
                      single_stream)
 from .multiturn import cache_sweep, multiturn_descriptor
 from .prefill import prefill_descriptor
@@ -493,8 +493,14 @@ def cmd_ab(args):
     print(f"output: {out}")
     update.settle()                      # see cmd_run
     if getattr(args, "abba", False):
-        ab = asyncio.run(abba_ab(args.endpoint_a, args.endpoint_b, args.model,
-                                 corpus, cfg, api_key_a=key_a, api_key_b=key_b))
+        max_cycles = int(getattr(args, "abba_max_cycles", 1) or 1)
+        if max_cycles < 1 or max_cycles > 3:
+            raise SystemExit("--abba-max-cycles must be between 1 and 3")
+        ci_width_pct = getattr(args, "abba_ci_width_pct", None)
+        ab = asyncio.run(abba_ab_extended(
+            args.endpoint_a, args.endpoint_b, args.model,
+            corpus, cfg, api_key_a=key_a, api_key_b=key_b,
+            max_cycles=max_cycles, ci_width_pct=ci_width_pct))
     else:
         ab = asyncio.run(paired_ab(args.endpoint_a, args.endpoint_b, args.model,
                                    corpus, cfg, api_key_a=key_a, api_key_b=key_b))
@@ -732,6 +738,13 @@ def main(argv=None):
     ab.add_argument("--abba", action="store_true",
                     help="fixed-order ABBA A1/B1/B2/A2 blocks (four raw blocks) "
                          "instead of interleaved paired A/B")
+    ab.add_argument("--abba-max-cycles", type=int, default=1, metavar="N",
+                    help="BBA-12: run up to N full A1/B1/B2/A2 cycles (1..3, default 1). "
+                         "1 keeps current behavior. >1 stops early only when the pre-set "
+                         "CI over per-cycle B-A differences is narrow enough.")
+    ab.add_argument("--abba-ci-width-pct", type=float, default=None, metavar="PCT",
+                    help="BBA-12: CI width threshold in percentage points for early stop "
+                         "(default: target_mde_pct). Assumption: audit left threshold open.")
     ab_nonce = ab.add_mutually_exclusive_group()
     ab_nonce.add_argument("--unique-nonce", dest="unique_nonce", action="store_true",
                           default=None,
