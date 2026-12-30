@@ -220,3 +220,127 @@ def test_cli_smart_run_writes_valid_document(server, tmp_path):
     doc = json.loads(out.read_text())
     assert validate_smart_run(doc) == []
     assert doc["sessions"][0]["session_id"] == "r1-prose"
+
+
+def test_compact_like_filler_correction_stays_within_five_percent(server):
+    """BBA-3 review (A): 256 output tokens at a small stage must not push the
+    following stage beyond the 5 % context target; the observed chars/token
+    ratio corrects the next filler."""
+    base = server(ttft_ms=1.0, itl_ms=0.0, tokens=256,
+                  timings_tokens=True, prefix_cache=True)
+    doc = asyncio.run(run_growing(
+        base, "mock", [1024, 2048], ["prose"], replicates=1,
+        output_tokens=256, rng=random.Random(7)))
+    ms = _measurements(doc)
+    assert ms[0]["status"] == "ok"
+    assert abs(ms[0]["prompt_tokens"] - 1024) / 1024 <= 0.05
+    assert ms[1]["status"] == "ok"
+    assert abs(ms[1]["prompt_tokens"] - 2048) / 2048 <= 0.05
+    assert validate_smart_run(doc) == []
+
+
+def test_filler_correction_still_reports_context_off_target_when_server_differs(monkeypatch):
+    """BBA-3 review (A): if the server tokenizes unexpectedly, success is not
+    faked; the stage keeps context_off_target."""
+    from betterbench.client import RunResult
+
+    calls = {"n": 0}
+
+    async def fake(endpoint, model, messages, **kw):
+        calls["n"] += 1
+        pt = 1024 if calls["n"] == 1 else 2600
+        r = RunResult(
+            ok=True, prompt_tokens=pt, completion_tokens=256,
+            finish_reason="stop", ttft_ms=1.0, wall_ms=2.0,
+            timings={"cache_n": 0, "prompt_n": pt,
+                     "prompt_per_second": 1000.0,
+                     "predicted_n": 256, "predicted_ms": 0.0},
+        )
+        r.text = "x " * 256
+        return r
+
+    monkeypatch.setattr(growing, "stream_chat", fake)
+    doc = asyncio.run(run_growing(
+        "http://unused/v1", "mock", [1024, 2048], ["prose"], replicates=1,
+        output_tokens=256, rng=random.Random(1)))
+    ms = _measurements(doc)
+    assert ms[0]["status"] == "ok"
+    assert ms[1]["status"] == "context_off_target"
+    assert validate_smart_run(doc) == []
+
+
+def test_s1_cache_hit_is_marked_as_anomaly(server):
+    """BBA-3 review (B): S1 cache_n > 0 stays prefix_state unknown AND gets an
+    explicit anomaly status so a nonce/isolation defect is visible."""
+    base = server(ttft_ms=1.0, itl_ms=0.0, tokens=16,
+                  timings_tokens=True, prefix_cache=True, timings_cache_n=64)
+    doc = asyncio.run(run_growing(
+        base, "mock", [1024, 2048], ["prose"], replicates=1,
+        output_tokens=16, rng=random.Random(7)))
+    first = _measurements(doc)[0]
+    assert first["cache_n"] == 64
+    assert first["prefix_state"] == "unknown"
+    assert first["status"] == growing.S1_PREFIX_ANOMALY_STATUS
+    assert validate_smart_run(doc) == []
+
+
+def test_adapter_evidence_is_accepted_without_signature_break(server):
+    """BBA-3 review (C): BBA-4 adapter evidence can be passed as an optional
+    dict; without it the states stay unknown."""
+    base = server(ttft_ms=1.0, itl_ms=0.0, tokens=16,
+                  timings_tokens=True, prefix_cache=True)
+    doc = asyncio.run(run_growing(
+        base, "mock", [1024], ["prose"], replicates=1, output_tokens=16,
+        adapter_evidence={
+            "engine_instance_id": "pid-4242-start-20261230T101500Z",
+            "engine_state": "process_warm",
+            "storage_state": "verified_warm",
+        },
+        rng=random.Random(7)))
+    m = _measurements(doc)[0]
+    assert m["engine_instance_id"] == "pid-4242-start-20261230T101500Z"
+    assert m["engine_state"] == "process_warm"
+    assert m["storage_state"] == "verified_warm"
+    default_doc = _run(server)
+    dm = _measurements(default_doc)[0]
+    assert dm["engine_instance_id"] == "unknown"
+    assert dm["engine_state"] == "unknown"
+    assert dm["storage_state"] == "unknown"
+
+
+def test_cascade_cell_without_measurement_validates():
+    """BBA-3 review (C): a BBA-4 cascade cell marked
+    not_attempted_upstream_invalid is exempt from the measurement binding."""
+    doc = {
+        "schema": "smart-run/1",
+        "run": {"rc_fill": None},
+        "sessions": [{
+            "session_id": "r1-prose",
+            "measurements": [{
+                "session_id": "r1-prose", "replicate": 1, "category": "prose",
+                "stage": "1k", "target_context_tokens": 1024,
+                "peer_group": "solo", "client_count": 1,
+                "prompt_tokens": 1024, "delta_context_tokens": 1024,
+                "cache_n": 0, "prompt_n": 1024, "max_tokens": 16,
+                "completion_tokens": 16, "finish_reason": "stop",
+                "ttft_ms": 1.0, "wall_ms": 2.0,
+                "timings": {"cache_n": 0, "prompt_n": 1024,
+                            "prompt_per_second": 1000.0},
+                "start_monotonic_ms": 1.0, "end_monotonic_ms": 2.0,
+                "engine_instance_id": "unknown", "engine_state": "unknown",
+                "prefix_state": "cold", "storage_state": "unknown",
+                "status": "ok", "missing": [],
+            }],
+        }],
+        "cells": [
+            {"category": "prose", "stage": "1k", "target_context_tokens": 1024,
+             "replicate_count": 1, "rc_fill": "not_supplied_until_basalt_change",
+             "statuses": ["ok"]},
+            {"category": "prose", "stage": "4k", "target_context_tokens": 4096,
+             "replicate_count": 1, "rc_fill": "not_supplied_until_basalt_change",
+             "statuses": ["not_attempted_upstream_invalid"]},
+        ],
+    }
+    assert validate_smart_run(doc) == []
+    doc["cells"][1]["statuses"] = ["ok"]
+    assert any("has no measurement" in i for i in validate_smart_run(doc))

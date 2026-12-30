@@ -360,6 +360,8 @@ def main():
                     help="report prefix reuse in timings cache_n")
     ap.add_argument("--timings-cache-n", type=int, default=None)
     ap.add_argument("--timings-prompt-n", type=int, default=None)
+    ap.add_argument("--timings-prefill-tps", type=float, default=None,
+                    help="override prompt_per_second in the timings block")
     a = ap.parse_args()
     srv = ThreadingHTTPServer(("127.0.0.1", a.port),
                               make_handler(a.ttft_ms, a.itl_ms, a.tokens,
@@ -376,7 +378,8 @@ def main():
                                            timings_tokens=a.timings_tokens,
                                            timings_prefix_reuse=a.timings_prefix_reuse,
                                            timings_cache_n=a.timings_cache_n,
-                                           timings_prompt_n=a.timings_prompt_n))
+                                           timings_prompt_n=a.timings_prompt_n,
+                                           timings_prefill_tps=a.timings_prefill_tps))
     print(f"mock server on http://127.0.0.1:{a.port}  ttft={a.ttft_ms}ms itl={a.itl_ms}ms")
     srv.serve_forever()
 

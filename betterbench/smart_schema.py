@@ -243,6 +243,27 @@ def _check_nested_rc(obj: Any, path: str, issues: list[str], *,
             _active.discard(id(obj))
 
 
+NOT_ATTEMPTED_STATUS = "not_attempted_upstream_invalid"
+
+
+def _is_cascade_cell(cell: dict) -> bool:
+    """True when a cell is explicitly marked as skipped by an upstream failure.
+
+    BBA-4 cascade cells carry no measurement for the skipped stage; the status
+    (single ``status`` or the ``statuses`` aggregate list used by growing.py)
+    must name ``not_attempted_upstream_invalid`` and no other status may claim
+    a real result.
+    """
+    status = cell.get("status")
+    statuses = cell.get("statuses")
+    vals: list[Any] = []
+    if status is not None:
+        vals.append(status)
+    if isinstance(statuses, list):
+        vals.extend(statuses)
+    return bool(vals) and all(v == NOT_ATTEMPTED_STATUS for v in vals)
+
+
 def _check_cell(cell: Any, path: str, issues: list[str],
                 measurements_by_key: dict[tuple[Any, Any], list[dict]] | None = None
                 ) -> None:
@@ -295,10 +316,11 @@ def _check_cell(cell: Any, path: str, issues: list[str],
             and measurements_by_key is not None):
         matches = measurements_by_key.get((cat, stage))
         if not matches:
-            issues.append(
-                f"{path}: cell category/stage ({cat!r}, {stage!r}) has no "
-                f"measurement"
-            )
+            if not _is_cascade_cell(cell):
+                issues.append(
+                    f"{path}: cell category/stage ({cat!r}, {stage!r}) has no "
+                    f"measurement"
+                )
         elif "target_context_tokens" in cell:
             tgt = cell["target_context_tokens"]
             if not (_is_int(tgt) and tgt > 0):

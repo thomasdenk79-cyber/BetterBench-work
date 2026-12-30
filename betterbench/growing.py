@@ -44,6 +44,9 @@ GROWING_SOURCE_VERSION = 1
 CATEGORY_TEMPLATE_VERSION = 1
 INCREMENTAL_COLUMN = "incremental_prefill_tps"
 COLD_COLUMN = "prefill_tps"
+S1_PREFIX_ANOMALY_STATUS = "anomaly_s1_prefix_reuse"
+_ENGINE_STATES = ("first_after_load", "process_warm", "unknown")
+_STORAGE_STATES = ("verified_warm", "unverified", "unknown")
 
 # Short, versioned category tasks placed behind the filler in every stage's
 # user turn.  These are NOT parity fixtures; only their hash enters the
@@ -159,9 +162,45 @@ def prefix_state_for(stage_index: int, cache_n: int | None,
     return "not_reused"
 
 
+def _content_chars(messages: list[dict]) -> int:
+    return sum(len(str(m.get("content", ""))) for m in messages)
+
+
 def _approx_context_tokens(messages: list[dict]) -> int:
-    chars = sum(len(str(m.get("content", ""))) for m in messages)
-    return chars // _CHARS_PER_TOKEN
+    return _content_chars(messages) // _CHARS_PER_TOKEN
+
+
+def resolve_adapter_evidence(adapter_evidence: dict | None,
+                             engine_instance_id: str = "unknown",
+                             engine_state: str = "unknown",
+                             storage_state: str = "unknown") -> tuple[str, str, str]:
+    """Resolve BBA-4 adapter evidence into honest smart-run/1 state fields.
+
+    ``adapter_evidence=None`` keeps today's explicit defaults (all ``unknown``
+    unless the caller supplied one).  A future BBA-4 call site can pass the
+    server-adapter snapshot here without changing the signature: known keys are
+    ``engine_instance_id``, ``engine_state``, ``storage_state``; the instance id
+    may alternatively be supplied as ``pid`` plus ``start_time``/``started_at``.
+    Unrecognised or invalid states stay ``unknown`` rather than being invented.
+    """
+    if not isinstance(adapter_evidence, dict):
+        return engine_instance_id, engine_state, storage_state
+    ev = adapter_evidence
+    eid = ev.get("engine_instance_id")
+    if not isinstance(eid, str) or not eid.strip():
+        pid = ev.get("pid")
+        start = ev.get("start_time") or ev.get("started_at")
+        if pid is not None and isinstance(start, str) and start.strip():
+            eid = f"pid-{pid}-start-{start.strip()}"
+        else:
+            eid = engine_instance_id
+    est = ev.get("engine_state")
+    if est not in _ENGINE_STATES:
+        est = engine_state if engine_state in _ENGINE_STATES else "unknown"
+    sst = ev.get("storage_state")
+    if sst not in _STORAGE_STATES:
+        sst = storage_state if storage_state in _STORAGE_STATES else "unknown"
+    return eid, est, sst
 
 
 def _rate_column(stage_index: int) -> str:
@@ -180,6 +219,7 @@ async def run_growing(endpoint: str, model: str, stages: list[int],
                       engine_instance_id: str = "unknown",
                       engine_state: str = "unknown",
                       storage_state: str = "unknown",
+                      adapter_evidence: dict | None = None,
                       rng: random.Random | None = None,
                       log=None) -> dict:
     """Run the BBA-3 growing loop and return a ``smart-run/1`` document."""
@@ -200,6 +240,8 @@ async def run_growing(endpoint: str, model: str, stages: list[int],
     if len(set(labels)) != len(labels):
         raise ValueError("stage labels collide; choose distinct token counts")
 
+    engine_instance_id, engine_state, storage_state = resolve_adapter_evidence(
+        adapter_evidence, engine_instance_id, engine_state, storage_state)
     rng = rng or random.Random()
     doc = new_document()
     doc["run"] = {
@@ -235,24 +277,35 @@ async def run_growing(endpoint: str, model: str, stages: list[int],
             prev_prompt_actual: int | None = None
             last_answer_tokens = 0
             stopped: dict | None = None
+            # Observed characters per server token, bounded by a sane range;
+            # updated after every completed stage from the actual prompt_tokens
+            # so S2+ filler derives from the real token count rather than a
+            # fixed 4-chars/token guess (BBA-3 review (A)).
+            chars_per_token = float(_CHARS_PER_TOKEN)
 
             for stage_index, (target, label) in enumerate(
                     zip(parsed_stages, labels)):
-                if prev_prompt_actual is None:
+                if stage_index == 0:
                     existing = _approx_context_tokens(messages)
+                    need_tokens = target - existing
+                    filler_chars = max(0, int(round(need_tokens * _CHARS_PER_TOKEN)))
+                    prefix = format_nonce_tag(session_nonce)
                 else:
-                    existing = prev_prompt_actual + last_answer_tokens
-                need_tokens = target - existing
-                filler_chars = max(0, int(round(need_tokens * _CHARS_PER_TOKEN)))
+                    existing = _content_chars(messages) / chars_per_token
+                    need_tokens = target - existing
+                    task_overhead = len(task) + 2  # "\n\n" separator
+                    filler_chars = max(
+                        0, int(round(need_tokens * chars_per_token - task_overhead)))
+                    prefix = ""
                 filler = _filler(filler_chars, f"{session_nonce}-{stage_index}") \
                     if filler_chars else ""
-                prefix = format_nonce_tag(session_nonce) if stage_index == 0 else ""
                 body = f"{prefix}{filler}"
                 if body:
                     body = f"{body}\n\n{task}"
                 else:
                     body = task
                 messages.append({"role": "user", "content": body})
+                request_chars = _content_chars(messages)
 
                 start_ms = time.monotonic() * 1000.0
                 result = await stream_chat(
@@ -323,10 +376,19 @@ async def run_growing(endpoint: str, model: str, stages: list[int],
 
                 prefix_state = prefix_state_for(
                     stage_index, cache_n, prev_prompt_actual)
+                if prompt_tokens is not None and prompt_tokens > 0:
+                    observed = request_chars / prompt_tokens
+                    if 0.5 <= observed <= 20.0:
+                        chars_per_token = observed
                 status = "ok"
-                if (prompt_tokens is not None and target > 0
-                        and abs(prompt_tokens - target) / target
-                        > _CONTEXT_OFF_TARGET_LIMIT):
+                off_target = (prompt_tokens is not None and target > 0
+                              and abs(prompt_tokens - target) / target
+                              > _CONTEXT_OFF_TARGET_LIMIT)
+                if stage_index == 0 and cache_n is not None and cache_n > 0:
+                    # S1 must be prefix-cold; a non-zero cache_n is a real
+                    # isolation/nonce anomaly, not merely "no evidence".
+                    status = S1_PREFIX_ANOMALY_STATUS
+                elif off_target:
                     status = "context_off_target"
 
                 finish_reason = result.finish_reason
