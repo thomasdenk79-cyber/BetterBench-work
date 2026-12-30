@@ -534,13 +534,15 @@ def cmd_smart_run(args):
         _atomic_write(out, json.dumps(cal, indent=2))
         print(f"wrote {out}")
         return
+    run_timeout_s, timeout_source = calibrate.resolve_request_timeout_s(
+        profile=getattr(args, "profile_obj", None),
+        explicit=args.request_timeout_s, fallback=cfg.timeout_s)
     timeout_issues = calibrate.validate_request_timeout(
-        cfg.timeout_s, estimate, stages)
+        run_timeout_s, estimate, stages)
     if timeout_issues:
-        if estimate.get("status") == "ok":
-            sys.exit("; ".join(timeout_issues))
-        else:
-            print("warning: " + "; ".join(timeout_issues))
+        # Fail closed: neither an unverifiable estimate nor a missing profile
+        # timeout may start a measured run (BBA-5 "muss").
+        sys.exit("; ".join(timeout_issues))
     if args.max_minutes is not None:
         budget_issues = calibrate.check_max_minutes(estimate, args.max_minutes)
         if budget_issues:
@@ -554,7 +556,8 @@ def cmd_smart_run(args):
             peer_group=args.peer_group,
             temperature=0.0,
             top_p=cfg.top_p, top_k=cfg.top_k, seed=cfg.seed,
-            timeout=cfg.timeout_s, api_key=key,
+            timeout=run_timeout_s if run_timeout_s is not None else cfg.timeout_s,
+            api_key=key,
             extra_body=cfg.extra_body() or None,
             engine_instance_id=args.engine_instance_id,
             binary_sha256=args.binary_sha256,
@@ -797,6 +800,9 @@ def main(argv=None):
     sr.add_argument("--output-tokens", type=_positive_int, default=256)
     sr.add_argument("--profile", default=None,
                     help="profile label recorded in the document")
+    sr.add_argument("--request-timeout-s", type=float, default=None,
+                    help="contract override for smart_profile.request_timeout_s; "
+                         "checked against twice the longest expected TTFT")
     sr.add_argument("--peer-group", default="solo")
     sr.add_argument("--engine-instance-id", default="unknown")
     sr.add_argument("--binary-sha256", default=None,

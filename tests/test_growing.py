@@ -210,7 +210,7 @@ def test_context_off_target_status_when_actual_differs_over_5_percent(monkeypatc
 def test_cli_smart_run_writes_valid_document(server, tmp_path):
     from betterbench.cli import main
 
-    base = server(ttft_ms=1.0, itl_ms=0.0, tokens=16,
+    base = server(ttft_ms=1.0, itl_ms=1.0, tokens=16,
                   timings_tokens=True, prefix_cache=True)
     out = tmp_path / "smart.json"
     main(["smart-run", "--endpoint", base, "--model", "mock",

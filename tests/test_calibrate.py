@@ -198,3 +198,56 @@ def test_cli_calibrate_only_writes_estimate_without_sessions(server, tmp_path):
     assert by_stage["64k"]["extrapolated"] is True
     assert "sessions" not in data
     assert not (tmp_path / "measurements.jsonl").exists()
+
+
+def test_timeout_resolution_prefers_profile_contract():
+    class Profile:
+        request_timeout_s = 900.0
+
+    assert calibrate.resolve_request_timeout_s(
+        {"request_timeout_s": 600}, explicit=1.0, fallback=2.0) == (
+            600.0, "profile.request_timeout_s")
+    assert calibrate.resolve_request_timeout_s(
+        Profile(), explicit=1.0, fallback=2.0) == (
+            900.0, "profile.request_timeout_s")
+    assert calibrate.resolve_request_timeout_s(
+        "compact", explicit=42.0, fallback=2.0) == (
+            42.0, "--request-timeout-s")
+    assert calibrate.resolve_request_timeout_s(
+        "compact", fallback=2.0) == (2.0, "config.timeout_s")
+
+
+def test_cli_unavailable_estimate_aborts_before_run(server, tmp_path):
+    from betterbench.cli import main
+
+    base = server(ttft_ms=1.0, itl_ms=0.0, tokens=128)
+    out = tmp_path / "smart.json"
+    cp = tmp_path / "measurements.jsonl"
+    with pytest.raises(SystemExit) as exc:
+        main(["smart-run", "--endpoint", base, "--model", "mock",
+              "--stages", "1k", "--categories", "prose",
+              "--replicates", "1", "--output-tokens", "128",
+              "--out", str(out), "--checkpoint", str(cp),
+              "--no-update-check"])
+    assert "estimate_unavailable" in str(exc.value)
+    assert not out.exists()
+    assert not cp.exists()
+
+
+def test_cli_timeout_gate_uses_explicit_request_timeout(server, tmp_path):
+    from betterbench.cli import main
+
+    base = server(ttft_ms=10.0, itl_ms=1.0, tokens=128,
+                  timings_tokens=True, prefix_cache=True)
+    out = tmp_path / "smart.json"
+    cp = tmp_path / "measurements.jsonl"
+    with pytest.raises(SystemExit) as exc:
+        main(["smart-run", "--endpoint", base, "--model", "mock",
+              "--stages", "1k", "--categories", "prose",
+              "--replicates", "1", "--output-tokens", "128",
+              "--request-timeout-s", "0.001",
+              "--out", str(out), "--checkpoint", str(cp),
+              "--no-update-check"])
+    assert "must exceed twice" in str(exc.value)
+    assert not out.exists()
+    assert not cp.exists()

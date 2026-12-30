@@ -40,6 +40,18 @@ def profile_hash(profile) -> str | None:
     """Deterministic profile hash; ``None`` when no profile is supplied."""
     if profile is None:
         return None
+    # Contract with BBA-2 ``smart_profile.SmartProfile`` (without importing
+    # it): its ``as_dict()`` provides the canonical profile payload.  Iceman's
+    # module currently exposes no dedicated profile_hash field, so hashing the
+    # canonical JSON of that payload is the integration contract.
+    as_dict = getattr(profile, "as_dict", None)
+    if not isinstance(profile, (dict, str)) and callable(as_dict):
+        try:
+            converted = as_dict()
+        except Exception:
+            converted = None
+        if isinstance(converted, dict):
+            profile = converted
     if isinstance(profile, dict):
         explicit = profile.get("profile_hash")
         if isinstance(explicit, str) and explicit.strip():
@@ -121,16 +133,39 @@ def reset_checkpoint(path: str | Path) -> None:
         pass
 
 
+def _fsync_dir(directory: Path) -> None:
+    """Best-effort directory fsync so a newly created checkpoint entry is durable."""
+    try:
+        fd = os.open(str(directory), os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
 def append_session(path: str | Path, session: dict, identity: dict) -> None:
-    """Append one completed session as a single JSON line, flush + fsync."""
+    """Append one completed session as a single JSON line, flush + fsync.
+
+    When the checkpoint file is newly created, its directory entry is fsynced
+    once as well; otherwise a crash could lose the filename even though the
+    file data was fsynced, breaking the "crash costs at most the running
+    session" guarantee for session 1.
+    """
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
+    created = not p.exists()
     record = {"identity": identity, "session": session}
     line = json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n"
     with open(p, "a", encoding="utf-8") as f:
         f.write(line)
         f.flush()
         os.fsync(f.fileno())
+    if created:
+        _fsync_dir(p.parent)
 
 
 def read_checkpoint(path: str | Path) -> tuple[list[dict], list[str], dict | None]:

@@ -391,6 +391,40 @@ def longest_expected_ttft_s(estimate: dict, stages=None) -> float | None:
     return float(fixed_s) + max(targets) / float(prefill_tps)
 
 
+def resolve_request_timeout_s(profile=None, *, explicit: float | None = None,
+                              fallback: float | None = None
+                              ) -> tuple[float | None, str]:
+    """Resolve the timeout that is checked against expected TTFT (BBA-5).
+
+    Contract with BBA-2 ``smart_profile`` (Merge-Auflage): a profile mapping
+    or object exposing ``request_timeout_s`` is authoritative.  This branch
+    has no ``smart_profile`` module yet, so the field is read structurally
+    (dict key or attribute) instead of importing it.  Explicit CLI overrides
+    win only when the profile carries no timeout; the config fallback is the
+    last resort for label-only profiles.
+    """
+    if profile is not None:
+        value = (profile.get("request_timeout_s")
+                 if isinstance(profile, dict)
+                 else getattr(profile, "request_timeout_s", None))
+        if value is not None:
+            try:
+                return float(value), "profile.request_timeout_s"
+            except (TypeError, ValueError):
+                return None, "profile.request_timeout_s"
+    if explicit is not None:
+        try:
+            return float(explicit), "--request-timeout-s"
+        except (TypeError, ValueError):
+            return None, "--request-timeout-s"
+    if fallback is not None:
+        try:
+            return float(fallback), "config.timeout_s"
+        except (TypeError, ValueError):
+            return None, "config.timeout_s"
+    return None, "unset"
+
+
 def validate_request_timeout(timeout_s: float, estimate: dict, stages=None
                              ) -> list[str]:
     """Check ``request_timeout_s > 2 * longest expected TTFT``."""

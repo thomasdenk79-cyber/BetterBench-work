@@ -128,7 +128,7 @@ def test_append_uses_fsync_and_single_json_line(tmp_path, monkeypatch):
     monkeypatch.setattr(checkpoint.os, "fsync", spy)
     append_session(cp, {"session_id": "r1-prose", "measurements": []},
                    IDENTITY)
-    assert len(calls) == 1
+    assert len(calls) >= 1  # file fsync (+ directory fsync for a new file)
     raw = cp.read_text(encoding="utf-8")
     assert raw.endswith("\n") and raw.count("\n") == 1
     record = json.loads(raw)
@@ -204,3 +204,34 @@ def test_cli_resume_refuses_changed_sha_before_calibration(tmp_path):
               "--out", str(tmp_path / "smart.json"), "--no-update-check"])
     assert "differs" in str(exc.value)
     assert not (tmp_path / "smart.json").exists()
+
+
+def test_new_checkpoint_file_fsyncs_directory_once(monkeypatch, tmp_path):
+    import os as os_mod
+
+    cp = tmp_path / "measurements.jsonl"
+    calls = []
+    real_fsync = os_mod.fsync
+
+    def spy(fd):
+        calls.append(fd)
+        return real_fsync(fd)
+
+    monkeypatch.setattr(os_mod, "fsync", spy)
+    append_session(cp, {"session_id": "s1", "measurements": []}, IDENTITY)
+    first = len(calls)
+    append_session(cp, {"session_id": "s2", "measurements": []}, IDENTITY)
+    second = len(calls)
+    assert first >= 2          # file fsync + directory fsync
+    assert second == first + 1  # only file fsync on append to existing file
+
+
+def test_profile_hash_uses_as_dict_contract():
+    class Profile:
+        def as_dict(self):
+            return {"stages": [1024], "output_tokens": 16,
+                    "request_timeout_s": 600.0}
+
+    plain = Profile().as_dict()
+    assert (checkpoint.profile_hash(Profile())
+            == checkpoint.profile_hash(plain))
