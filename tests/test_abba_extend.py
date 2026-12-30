@@ -230,3 +230,56 @@ def test_cli_abba_max_cycles_1_keeps_legacy_shape(server, tmp_path):
     assert len(ab["blocks"]) == 4
     assert "extension" not in ab
     assert "cycles" not in ab
+
+
+def test_t_crit_df1_95_exact_and_small_df_sample():
+    # Blocking fix (Hy41 BBA-12): Cornish-Fisher gave df=1 95% ~9.71 (too narrow).
+    # Exact two-sided t critical values (reference: standard t table / scipy).
+    from betterbench.metrics import _t_crit
+    assert abs(_t_crit(1, 0.95) - 12.706204736432095) < 1e-9
+    assert abs(_t_crit(1, 0.90) - 6.313751514675041) < 1e-9
+    assert abs(_t_crit(1, 0.99) - 63.65674116287158) < 1e-9
+    # Stichprobe df=2,5 gegen Standardwerte (exakt tabelliert)
+    assert abs(_t_crit(2, 0.95) - 4.302652729911275) < 1e-9
+    assert abs(_t_crit(5, 0.95) - 2.5705818366147395) < 1e-9
+    # df=10 not in small table -> Cornish-Fisher fallback (known small error)
+    assert abs(_t_crit(10, 0.95) - 2.2281388519649385) < 0.01
+
+
+def test_abba_extended_rejects_implausible_ci_width_threshold(monkeypatch):
+    from betterbench.runner import abba_ab_extended
+    from betterbench.config import Config
+    from betterbench.corpus import Prompt
+    # >100 pp is meaningless (would almost always early-stop) => hard reject, no silent clamp.
+    with pytest.raises(ValueError, match="abba_ci_width_pct must be in"):
+        asyncio.run(abba_ab_extended(
+            "ea", "eb", "m", {"cat1": [_prompt()]},
+            Config(warmup=0, abba_repetitions=1), log=lambda *a: None,
+            max_cycles=2, ci_width_pct=101.0))
+    with pytest.raises(ValueError, match="abba_ci_width_pct must be in"):
+        asyncio.run(abba_ab_extended(
+            "ea", "eb", "m", {"cat1": [_prompt()]},
+            Config(warmup=0, abba_repetitions=1), log=lambda *a: None,
+            max_cycles=2, ci_width_pct=0.0))
+
+
+def test_abba_extended_early_stop_warning_contains_width_and_remaining(monkeypatch):
+    from betterbench.runner import abba_ab_extended
+    from betterbench.config import Config
+    from betterbench.corpus import Prompt
+    seq = [_fake_cycle(1.0), _fake_cycle(1.0), _fake_cycle(1.0)]
+    calls = {"n": 0}
+    async def fake_abba(*a, **k):
+        i = calls["n"]; calls["n"] += 1; return seq[i]
+    monkeypatch.setattr("betterbench.runner.abba_ab", fake_abba)
+    res = asyncio.run(abba_ab_extended(
+        "ea", "eb", "m", {"cat1": [_prompt()]},
+        Config(warmup=0, abba_repetitions=1, conf=0.95, target_mde_pct=5.0),
+        log=lambda *a: None, max_cycles=3))
+    assert res["extension"]["stopped_early"] is True
+    w = res["extension"]["early_stop_warning"]
+    assert w is not None
+    assert "2/3 cycles" in w
+    assert "1 planned cycles remaining" in w
+    assert "0 pp" in w or "CI width" in w
+    assert "no alpha correction" in w.lower() or "No alpha correction" in w

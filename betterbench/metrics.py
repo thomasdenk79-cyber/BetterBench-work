@@ -121,12 +121,42 @@ class PairedResult:
         return asdict(self)
 
 
+# Small exact table for small df where Cornish-Fisher is materially wrong
+# (df==1, 95%: Cornish-Fisher ~9.71 vs correct 12.706). Values are standard
+# two-sided t critical values t_{1-alpha/2, df}.
+_T_CRIT_TABLE: dict[tuple[int, float], float] = {
+    (1, 0.90): 6.313751514675041,
+    (1, 0.95): 12.706204736432095,
+    (1, 0.99): 63.65674116287158,
+    (2, 0.90): 2.919985580355516,
+    (2, 0.95): 4.302652729911275,
+    (2, 0.99): 9.924843200918285,
+    (3, 0.90): 2.3533634348018264,
+    (3, 0.95): 3.182446305284263,
+    (3, 0.99): 5.840909309733367,
+    (4, 0.90): 2.13184678133629,
+    (4, 0.95): 2.7764451051977987,
+    (4, 0.99): 4.60409487141553,
+    (5, 0.90): 2.0150483733330242,
+    (5, 0.95): 2.5705818366147395,
+    (5, 0.99): 4.032142983557536,
+}
+
+
 def _t_crit(df: int, conf: float) -> float:
-    """Two-sided t critical value, dependency-free (Cornish-Fisher expansion of
-    the normal quantile). Accurate to <1% for df>=2; exact-ish table not needed."""
-    z = {0.90: 1.6448536, 0.95: 1.9599640, 0.99: 2.5758293}.get(conf, 1.9599640)
+    """Two-sided t critical value.
+
+    Uses exact table values for small df (1..5) at common confidence levels,
+    because the Cornish-Fisher expansion of the normal quantile is materially
+    inaccurate for df==1 (e.g. 95%: ~9.71 instead of 12.706, making CIs ~24% too
+    narrow) and still off by a few percent for df==2. Falls back to Cornish-Fisher
+    for larger df / other confidence levels (<~1% error for df>=2 in practice)."""
     if df <= 0:
         return float("inf")
+    tbl = _T_CRIT_TABLE.get((df, conf))
+    if tbl is not None:
+        return tbl
+    z = {0.90: 1.6448536, 0.95: 1.9599640, 0.99: 2.5758293}.get(conf, 1.9599640)
     g1 = (z**3 + z) / 4.0
     g2 = (5 * z**5 + 16 * z**3 + 3 * z) / 96.0
     g3 = (3 * z**7 + 19 * z**5 + 17 * z**3 - 15 * z) / 384.0

@@ -698,6 +698,12 @@ async def abba_ab(endpoint_a: str, endpoint_b: str, model: str,
 # Assumption (audit left threshold open): "zu breit" means the pre-set t-CI over
 # per-cycle B-A differences is wider than target_mde_pct (smallest effect of interest).
 ABBA_CI_WIDTH_PCT_DEFAULT = None
+# Guard (Nemotron BBA-12 Zweitpruefung): a CI-width threshold above 100 pp
+# (percentage points of B-A percent difference) is not a usable stopping criterion
+# (e.g. 100 means "stop when CI spans 100 pp", which is almost always true).
+# Assumption (explicit): 100 pp is the hard upper bound; values above are rejected,
+# not silently clamped, so the operator sees the misconfiguration.
+ABBA_CI_WIDTH_PCT_MAX = 100.0
 
 
 def _abba_cycle_ci(pct_diffs: list[float], conf: float) -> dict | None:
@@ -784,21 +790,35 @@ def _aggregate_abba_cycles(cycles: list[dict], endpoint_a: str, endpoint_b: str,
             "stop_reason": stop_reason,
             "stopped_early": len(cycles) < planned,
             "ci_width_pct_threshold": threshold,
+            "ci_width_threshold_note": (
+                "threshold is an MDE assumption (smallest effect of interest), not a derived bound; "
+                "default falls back to cfg.target_mde_pct when no explicit threshold is set."
+            ),
             "ci_width_pct_observed": (ci["ci_width_pct"] if ci else None),
+            "early_stop_warning": (
+                (
+                    f"Early stop at CI width {ci['ci_width_pct']:.4g} pp after {len(cycles)}/{planned} cycles "
+                    f"({planned - len(cycles)} planned cycles remaining); threshold {threshold} pp. "
+                    f"Multiple looks apply; no alpha correction — significance descriptive only."
+                ) if (len(cycles) < planned and ci is not None) else None
+            ),
             "conf": conf,
             "multiple_testing_note": (
                 "Multiple looks / optional early stopping: cycles were evaluated "
                 "sequentially against a pre-set CI-width threshold. "
                 "Significance is reported only when the full pre-planned cycle count "
-                "was executed (significance_eligible=true). Do not treat an early-stopped "
-                "narrow CI as confirmatory significance."
+                "was executed (significance_eligible=true). The decision to run a 3rd cycle "
+                "is data-dependent (after looking at cycle 2), so no alpha correction is "
+                "applied and significance is descriptive only, not confirmatory. "
+                "Do not treat an early-stopped narrow CI as confirmatory significance."
             ),
             "statistics_unit": (
                 "B-A percent difference per full ABBA cycle (A1/B1/B2/A2), not per request"
             ),
             "ci_method": (
-                "two-sided t-interval over per-cycle pct_diff using dependency-free _t_crit; "
-                "assumption (audit left method open). _t_crit Cornish-Fisher is rough for df=1 (2 cycles)."
+                "two-sided t-interval over per-cycle pct_diff using dependency-free _t_crit "
+                "(exact table for df<=5/common conf; Cornish-Fisher fallback otherwise); "
+                "assumption (audit left method open). df=1 (2 cycles) uses exact t_{0.975,1}=12.706."
             ),
         },
         "server_gpu": None, "server_power": None,
@@ -831,6 +851,12 @@ async def abba_ab_extended(endpoint_a: str, endpoint_b: str, model: str,
         # Assumption (BBA-12): audit left threshold open; use target_mde_pct.
         threshold = cfg.target_mde_pct
     threshold = float(threshold)
+    if threshold <= 0 or threshold > ABBA_CI_WIDTH_PCT_MAX:
+        raise ValueError(
+            f"abba_ci_width_pct must be in (0, {ABBA_CI_WIDTH_PCT_MAX}] percentage points "
+            f"(got {threshold}); values > {ABBA_CI_WIDTH_PCT_MAX} make early stop meaningless. "
+            f"Assumption: threshold is an MDE-like width bound, not a permissive cap."
+        )
 
     if planned == 1:
         return await abba_ab(endpoint_a, endpoint_b, model, corpus, cfg,
@@ -858,6 +884,10 @@ async def abba_ab_extended(endpoint_a: str, endpoint_b: str, model: str,
         ci = _abba_cycle_ci([float(d) for d in diffs], cfg.conf)
         if ci is not None and ci["ci_width_pct"] <= threshold:
             stop_reason = "ci_narrow_enough"
+            remaining = planned - len(cycles)
+            log(f"[abba] early stop: CI width {ci['ci_width_pct']:.4g} pp <= threshold {threshold} pp "
+                f"after {len(cycles)}/{planned} cycles ({remaining} planned cycles remaining) "
+                f"— multiple looks apply, no alpha correction; significance is descriptive only.")
             break
 
     return _aggregate_abba_cycles(cycles, endpoint_a, endpoint_b, model,

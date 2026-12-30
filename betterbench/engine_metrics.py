@@ -117,7 +117,8 @@ def _slice_text(text: str, *, start_after: str | None = None, stop_before: str |
 
 
 def _is_covers_diagnostic(line: str) -> bool:
-    """Known page-cache capacity diagnostic shape (not a loader decision)."""
+    """UNCALIBRATED heuristic (no real O_DIRECT raw-log calibration; Kalibriersuche 2026-12-30 Null-Befund):
+    known page-cache capacity diagnostic shape (not a loader decision) by 'available covers' substring."""
     return "available covers" in line.lower()
 
 
@@ -237,7 +238,7 @@ def parse_load_evidence(
     elif has_direct:
         loader_path = "direct"
         if has_cache_diagnostic:
-            loader_path_reason = "O_DIRECT opens present; page-cache line is diagnostic (available-covers), not a buffered loader decision"
+            loader_path_reason = "O_DIRECT opens present; page-cache line is diagnostic (available-covers, UNCALIBRATED heuristic, no real O_DIRECT raw-log; Kalibriersuche 2026-12-30 Null-Befund), not a buffered loader decision"
     elif has_buffered_decision:
         loader_path = "buffered"
     else:
