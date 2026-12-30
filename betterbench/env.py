@@ -42,6 +42,86 @@ def fingerprint(endpoint: str, model: str, extra: dict | None = None) -> dict[st
     return fp
 
 
+def machine_block(cfg: dict | None = None, notes: dict | None = None) -> dict:
+    """Machine/setup block for ``--report-detail=full`` only.
+
+    Describes the machine BetterBench ran on (client), labelled as such.
+    Fields that cannot be read locally (RAM MT/s, scheduler, basalt-bench
+    version/commit, GPU topology) are None and listed under ``missing`` —
+    they are supplied via ``--note basalt_bench_version=…`` /
+    ``--note gpu_topology=…`` or not at all.  Server GPU/power are never
+    read here (client != server).
+    """
+    notes = notes or {}
+    cfg = cfg or {}
+    missing: list[str] = []
+    try:
+        uname = platform.uname()
+        uname_s = " ".join(x for x in (uname.system, uname.node, uname.release,
+                                       uname.version, uname.machine) if x)
+        kernel = uname.release
+    except Exception:
+        uname_s, kernel = None, None
+    os_name = None
+    try:
+        for line in Path("/etc/os-release").read_text().splitlines():
+            if line.startswith("PRETTY_NAME="):
+                os_name = line.split("=", 1)[1].strip().strip('"')
+                break
+    except OSError:
+        pass
+    cpu_model = ram_total = None
+    try:
+        for line in Path("/proc/cpuinfo").read_text().splitlines():
+            if line.startswith("model name") and not cpu_model:
+                cpu_model = line.split(":", 1)[1].strip()
+    except OSError:
+        pass
+    try:
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            if line.startswith("MemTotal:"):
+                ram_total = int(line.split()[1]) * 1024
+                break
+    except (OSError, ValueError, IndexError):
+        pass
+    virt = None
+    try:
+        product = Path("/sys/class/dmi/id/product_name").read_text().strip()
+        if any(k in product for k in ("VMware", "KVM", "VirtualBox",
+                                      "QEMU", "Microsoft")):
+            virt = f"VM ({product})"
+        else:
+            virt = "unknown (DMI product: %s)" % product
+    except OSError:
+        virt = "unknown (no DMI)"
+    block = {
+        "scope": "client_machine",
+        "uname": uname_s,
+        "kernel": kernel,
+        "os": os_name or platform.platform(),
+        "cpu_model": cpu_model,
+        "ram_total_bytes": ram_total,
+        "ram_mt_s": None,
+        "scheduler": None,
+        "virtualization": virt,
+        "gpu_topology": notes.get("gpu_topology"),
+        "betterbench_version": None,   # filled by the CLI
+        "betterbench_commit": None,    # filled by the CLI
+        "basalt_bench_version": notes.get("basalt_bench_version"),
+        "basalt_bench_commit": notes.get("basalt_bench_commit"),
+        "pool_workers": (cfg.get("concurrency_levels")
+                         if isinstance(cfg, dict) else None),
+    }
+    for key, label in (("ram_mt_s", "ram_mt_s"), ("scheduler", "scheduler"),
+                       ("gpu_topology", "gpu_topology"),
+                       ("basalt_bench_version", "basalt_bench_version"),
+                       ("basalt_bench_commit", "basalt_bench_commit")):
+        if block[key] is None:
+            missing.append(label)
+    block["missing"] = missing
+    return block
+
+
 def content_hash(obj) -> str:
     return hashlib.sha256(json.dumps(obj, sort_keys=True,
                                      default=str).encode()).hexdigest()[:16]

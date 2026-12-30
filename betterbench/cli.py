@@ -13,13 +13,14 @@ from .client import get_model_context, probe_endpoint
 from .config import REASONING_EFFORTS, Config
 from .corpus import load_corpus, order_corpus
 from .compat import build_compat
-from .env import corpus_content_hash, fingerprint
+from .env import corpus_content_hash, fingerprint, machine_block
 from .metrics import paired_compare
 from .html_report import render_html
 from .report import (build_measurement, render_ab_markdown, render_markdown,
                      sample_gate)
 from .schema_check import validate_results
-from .runner import concurrency_sweep, paired_ab, prefill_sweep, single_stream
+from .runner import (abba_ab, concurrency_sweep, paired_ab, prefill_sweep,
+                     single_stream)
 from .multiturn import cache_sweep, multiturn_descriptor
 from .prefill import prefill_descriptor
 from .runs import allocate_run_dir, betterbench_home, RUNS_SUBDIR
@@ -196,6 +197,8 @@ def cmd_run(args):
         "unique_nonce": args.unique_nonce,
         "prefill_cacheable": args.prefill_cacheable or None,
         "chat_template_kwargs": args.chat_template_kwargs,
+        "report_detail": getattr(args, "report_detail", None),
+        "system_sampling": (args.system_sampling if getattr(args, "system_sampling", None) is not None else None),
         **_phase_overrides(args),
     })
     phases = [name for name, field in PHASES.items() if getattr(cfg, field)]
@@ -294,9 +297,13 @@ def cmd_run(args):
     # one being measured.
     update.settle()
 
+    cold_samples: dict = {}
+    system_summaries: dict = {}
     if cfg.run_single_stream:
         results["single_stream"] = asyncio.run(
-            single_stream(args.endpoint, args.model, corpus, cfg, api_key=api_key))
+            single_stream(args.endpoint, args.model, corpus, cfg, api_key=api_key,
+                          cold=cold_samples,
+                          system_summaries=system_summaries))
     if cfg.run_prefill:
         results["prefill"] = asyncio.run(
             prefill_sweep(args.endpoint, args.model, cfg, max_ctx=max_ctx,
@@ -304,7 +311,41 @@ def cmd_run(args):
     if cfg.run_concurrency:
         results["concurrency"] = asyncio.run(
             concurrency_sweep(args.endpoint, args.model, corpus, cfg,
-                              max_ctx=max_ctx, api_key=api_key))
+                              max_ctx=max_ctx, api_key=api_key,
+                              system_summaries=system_summaries))
+    if cold_samples:
+        arc = next((s.get("arc_size_bytes_mean") for s in system_summaries.values()
+                    if isinstance(s, dict) and s.get("arc_size_bytes_mean")), None)
+        results["cold"] = {
+            "single_stream": cold_samples,
+            "warmup_per_category": cfg.warmup,
+            "warm_verified": cfg.warmup >= 2,
+            "cold_contaminated": cfg.warmup < 2,
+            "zfs_warm_verified": bool(arc) if arc is not None else None,
+            "definition": "cold = first request after start (before warmup); "
+                          "warm = measured runs after warmup >= 2",
+        }
+    if system_summaries:
+        results["system"] = {
+            "scope": "client_machine",
+            "single_stream_by_category": {k: v for k, v in system_summaries.items()
+                                          if not k.startswith("concurrency:")},
+            "phases": {k: v for k, v in system_summaries.items()
+                       if k.startswith("concurrency:")},
+            "gpu": {"status": "n/a (client≠server)"},
+            "pcie": {"status": "n/a (eGPU/TB)", "topology": None},
+        }
+    results["machine"] = machine_block(cfg.as_dict(), dict(args.note or []))
+    results["machine"]["betterbench_version"] = __version__
+    results["machine"]["betterbench_commit"] = results["env"].get("revision")
+    if getattr(args, "engine_log", None):
+        from .engine_metrics import load_engine_log
+        results["engine"] = load_engine_log(args.engine_log)
+    else:
+        results["engine"] = {"expert_vram_hit_rate": None,
+                             "ple_rowcache": {"fill": None, "hit": None,
+                                              "miss": None},
+                             "status": "nicht geliefert"}
     # Last: unlike the nonce'd phases, this one deliberately warms the server's
     # prefix cache, and it must not leave that warmth on anyone else's numbers.
     if cfg.run_cache:
@@ -331,13 +372,14 @@ def cmd_run(args):
 
 def cmd_report(args):
     results = json.loads(Path(args.results).read_text())
+    detail = getattr(args, "report_detail", None)
     if args.html:
         path = _html_path(args.results, args.out)
-        _atomic_write(path, render_html(results))
+        _atomic_write(path, render_html(results, detail=detail))
         print(f"wrote {path}")
         print(f"    file://{path.resolve()}")
         return
-    md = render_markdown(results)
+    md = render_markdown(results, detail=detail)
     if args.out:
         _atomic_write(args.out, md)
         print(f"wrote {args.out}")
@@ -368,8 +410,12 @@ def cmd_ab(args):
     out = _resolve_out(args.out, args.model, args.name, "ab.json")
     print(f"output: {out}")
     update.settle()                      # see cmd_run
-    ab = asyncio.run(paired_ab(args.endpoint_a, args.endpoint_b, args.model, corpus,
-                               cfg, api_key_a=key_a, api_key_b=key_b))
+    if getattr(args, "abba", False):
+        ab = asyncio.run(abba_ab(args.endpoint_a, args.endpoint_b, args.model,
+                                 corpus, cfg, api_key_a=key_a, api_key_b=key_b))
+    else:
+        ab = asyncio.run(paired_ab(args.endpoint_a, args.endpoint_b, args.model,
+                                   corpus, cfg, api_key_a=key_a, api_key_b=key_b))
     ab = {"schema": RESULTS_SCHEMA, "betterbench_version": __version__,
           "corpus_version": CORPUS_VERSION, "config": cfg.as_dict(),
           "env": env, **ab}
@@ -516,12 +562,29 @@ def main(argv=None):
     r.add_argument("--no-html", action="store_true",
                    help="skip the standalone HTML report (written beside --out by default)")
     r.add_argument("--html-out", help="path for the HTML report (default: --out with .html)")
+    r.add_argument("--report-detail", choices=["full", "standard", "compact"],
+                   default=None,
+                   help="report detail: full = machine/system/engine/cold-warm "
+                        "blocks, standard = core tables + cold/warm, "
+                        "compact = single + concurrency only (default standard)")
+    _sys = r.add_mutually_exclusive_group()
+    _sys.add_argument("--system-sampling", dest="system_sampling",
+                      action="store_true", default=None,
+                      help="sample client load/CPU/mem/swap/arc/io per phase")
+    _sys.add_argument("--no-system-sampling", dest="system_sampling",
+                      action="store_false", default=None)
+    r.add_argument("--engine-log",
+                   help="engine log file to parse expert-VRAM hit rate and "
+                        "PLE-RowCache fill/hit/miss from (else: nicht geliefert)")
     r.set_defaults(func=cmd_run)
 
     rep = sub.add_parser("report", help="render a results.json as markdown", parents=[common])
     rep.add_argument("results"); rep.add_argument("--out")
     rep.add_argument("--html", action="store_true",
                      help="render the standalone HTML report instead of markdown")
+    rep.add_argument("--report-detail", choices=["full", "standard", "compact"],
+                     default=None,
+                     help="override the run's report detail for this render")
     rep.set_defaults(func=cmd_report)
 
     ab = sub.add_parser("ab", help="interleaved paired A/B between two endpoints", parents=[common])
@@ -532,6 +595,9 @@ def main(argv=None):
     ab.add_argument("--max-pairs", type=int, default=200)
     ab.add_argument("--seed", type=int)
     ab.add_argument("--sampled", action="store_true", help="keep sampling (default greedy)")
+    ab.add_argument("--abba", action="store_true",
+                    help="fixed-order ABBA A1/B1/B2/A2 blocks (four raw blocks) "
+                         "instead of interleaved paired A/B")
     ab_nonce = ab.add_mutually_exclusive_group()
     ab_nonce.add_argument("--unique-nonce", dest="unique_nonce", action="store_true",
                           default=None,

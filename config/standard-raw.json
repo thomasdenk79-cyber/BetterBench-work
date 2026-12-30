@@ -1,0 +1,21 @@
+{
+  "temperature": 0,
+  "top_p": 1,
+  "top_k": null,
+  "greedy": true,
+  "chat_template_kwargs": {
+    "enable_thinking": false
+  },
+  "warmup": 3,
+  "runs_per_category": 5,
+  "unique_nonce": false,
+  "run_single_stream": true,
+  "run_concurrency": false,
+  "run_prefill": false,
+  "system_sampling": true,
+  "report_detail": "full",
+  "weights": {
+    "raw": 1
+  },
+  "timeout_s": 1800
+}

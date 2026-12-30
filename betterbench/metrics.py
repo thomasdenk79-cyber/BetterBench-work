@@ -38,6 +38,7 @@ class Dist:
     low_1pct: float | None = None    # mean of worst 1% (rate-style metrics only)
     low_01pct: float | None = None   # mean of worst 0.1%
     iqr: float | None = None
+    p95: float | None = None        # 95th percentile (Stufe A: TTFT/TPOT/PP)
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -61,11 +62,29 @@ def summarize(samples: Sequence[float], rate_like: bool = False) -> Dist:
         stdev=stdev,
         cv=(stdev / mean) if mean else 0.0,
         iqr=q3 - q1,
+        p95=float(np.percentile(a, 95)),
     )
     if rate_like:
         d.low_1pct = _worst_tail_mean(a, 0.01)
         d.low_01pct = _worst_tail_mean(a, 0.001)
     return d
+
+
+def tpot_ms(decode_tps: float | None) -> float | None:
+    """Derived TPOT (ms/token) from a decode rate: ``1000 / decode_tps``.
+
+    Derived, never measured directly: the first token belongs to TTFT, so
+    ``decode_tps`` already excludes it.  Callers must label the result as
+    derived from ``decode_tps``.
+    """
+    if decode_tps is None or decode_tps <= 0:
+        return None
+    return 1000.0 / float(decode_tps)
+
+
+def tpot_samples(decode_tps_values: Sequence[float]) -> list[float]:
+    """Per-run TPOT samples from per-run decode rates (for p50/p95)."""
+    return [t for t in (tpot_ms(v) for v in decode_tps_values) if t is not None]
 
 
 def _worst_tail_mean(a: np.ndarray, frac: float) -> float:

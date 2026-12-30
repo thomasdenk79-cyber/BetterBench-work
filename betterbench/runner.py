@@ -77,22 +77,45 @@ async def _one(endpoint: str, model: str, p: Prompt, cfg: Config,
 # --------------------------------------------------------------------------- #
 async def single_stream(endpoint: str, model: str,
                         corpus: dict[str, list[Prompt]], cfg: Config,
-                        log=print, api_key: str | None = None) -> dict[str, list[dict]]:
+                        log=print, api_key: str | None = None,
+                        cold: dict | None = None,
+                        system_summaries: dict | None = None) -> dict[str, list[dict]]:
+    """Measured (warm) runs per category.
+
+    ``cold`` (optional mutable out-param) receives the *first* call per
+    category — the first request after start, before any warmup — as its
+    own sample; warm numbers never average it in.  ``system_summaries``
+    receives a client-machine sampler summary per category when
+    ``cfg.system_sampling`` is set.
+    """
+    from .sysmetrics import SystemSampler
+
     results: dict[str, list[dict]] = {}
     rng = random.Random()
     for cat, prompts in corpus.items():
         log(f"[single] {cat}: warmup {cfg.warmup} + {cfg.runs_per_category} runs")
+        sampler = (SystemSampler(cfg.system_sample_interval_s).start()
+                   if cfg.system_sampling else None)
+        first = True
         for i in range(cfg.warmup):
-            await _one(endpoint, model, prompts[i % len(prompts)], cfg, rng,
-                       api_key)
+            r = await _one(endpoint, model, prompts[i % len(prompts)], cfg, rng,
+                           api_key)
+            if first and cold is not None:
+                cold[cat] = r.as_dict()
+            first = False
         recs = []
         for i in range(cfg.runs_per_category):
             p = prompts[i % len(prompts)]
             r = await _one(endpoint, model, p, cfg, rng, api_key)
+            if first and cold is not None:
+                cold[cat] = r.as_dict()
+            first = False
             if not r.ok:
                 log(f"  ! {cat}/{p.id}: {r.error}")
             recs.append(r.as_dict())
         results[cat] = recs
+        if sampler is not None and system_summaries is not None:
+            system_summaries[cat] = sampler.stop()
     return results
 
 
@@ -102,13 +125,27 @@ async def single_stream(endpoint: str, model: str,
 async def concurrency_sweep(endpoint: str, model: str,
                             corpus: dict[str, list[Prompt]], cfg: Config,
                             log=print, max_ctx: int | None = None,
-                            api_key: str | None = None) -> list[dict]:
+                            api_key: str | None = None,
+                            system_summaries: dict | None = None) -> list[dict]:
+    """Concurrency sweep with optional auto-scaling.
+
+    With ``cfg.auto_concurrency_scale`` and a level-1 baseline,
+    ``concurrency_scale_levels`` are attempted only while scaling stays
+    good: after the last base level and after each scale level except the
+    last, ``aggregate_tps(level)/aggregate_tps(1)`` must be >=
+    ``concurrency_scale_min_efficiency`` (default 0.80), else the sweep
+    stops.  Without auto-scaling, exactly ``concurrency_levels`` run.
+    """
     # Blocking HTTP streams run one thread each (client.stream_chat ->
     # asyncio.to_thread), so the loop-owned executor must hold the whole
     # requested concurrency, not the CPU-sized default. asyncio.run() shuts
     # this loop's executor down after the sweep.
+    base_levels = list(cfg.concurrency_levels)
+    scale_levels = [l for l in cfg.concurrency_scale_levels if l not in base_levels]
+    auto = bool(cfg.auto_concurrency_scale and 1 in base_levels and scale_levels)
+    planned_levels = base_levels + (scale_levels if auto else [])
     asyncio.get_running_loop().set_default_executor(
-        ThreadPoolExecutor(max_workers=max(cfg.concurrency_levels, default=1)))
+        ThreadPoolExecutor(max_workers=max(planned_levels, default=1)))
     flat = [p for ps in corpus.values() for p in ps]
     rng = random.Random()
     out = []
@@ -119,7 +156,13 @@ async def concurrency_sweep(endpoint: str, model: str,
                 if multiturn and max_ctx is not None and need > max_ctx else None)
     if ctx_skip:
         log(f"[concurrency] skip multiturn sweep: {ctx_skip}")
-    for level in cfg.concurrency_levels:
+    # Gate points: the last base level and each scale level except the last.
+    # Below the efficiency threshold at a gate point, do not escalate.
+    gate_levels = set()
+    if auto:
+        gate_levels.add(base_levels[-1])
+        gate_levels.update(scale_levels[:-1])
+    for level in planned_levels:
         # Multiturn mode counts conversations, not requests: `level` sessions
         # converse at once, each advancing its own history sequentially. That
         # is what an agent fleet does to a prefix cache, and the pressure the
@@ -137,6 +180,9 @@ async def concurrency_sweep(endpoint: str, model: str,
                 "seed_ttft_ms": [], "replay_ttft_ms": [], "replay_hit_pct": [],
             })
             continue
+        from .sysmetrics import SystemSampler
+        _sampler = (SystemSampler(cfg.system_sample_interval_s).start()
+                    if cfg.system_sampling else None)
         log(f"[concurrency] level {level}: {n_tasks} "
             f"{'sessions' if multiturn else 'requests'}")
         sem = asyncio.Semaphore(level)
@@ -233,7 +279,24 @@ async def concurrency_sweep(endpoint: str, model: str,
                                    if r.ok and r.cached_tokens is not None
                                    and r.prompt_tokens],
             })
+        row["auto_scaled"] = bool(auto and level in scale_levels)
+        if _sampler is not None and system_summaries is not None:
+            system_summaries[f"concurrency:{level}"] = _sampler.stop()
         out.append(row)
+        if auto and level in gate_levels:
+            base_row = next((r for r in out if r["level"] == 1), None)
+            eff = (row["aggregate_tps"] / base_row["aggregate_tps"]
+                   if base_row and base_row.get("aggregate_tps") else None)
+            row["scaling_efficiency"] = eff
+            if eff is None or eff < cfg.concurrency_scale_min_efficiency:
+                log(f"[concurrency] auto-scale stop after level {level}: "
+                    f"scaling efficiency {eff} < "
+                    f"{cfg.concurrency_scale_min_efficiency} (vs C1) — "
+                    f"not escalating to {scale_levels}")
+                break
+            log(f"[concurrency] auto-scale gate passed at level {level}: "
+                f"scaling efficiency {eff:.2f} >= "
+                f"{cfg.concurrency_scale_min_efficiency}")
     return out
 
 
@@ -472,4 +535,140 @@ async def paired_ab(endpoint_a: str, endpoint_b: str, model: str,
         "paired_cv": paired_cv,
         "pairs_needed_for_mde": required_pairs_for_mde(paired_cv, cfg.target_mde_pct, cfg.conf),
         "raw": {"a_tps": a_tps, "b_tps": b_tps, "a_itl": a_itl, "b_itl": b_itl},
+    }
+
+
+# --------------------------------------------------------------------------- #
+# ABBA A1/B1/B2/A2 (fixed order, four raw blocks; interleaved A/B untouched)
+# --------------------------------------------------------------------------- #
+ABBA_ORDER: tuple[tuple[str, str], ...] = (
+    ("A1", "a"), ("B1", "b"), ("B2", "b"), ("A2", "a"))
+
+
+def _result_deliveries(r) -> int:
+    gaps = getattr(r, "update_gaps_ms", []) or []
+    n = getattr(r, "n_chunks", 0) or 0
+    if not n:
+        return len(delivery_gaps(gaps)) + 1 if gaps else 0
+    return n - (len(gaps) - len(delivery_gaps(gaps)))
+
+
+def summarize_abba_blocks(blocks: list[dict]) -> dict:
+    """Block medians + B−A / drift summary from raw block dicts.
+
+    Each block dict needs ``label``, ``side`` and ``decode_tps`` (raw list).
+    A/B medians are means of the two block medians; drift is A2−A1 / B2−B1
+    in percent.  Missing blocks yield None, never a fabricated value.
+    """
+    def med(label):
+        for b in blocks:
+            if b.get("label") == label and b.get("decode_tps"):
+                return float(np.median(b["decode_tps"]))
+        return None
+
+    a_vals = [v for v in (med("A1"), med("A2")) if v is not None]
+    b_vals = [v for v in (med("B1"), med("B2")) if v is not None]
+    a_med = sum(a_vals) / len(a_vals) if a_vals else None
+    b_med = sum(b_vals) / len(b_vals) if b_vals else None
+    return {
+        "a_med": a_med, "b_med": b_med,
+        "pct_diff": ((b_med / a_med - 1) * 100
+                     if a_med and b_med is not None else None),
+        "drift_a_pct": ((med("A2") / med("A1") - 1) * 100
+                        if med("A1") and med("A2") is not None else None),
+        "drift_b_pct": ((med("B2") / med("B1") - 1) * 100
+                        if med("B1") and med("B2") is not None else None),
+    }
+
+
+async def abba_ab(endpoint_a: str, endpoint_b: str, model: str,
+                  corpus: dict[str, list[Prompt]], cfg: Config,
+                  log=print, api_key_a: str | None = None,
+                  api_key_b: str | None = None) -> dict:
+    """Exactly four blocks in fixed order A1/B1/B2/A2.
+
+    Each block is ``cfg.abba_repetitions`` passes over the whole corpus on
+    one endpoint (warmup first, per endpoint).  No MDE stopping, no
+    interleaving: ABBA exists to expose order/drift, so the four raw
+    blocks are the result.
+    """
+    from .metrics import tpot_samples, summarize as _summ
+
+    flat = [p for ps in corpus.values() for p in ps]
+    rng = random.Random()
+    endpoints = {"a": endpoint_a, "b": endpoint_b}
+    keys = {"a": api_key_a, "b": api_key_b}
+
+    async def call(ep: str, p: Prompt, msgs):
+        side = "a" if ep == endpoint_a else "b"
+        temp = _prompt_temp(cfg, p)
+        r = await stream_chat(ep, model, msgs, max_tokens=p.max_tokens,
+                              temperature=temp, top_p=cfg.top_p,
+                              top_k=cfg.top_k,
+                              seed=p.seed if p.seed is not None else cfg.seed,
+                              timeout=cfg.timeout_s, api_key=keys[side],
+                              extra_body=_extra_body(cfg))
+        r.temperature = temp
+        return r
+
+    for i in range(cfg.warmup):
+        p = flat[i % len(flat)]
+        await call(endpoint_a, p, p.messages)
+        await call(endpoint_b, p, p.messages)
+
+    blocks = []
+    for label, side in ABBA_ORDER:
+        ep = endpoints[side]
+        decode_tps: list[float] = []
+        ttfts: list[float] = []
+        gaps_med: list[float] = []
+        wall = 0.0
+        intervals = 0
+        ok_n = failed_n = 0
+        for _rep in range(max(1, cfg.abba_repetitions)):
+            for p in flat:
+                msgs = (with_nonce(p.messages, nonce(rng))
+                        if cfg.unique_nonce else p.messages)
+                r = await call(ep, p, msgs)
+                if not r.ok:
+                    failed_n += 1
+                    log(f"  ! ABBA {label} {p.id}: {r.error}")
+                    continue
+                ok_n += 1
+                if r.decode_tps:
+                    decode_tps.append(r.decode_tps)
+                if r.ttft_ms:
+                    ttfts.append(r.ttft_ms)
+                gm = float(np.median(delivery_gaps(r.update_gaps_ms))) \
+                    if delivery_gaps(r.update_gaps_ms) else None
+                if gm is not None:
+                    gaps_med.append(gm)
+                deliveries = _result_deliveries(r)
+                if r.decode_wall_ms and deliveries > 1:
+                    wall += r.decode_wall_ms
+                    intervals += deliveries - 1
+        ms_per_window = wall / intervals if intervals and wall > 0 else None
+        tpot_d = _summ(tpot_samples(decode_tps))
+        blocks.append({
+            "label": label, "side": side, "endpoint": ep,
+            "runs_ok": ok_n, "runs_failed": failed_n,
+            "decode_tps": decode_tps, "ttft_ms": ttfts,
+            "gap_median_ms": gaps_med,
+            "decode_tps_med": float(np.median(decode_tps)) if decode_tps else None,
+            "ttft_p95": (_summ(ttfts).p95 if ttfts else None),
+            "tpot_p50_ms": tpot_d.median if tpot_d.n else None,
+            "tpot_p95_ms": tpot_d.p95 if tpot_d.n else None,
+            "ms_per_window": ms_per_window,
+            "passes_per_s": 1000.0 / ms_per_window if ms_per_window else None,
+            "window_basis": "client_stream_delivery",
+            "engine_ms_per_window": None,
+            "engine_passes_per_s": None,
+        })
+    return {
+        "mode": "abba",
+        "order": [label for label, _ in ABBA_ORDER],
+        "endpoint_a": endpoint_a, "endpoint_b": endpoint_b, "model": model,
+        "blocks": blocks,
+        "summary": summarize_abba_blocks(blocks),
+        "server_gpu": None, "server_power": None,
     }

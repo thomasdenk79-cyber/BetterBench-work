@@ -35,6 +35,18 @@ class Config:
     concurrency_levels: list[int] = field(default_factory=lambda: [1, 2, 4, 8])
     concurrency_requests: int = 48   # completed requests per level
     run_concurrency: bool = True
+    # Stufe A auto-scaling: when enabled, ``concurrency_levels`` is the base
+    # sweep (conventionally [1, 2, 4]) and ``concurrency_scale_levels``
+    # (conventionally [8, 12]) are tried only while scaling stays good.
+    # After each completed level the scaling efficiency
+    # ``aggregate_tps(level) / aggregate_tps(1)`` is compared against
+    # ``concurrency_scale_min_efficiency``; below the threshold the sweep
+    # stops instead of running the next level.  A level-1 baseline is
+    # required, otherwise auto-scaling is inert.  Disabled by default so
+    # existing configs keep running exactly ``concurrency_levels``.
+    auto_concurrency_scale: bool = False
+    concurrency_scale_levels: list[int] = field(default_factory=lambda: [8, 12])
+    concurrency_scale_min_efficiency: float = 0.80
 
     # prompt-processing (prefill) sweep — depth in tokens, tiny decode
     run_prefill: bool = True
@@ -76,10 +88,21 @@ class Config:
     target_mde_pct: float = 1.0      # minimum detectable effect goal
     ab_max_pairs: int = 200          # ceiling for sequential run-to-confidence
     ab_min_pairs: int = 12
+    # ABBA (``betterbench ab --abba``): exactly four blocks A1/B1/B2/A2, each
+    # block one pass over the whole corpus, repeated ``abba_repetitions`` times
+    # per block.  Order is fixed; interleaved paired A/B is untouched.
+    abba_repetitions: int = 1
 
     # misc
     timeout_s: float = 600.0
     reasoning_effort: str | None = None  # omit the field to keep the server default
+    # Report detail (Stufe A): full = machine/system/engine/cold-warm blocks,
+    # standard = core tables + cold/warm, compact = single + concurrency only.
+    report_detail: str = "standard"
+    # Client-machine system sampler (load/cpu/mem/swap/arc/io per phase).
+    # Opt-in: the default keeps existing runs byte-compatible in shape.
+    system_sampling: bool = False
+    system_sample_interval_s: float = 0.5
 
     def effective_temp(self) -> float:
         return 0.0 if self.greedy else self.temperature

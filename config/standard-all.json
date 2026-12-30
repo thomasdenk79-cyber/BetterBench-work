@@ -1,0 +1,49 @@
+{
+  "temperature": 0.6,
+  "greedy": false,
+  "chat_template_kwargs": {
+    "enable_thinking": false
+  },
+  "warmup": 3,
+  "runs_per_category": 5,
+  "unique_nonce": false,
+  "category_order": [
+    "raw",
+    "conv",
+    "struct",
+    "prose"
+  ],
+  "run_single_stream": true,
+  "run_prefill": true,
+  "prefill_depths": [
+    2000,
+    8000,
+    16000,
+    32000,
+    64000
+  ],
+  "prefill_runs": 8,
+  "prefill_warmup": 2,
+  "run_concurrency": true,
+  "concurrency_levels": [
+    1,
+    2,
+    4
+  ],
+  "concurrency_requests": 48,
+  "auto_concurrency_scale": true,
+  "concurrency_scale_levels": [
+    8,
+    12
+  ],
+  "concurrency_scale_min_efficiency": 0.8,
+  "system_sampling": true,
+  "report_detail": "full",
+  "weights": {
+    "raw": 1,
+    "conv": 1,
+    "struct": 1,
+    "prose": 1
+  },
+  "timeout_s": 1800
+}
