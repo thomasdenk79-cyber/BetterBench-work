@@ -114,13 +114,13 @@ def test_buffered_ple_io_mode_topic_allowed():
 
 
 def test_buffered_statfs_direct_allowed():
-    cells = [_cell("statfs_direct", buffered=True)]
+    cells = [_cell("statfs_direct", buffered=True, binary_sha="b", pack_sha="p")]
     plan = plan_cells(cells, today=None)
     assert plan["rejected_count"] == 0
 
 
 def test_buffered_entitled_flag_allowed():
-    cells = [_cell("#9999", buffered=True, buffered_entitled=True)]
+    cells = [_cell("#9999", buffered=True, buffered_entitled=True, binary_sha="b", pack_sha="p")]
     plan = plan_cells(cells, today=None)
     assert plan["rejected_count"] == 0
 
@@ -154,7 +154,8 @@ def test_buffered_exception_expired_rejected():
 
 
 def test_buffered_exception_valid_accepted():
-    cells = [_cell("#5312", buffered=True, buffered_exception={
+    # BBA-8 review fix 2: exception releases only named cell(s).
+    cells = [_cell("#5312", id="c1", buffered=True, binary_sha="b", pack_sha="p", buffered_exception={
         "reason": "kernel comparison baseline",
         "task_id": "TASK-123",
         "cells": ["c1"],
@@ -203,3 +204,62 @@ def test_control_at_start_and_end_of_group():
     assert g["cells"][0]["id"] == "c1"
     assert g["cells"][-1]["id"] == "c1"
     assert g["control_at_start_and_end"] is True
+
+# --- BBA-8 review fixes -----------------------------------------------------
+
+def test_missing_binary_sha_rejected_not_grouped():
+    # BBA-8 review fix 1: missing required load key must not silently group as None.
+    plan = plan_cells([_cell("t", pack_sha="p1")], today="2026-12-30")
+    assert plan["accepted_cells"] == 0
+    assert plan["rejected_count"] == 1
+    r = plan["rejected_cells"][0]["reason"]
+    assert "binary_sha" in r
+    assert "not grouped" in r.lower()
+
+
+def test_missing_pack_sha_rejected_not_grouped():
+    plan = plan_cells([_cell("t", binary_sha="b1")], today="2026-12-30")
+    assert plan["accepted_cells"] == 0
+    assert plan["rejected_count"] == 1
+    r = plan["rejected_cells"][0]["reason"]
+    assert "pack_sha" in r
+    assert "not grouped" in r.lower()
+
+
+def test_complete_cell_groups_normally():
+    plan = plan_cells([_cell("t", binary_sha="b1", pack_sha="p1")], today="2026-12-30")
+    assert plan["rejected_count"] == 0
+    assert plan["accepted_cells"] == 1
+    assert plan["loads_total"] == 1
+
+
+def test_buffered_exception_only_releases_named_cell():
+    # BBA-8 review fix 2: exception for cell A does NOT release cell B.
+    exc = {
+        "reason": "needed",
+        "task_id": "TASK-9",
+        "cells": ["A"],
+        "expires_at": "2099-01-01",
+    }
+    cells = [
+        _cell("#5312", id="A", buffered=True, buffered_exception=exc, binary_sha="b", pack_sha="p"),
+        _cell("#5312", id="B", buffered=True, buffered_exception=exc, binary_sha="b", pack_sha="p"),
+    ]
+    plan = plan_cells(cells, today="2026-12-30")
+    # A is named -> allowed; B is not named -> rejected.
+    assert plan["accepted_cells"] == 1
+    assert plan["rejected_count"] == 1
+    assert plan["rejected_cells"][0]["id"] == "B"
+    assert "not named" in plan["rejected_cells"][0]["reason"].lower()
+
+
+def test_5134_exact_allowed_5134x_rejected():
+    # BBA-8 review fix 3: exact topic match, no prefix.
+    ok = plan_cells([_cell("#5134", buffered=True, binary_sha="b", pack_sha="p")], today="2026-12-30")
+    assert ok["rejected_count"] == 0
+    assert ok["accepted_cells"] == 1
+
+    bad = plan_cells([_cell("#5134x", buffered=True, binary_sha="b", pack_sha="p")], today="2026-12-30")
+    assert bad["accepted_cells"] == 0
+    assert bad["rejected_count"] == 1
+    assert "not allowed" in bad["rejected_cells"][0]["reason"].lower()
