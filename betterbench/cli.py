@@ -1088,15 +1088,42 @@ def _cmd_smart_trajectory(args, cfg, key) -> None:
     update.settle()
     started_wall = time.time()
     wall_offset = started_wall - time.monotonic()
-    doc = asyncio.run(growing.run_trajectory(
-        args.endpoint, args.model, profile=profile_path,
-        output_tokens=args.output_tokens,
-        temperature=0.0, top_p=cfg.top_p, top_k=cfg.top_k, seed=cfg.seed,
-        timeout=cfg.timeout_s, api_key=key,
-        extra_body=cfg.extra_body() or None,
-        max_running=max_running,
-        engine_instance_id=getattr(args, "engine_instance_id", "unknown"),
-    ))
+    from . import server_kv
+    telemetry_provider = None
+    try:
+        telemetry_provider = server_kv.BasaltTelemetryProvider(
+            args.endpoint, model=args.model, timeout_s=2.0,
+            api_key=key,
+            expected_scope=(
+                getattr(args, "telemetry_scope", None)
+                or f"model:{args.model}"))
+        telemetry_provider.start(time.time_ns())
+    except Exception as exc:
+        print(f"warning: server-kv collector unavailable: {exc}")
+        telemetry_provider = None
+    try:
+        doc = asyncio.run(growing.run_trajectory(
+            args.endpoint, args.model, profile=profile_path,
+            output_tokens=args.output_tokens,
+            temperature=0.0, top_p=cfg.top_p, top_k=cfg.top_k, seed=cfg.seed,
+            timeout=cfg.timeout_s, api_key=key,
+            extra_body=cfg.extra_body() or None,
+            max_running=max_running,
+            engine_instance_id=getattr(args, "engine_instance_id", "unknown"),
+            telemetry_provider=telemetry_provider,
+        ))
+    finally:
+        if telemetry_provider is not None:
+            try:
+                telemetry_provider.stop(time.time_ns())
+                doc_telemetry = telemetry_provider.export_document()
+            except Exception as exc:
+                doc_telemetry = {"schema": "server-kv-telemetry/1",
+                                 "available": False,
+                                 "reason": f"telemetry export error: {exc}",
+                                 "samples": [], "probes": []}
+    if telemetry_provider is not None:
+        doc["telemetry"] = doc_telemetry
     finished_wall = time.time()
     power_groups = _smart_power_groups(doc, started_wall, finished_wall,
                                        wall_offset)

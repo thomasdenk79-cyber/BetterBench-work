@@ -45,7 +45,21 @@ def make_handler(ttft_ms: float, itl_ms: float, tokens: int, max_ctx: int = 0, *
                  http_error_status: int = 0,
                  http_error_body: str = "upstream error",
                  hang_after_chunks: int = 0,
-                 hang_s: float = 0.0):
+                 hang_s: float = 0.0,
+                 kv_used_tokens: int | None = None,
+                 kv_capacity_tokens: int | None = None,
+                 kv_refused: dict | int | None = None,
+                 preempted: int | None = None,
+                 preemptions: int | None = None,
+                 expert_total: int | None = None,
+                 expert_resident_bytes: int | None = None,
+                 expert_lookups: dict | None = None,
+                 vram_parts: dict | None = None,
+                 expert_slots: int | None = None,
+                 context_limited: bool | None = None,
+                 elastic_kv_ceiling: int | None = None,
+                 metrics_json_unavailable: bool = False,
+                 metrics_error_status: int = 0):
     """Build the request handler.
 
     Beyond the fixed-timing defaults (one token per chunk, which is what the
@@ -82,6 +96,14 @@ def make_handler(ttft_ms: float, itl_ms: float, tokens: int, max_ctx: int = 0, *
       timings_cache_n/_prompt_n explicit overrides for the timings fields
       timings_prefill_tps  optional prompt_per_second override; default derives
                           it from prompt_n and ttft_ms
+      kv_used_tokens/_capacity_tokens  emit live.kv.used_tokens/capacity_tokens
+                          (and the Prometheus gauges) only when set; capacity
+                          omitted simulates an engine without kv_ceiling()
+      kv_refused/preempted/preemptions/expert_total/vram_parts/expert_slots/
+      context_limited/elastic_kv_ceiling  optional telemetry fields for
+                          /metrics, /health and /v1/status
+      metrics_json_unavailable  make GET /metrics (JSON) fail with 404 so a
+                          collector exercises the ?format=prometheus fallback
     """
     seen: list[list[tuple[str, str]]] = []   # past requests, as (role, content)
 
@@ -123,13 +145,150 @@ def make_handler(ttft_ms: float, itl_ms: float, tokens: int, max_ctx: int = 0, *
             if not self._preauthorized():
                 self._unauthorized()
                 return
-            if self.path.rstrip("/").endswith("/health") and health_200:
-                body = b'{"status": "ok"}'
+            from urllib.parse import parse_qs, urlsplit
+            parts = urlsplit(self.path)
+            route = parts.path.rstrip("/")
+            query = parse_qs(parts.query)
+            if route.endswith("/health") and (
+                    health_200 or context_limited is not None):
+                health = {"status": "ok"}
+                if health_200:
+                    pass
+                if context_limited is not None:
+                    health["context_limited"] = bool(context_limited)
+                if max_ctx:
+                    health["max_context"] = max_ctx
+                body = json.dumps(health).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
+            elif route.endswith("/v1/status"):
+                status = {
+                    "service": "basalt", "model": "mock", "loaded": True,
+                    "context": {
+                        "native": max_ctx or None,
+                        "max_positions": max_ctx or None,
+                        "elastic_kv_ceiling": elastic_kv_ceiling,
+                    },
+                    "concurrency": {
+                        "serving": 1, "requested": 1, "running": 0,
+                        "queued": 0,
+                        "preempted": preempted,
+                        "preemptions": preemptions,
+                    },
+                }
+                body = json.dumps(status).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            elif route.endswith("/metrics"):
+                if metrics_error_status:
+                    self.send_error(metrics_error_status)
+                else:
+                    fmt = (query.get("format") or [None])[0]
+                    if fmt in ("prometheus", "prom", "openmetrics") or \
+                            (not metrics_json_unavailable and fmt is None):
+                        if fmt in ("prometheus", "prom", "openmetrics"):
+                            lines = []
+                            model_l = 'model_name="mock"'
+                            if kv_used_tokens is not None:
+                                lines.append(
+                                    "basalt_kv_cache_used_tokens{%s} %s"
+                                    % (model_l, kv_used_tokens))
+                            if kv_capacity_tokens is not None:
+                                lines.append(
+                                    "basalt_kv_cache_capacity_tokens{%s} %s"
+                                    % (model_l, kv_capacity_tokens))
+                            if isinstance(kv_refused, dict):
+                                for reason, val in sorted(kv_refused.items()):
+                                    lines.append(
+                                        'basalt_kv_refused_total{%s,reason="%s"} %s'
+                                        % (model_l, reason, val))
+                            elif isinstance(kv_refused, int):
+                                lines.append(
+                                    'basalt_kv_refused_total{%s,reason="admit"} %s'
+                                    % (model_l, kv_refused))
+                            if preempted is not None:
+                                lines.append(
+                                    "basalt_requests_preempted{%s} %s"
+                                    % (model_l, preempted))
+                            if preemptions is not None:
+                                lines.append(
+                                    "basalt_preemptions_total{%s} %s"
+                                    % (model_l, preemptions))
+                            if expert_total is not None:
+                                lines.append(
+                                    "basalt_experts{%s} %s"
+                                    % (model_l, expert_total))
+                            if expert_resident_bytes is not None:
+                                lines.append(
+                                    "basalt_ram_experts_bytes{%s} %s"
+                                    % (model_l, expert_resident_bytes))
+                            if isinstance(expert_lookups, dict):
+                                for tier, val in sorted(expert_lookups.items()):
+                                    lines.append(
+                                        'basalt_expert_lookups_total{%s,tier="%s"} %s'
+                                        % (model_l, tier, val))
+                            if isinstance(vram_parts, dict):
+                                for part, val in sorted(vram_parts.items()):
+                                    lines.append(
+                                        'basalt_gpu_memory_part_bytes{%s,gpu="0",name="mock-gpu",part="%s"} %s'
+                                        % (model_l, part, val))
+                            if expert_slots is not None:
+                                lines.append(
+                                    'basalt_gpu_expert_slots{%s,gpu="0",name="mock-gpu"} %s'
+                                    % (model_l, expert_slots))
+                            body = ("\n".join(lines) + ("\n" if lines else "")).encode()
+                            self.send_response(200)
+                            self.send_header("Content-Type",
+                                             "text/plain; version=0.0.4")
+                            self.send_header("Content-Length", str(len(body)))
+                            self.end_headers()
+                            self.wfile.write(body)
+                        else:
+                            engine = {"model": "mock", "max_context": max_ctx or 0}
+                            if elastic_kv_ceiling is not None:
+                                engine["elastic_kv_ceiling"] = elastic_kv_ceiling
+                            if expert_total is not None:
+                                engine["expert_total"] = expert_total
+                            if expert_resident_bytes is not None:
+                                engine["ram_experts_mib"] = int(
+                                    expert_resident_bytes // (1 << 20))
+                            if preemptions is not None:
+                                engine["preemptions"] = preemptions
+                            live = {"state": "idle", "kv": {}}
+                            if preempted is not None:
+                                live["preempted"] = preempted
+                            if kv_used_tokens is not None:
+                                live["kv"]["used_tokens"] = kv_used_tokens
+                            if kv_capacity_tokens is not None:
+                                live["kv"]["capacity_tokens"] = kv_capacity_tokens
+                            if kv_refused is not None:
+                                live["kv_refused"] = kv_refused
+                            gpus = []
+                            if vram_parts is not None or expert_slots is not None:
+                                g = {"name": "mock-gpu"}
+                                if vram_parts is not None:
+                                    g["vram_parts"] = vram_parts
+                                if expert_slots is not None:
+                                    g["expert_slots"] = expert_slots
+                                gpus.append(g)
+                            doc = {"service": "basalt", "engine": engine,
+                                   "live": live, "hardware": {"gpus": gpus}}
+                            if expert_lookups is not None:
+                                doc["expert_lookups"] = expert_lookups
+                            body = json.dumps(doc).encode()
+                            self.send_response(200)
+                            self.send_header("Content-Type", "application/json")
+                            self.send_header("Content-Length", str(len(body)))
+                            self.end_headers()
+                            self.wfile.write(body)
+                    else:
+                        self.send_error(404)
             elif self.path.rstrip("/").endswith("/v1/models") and models_404:
                 self.send_error(404)
             elif self.path.rstrip("/").endswith("/v1/models"):
@@ -414,6 +573,10 @@ def main():
     ap.add_argument("--timings-prompt-n", type=int, default=None)
     ap.add_argument("--timings-prefill-tps", type=float, default=None,
                     help="override prompt_per_second in the timings block")
+    ap.add_argument("--kv-used", type=int, default=None)
+    ap.add_argument("--kv-capacity", type=int, default=None)
+    ap.add_argument("--context-limited", action="store_true", default=None)
+    ap.add_argument("--elastic-kv-ceiling", type=int, default=None)
     a = ap.parse_args()
     srv = ThreadingHTTPServer(("127.0.0.1", a.port),
                               make_handler(a.ttft_ms, a.itl_ms, a.tokens,
@@ -431,7 +594,11 @@ def main():
                                            timings_prefix_reuse=a.timings_prefix_reuse,
                                            timings_cache_n=a.timings_cache_n,
                                            timings_prompt_n=a.timings_prompt_n,
-                                           timings_prefill_tps=a.timings_prefill_tps))
+                                           timings_prefill_tps=a.timings_prefill_tps,
+                                           kv_used_tokens=a.kv_used,
+                                           kv_capacity_tokens=a.kv_capacity,
+                                           context_limited=a.context_limited,
+                                           elastic_kv_ceiling=a.elastic_kv_ceiling))
     print(f"mock server on http://127.0.0.1:{a.port}  ttft={a.ttft_ms}ms itl={a.itl_ms}ms")
     srv.serve_forever()
 

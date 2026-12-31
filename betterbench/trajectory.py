@@ -293,6 +293,38 @@ def _telemetry_source(provider) -> object:
     return "provider"
 
 
+def _telemetry_document(provider) -> dict | None:
+    """Export collected samples/probes for the document (timestamp + source).
+
+    Providers such as :class:`betterbench.server_kv.BasaltTelemetryProvider`
+    expose ``export_document()``; a simple provider with a ``samples`` list is
+    exported as a minimal series so the evidence is still present.
+    """
+    if provider is None:
+        return None
+    exporter = getattr(provider, "export_document", None)
+    if callable(exporter):
+        try:
+            doc = exporter()
+            if isinstance(doc, dict):
+                return doc
+        except Exception as exc:
+            return {"schema": "server-kv-telemetry/1", "available": False,
+                    "reason": f"telemetry export error: {exc}",
+                    "samples": [], "probes": []}
+    samples = getattr(provider, "samples", None)
+    if isinstance(samples, list):
+        return {
+            "schema": "server-kv-telemetry/1",
+            "available": bool(samples),
+            "reason": None if samples else "no telemetry samples collected",
+            "provider": _telemetry_source(provider),
+            "samples": list(samples),
+            "probes": [],
+        }
+    return None
+
+
 def _observe_telemetry(provider, recorder: _Recorder, max_age_s: float = 5.0) -> dict:
     """Normalize one server telemetry sample; unknown for missing/stale/ambiguous."""
     if provider is None:
@@ -636,6 +668,9 @@ async def run_trajectory(endpoint: str, model: str, *,
         doc["events"] = recorder.events
         doc["run"]["wall_end"] = recorder.now_s()
         doc["run"]["duration_s"] = max(0.0, recorder.now_s() - doc["run"]["wall_start"])
+        tele_doc = _telemetry_document(telemetry_provider)
+        if tele_doc is not None:
+            doc["telemetry"] = tele_doc
         return doc
 
     stop_reason: list[str] = []
@@ -1168,6 +1203,9 @@ async def run_trajectory(endpoint: str, model: str, *,
     if admin_lock["closed"]:
         doc["status"] = "partial"
         doc["partial_reason"] = f"refusal: {admin_lock['reason']}"
+    tele_doc = _telemetry_document(telemetry_provider)
+    if tele_doc is not None:
+        doc["telemetry"] = tele_doc
     return doc
 
 
