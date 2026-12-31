@@ -1220,6 +1220,11 @@ class BasaltTelemetryProvider:
         payload = {
             "kv_used_tokens": sample["kv_used_tokens"],
             "kv_capacity_tokens": sample["kv_capacity_tokens"],
+            "kv_free_tokens": sample.get("kv_free_tokens"),
+            "kv_free": sample.get("kv_free_tokens"),
+            "kv_free_derived": sample.get("kv_free_derived"),
+            "kv_free_reason": sample.get("kv_free_reason"),
+            "kv_free_source": sample.get("kv_free_source"),
             "kv_used": sample["kv_used_tokens"],
             "kv_capacity": sample["kv_capacity_tokens"],
             "source": sample["source"],

@@ -329,8 +329,11 @@ def _observe_telemetry(provider, recorder: _Recorder, max_age_s: float = 5.0) ->
     """Normalize one server telemetry sample; unknown for missing/stale/ambiguous."""
     if provider is None:
         return {"status": "unknown", "reason": "telemetry_provider missing",
-                "value": None, "kv_used": None, "kv_capacity": None, "source": None,
-                "unit": None, "scope": None, "t_ns": None,
+                "value": None, "kv_used": None, "kv_capacity": None,
+                "kv_free": None, "kv_free_derived": False,
+                "kv_free_reason": "telemetry_provider missing",
+                "kv_free_source": None,
+                "source": None, "unit": None, "scope": None, "t_ns": None,
                 "demand_hit_rate": None, "expert_resident_bytes": None}
     try:
         if hasattr(provider, "sample") and callable(provider.sample):
@@ -345,14 +348,20 @@ def _observe_telemetry(provider, recorder: _Recorder, max_age_s: float = 5.0) ->
         else:
             raw = provider
     except Exception as exc:
-        return {"status": "unknown", "reason": f"telemetry_provider error: {exc}",
-                "kv_used": None, "kv_capacity": None, "source": None,
-                "unit": None, "scope": None, "t_ns": None,
+        reason = f"telemetry_provider error: {exc}"
+        return {"status": "unknown", "reason": reason,
+                "kv_used": None, "kv_capacity": None,
+                "kv_free": None, "kv_free_derived": False,
+                "kv_free_reason": reason, "kv_free_source": None,
+                "source": None, "unit": None, "scope": None, "t_ns": None,
                 "demand_hit_rate": None, "expert_resident_bytes": None}
     if not isinstance(raw, dict):
-        return {"status": "unknown", "reason": "telemetry sample is not an object",
-                "kv_used": None, "kv_capacity": None, "source": None,
-                "unit": None, "scope": None, "t_ns": None,
+        reason = "telemetry sample is not an object"
+        return {"status": "unknown", "reason": reason,
+                "kv_used": None, "kv_capacity": None,
+                "kv_free": None, "kv_free_derived": False,
+                "kv_free_reason": reason, "kv_free_source": None,
+                "source": None, "unit": None, "scope": None, "t_ns": None,
                 "demand_hit_rate": None, "expert_resident_bytes": None}
     reason = raw.get("reason")
     if raw.get("available") is False or raw.get("stale") is True:
@@ -362,6 +371,12 @@ def _observe_telemetry(provider, recorder: _Recorder, max_age_s: float = 5.0) ->
                   raw.get("value"))))))
     cap = _num(raw.get("kv_capacity", raw.get("capacity",
                  raw.get("kv_capacity_tokens", raw.get("capacity_tokens")))))
+    free = _num(raw.get("kv_free", raw.get("kv_free_tokens", raw.get("free"))))
+    free_derived_raw = raw.get("kv_free_derived")
+    free_derived = (free_derived_raw
+                    if isinstance(free_derived_raw, bool) else False)
+    free_reason = raw.get("kv_free_reason")
+    free_source = raw.get("kv_free_source")
     source = raw.get("source")
     unit = raw.get("unit")
     scope = raw.get("scope")
@@ -378,6 +393,9 @@ def _observe_telemetry(provider, recorder: _Recorder, max_age_s: float = 5.0) ->
         return {"status": "unknown",
                 "reason": reason or fallback,
                 "value": used, "kv_used": used, "kv_capacity": cap,
+                "kv_free": free, "kv_free_derived": free_derived,
+                "kv_free_reason": free_reason or reason or fallback,
+                "kv_free_source": free_source,
                 "source": source, "unit": unit, "scope": scope,
                 "t_ns": t_ns, "expert_resident_bytes": expert_b,
                 "demand_hit_rate": None,
@@ -386,15 +404,24 @@ def _observe_telemetry(provider, recorder: _Recorder, max_age_s: float = 5.0) ->
         missing = [name for name, val in (("value", used), ("capacity", cap),
                    ("source", source), ("unit", unit), ("scope", scope),
                    ("t_ns", t_ns)) if val is None or val == ""]
-        return {"status": "unknown",
-                "reason": reason or ("missing telemetry fields: " + ", ".join(missing)),
-                "value": used, "kv_used": used, "kv_capacity": cap, "source": source,
+        why = reason or ("missing telemetry fields: " + ", ".join(missing))
+        return {"status": "unknown", "reason": why,
+                "value": used, "kv_used": used, "kv_capacity": cap,
+                "kv_free": free, "kv_free_derived": free_derived,
+                "kv_free_reason": free_reason or why,
+                "kv_free_source": free_source,
+                "source": source,
                 "unit": unit, "scope": scope, "t_ns": t_ns,
                 "expert_resident_bytes": expert_b, "demand_hit_rate": None,
                 "raw": raw}
     if cap <= 0:
-        return {"status": "unknown", "reason": reason or "non-positive capacity",
-                "value": used, "kv_used": used, "kv_capacity": cap, "source": source,
+        why = reason or "non-positive capacity"
+        return {"status": "unknown", "reason": why,
+                "value": used, "kv_used": used, "kv_capacity": cap,
+                "kv_free": free, "kv_free_derived": free_derived,
+                "kv_free_reason": free_reason or why,
+                "kv_free_source": free_source,
+                "source": source,
                 "unit": unit, "scope": scope, "t_ns": t_ns,
                 "expert_resident_bytes": expert_b, "demand_hit_rate": None,
                 "raw": raw}
@@ -403,22 +430,35 @@ def _observe_telemetry(provider, recorder: _Recorder, max_age_s: float = 5.0) ->
     exp_scope = raw.get("expected_scope")
     if (exp_unit is not None and exp_unit != unit) or (
             exp_scope is not None and exp_scope != scope):
-        return {"status": "unknown", "reason": reason or "unit/scope mismatch",
-                "value": used, "kv_used": used, "kv_capacity": cap, "source": source,
+        why = reason or "unit/scope mismatch"
+        return {"status": "unknown", "reason": why,
+                "value": used, "kv_used": used, "kv_capacity": cap,
+                "kv_free": free, "kv_free_derived": free_derived,
+                "kv_free_reason": free_reason or why,
+                "kv_free_source": free_source,
+                "source": source,
                 "unit": unit, "scope": scope, "t_ns": t_ns,
                 "expert_resident_bytes": expert_b, "demand_hit_rate": None,
                 "raw": raw}
     now_ns = recorder.abs_now_ns()
     if abs(now_ns - t_ns) > max_age_s * 1e9:
-        return {"status": "unknown", "reason": reason or "stale telemetry sample",
-                "value": used, "kv_used": used, "kv_capacity": cap, "source": source,
+        why = reason or "stale telemetry sample"
+        return {"status": "unknown", "reason": why,
+                "value": used, "kv_used": used, "kv_capacity": cap,
+                "kv_free": free, "kv_free_derived": free_derived,
+                "kv_free_reason": free_reason or why,
+                "kv_free_source": free_source,
+                "source": source,
                 "unit": unit, "scope": scope, "t_ns": t_ns,
                 "expert_resident_bytes": expert_b, "demand_hit_rate": None,
                 "raw": raw}
     ratio = used / cap  # preserve >1 anomalies, never clamp
     return {"status": "anomaly" if ratio > 1 else "ok",
             "reason": reason, "value": used, "kv_used": used,
-            "kv_capacity": cap, "source": source, "unit": unit,
+            "kv_capacity": cap,
+            "kv_free": free, "kv_free_derived": free_derived,
+            "kv_free_reason": free_reason, "kv_free_source": free_source,
+            "source": source, "unit": unit,
             "scope": scope, "t_ns": t_ns, "ratio": ratio,
             "expert_resident_bytes": expert_b,
             "demand_hit_rate": None, "raw": raw}

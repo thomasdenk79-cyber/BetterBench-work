@@ -119,6 +119,9 @@ def test_collector_maps_full_fields_from_mock_and_seam(server):
     tele = trajectory._observe_telemetry(provider, _Recorder(10_000_000_000))
     assert tele["status"] == "ok"
     assert tele["kv_used"] == 120 and tele["kv_capacity"] == 200
+    assert tele["kv_free"] == 80 and tele["kv_free_derived"] is True
+    assert "derived" in tele["kv_free_source"]
+    assert tele["kv_free_reason"] is None
     assert tele["ratio"] == pytest.approx(0.6)
     assert tele["scope"] == "model:mock"
     assert tele["source"] == "metrics-json:/metrics"
@@ -257,6 +260,8 @@ def test_trajectory_with_mock_provider_records_samples_and_seam_values(
     first = doc["measurements"][0]["telemetry"]
     assert first["status"] == "ok"
     assert first["kv_used"] == 120 and first["kv_capacity"] == 200
+    assert first["kv_free"] == 80 and first["kv_free_derived"] is True
+    assert "derived" in first["kv_free_source"]
     assert first["scope"] == "model:mock"
     assert doc["telemetry"]["schema"] == server_kv.SCHEMA
     assert doc["telemetry"]["available"] is True
@@ -398,6 +403,11 @@ def test_free_scope_and_unit_mismatch_and_seam_contract(server):
     tele = trajectory._observe_telemetry(p_scope, rec)
     assert tele["status"] == "unknown"
     assert "unit/scope mismatch" in tele["reason"]
+    assert tele["kv_free"] is None and tele["kv_free_derived"] is False
+    assert "unit/scope mismatch" in tele["kv_free_reason"]
+    assert payload["kv_free_tokens"] is None and payload["kv_free"] is None
+    assert payload["kv_free_derived"] is False
+    assert "unit/scope mismatch" in payload["kv_free_reason"]
 
     p_unit = server_kv.BasaltTelemetryProvider(
         url, model="mock", timeout_s=2.0, expected_unit="bytes")
@@ -512,6 +522,8 @@ def test_cli_trajectory_writes_telemetry_jsonl_with_hash_ref(
     meas = report["measurements"][0]["telemetry"]
     assert meas["status"] == "ok"
     assert meas["kv_used"] == 120 and meas["kv_capacity"] == 200
+    assert meas["kv_free"] == 80 and meas["kv_free_derived"] is True
+    assert "derived" in meas["kv_free_source"]
     # Default run-dir trajectory bundles render full HTML+MD with fairness and
     # the renderer is covered by provenance artifact hashes.
     assert (d / "report.html").is_file()
