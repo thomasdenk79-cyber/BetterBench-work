@@ -202,13 +202,23 @@ def test_comparison_html_md_parity_and_single_file(tmp_path):
     md = b4_report.render_comparison_markdown(model)
     assert "Überblick: was wurde gemessen" in html
     assert "Überblick: was wurde gemessen" in md
-    order = ("Überblick: was wurde gemessen", "C1..CX gesamt",
-             "Was wurde gemessen", "ABBA / Varianten-Diff", "Pareto",
-             "Wattkurven je GPU", "Energie/Token je Stufe",
-             "Pflichtfelder und Rohdaten")
-    for prev, nxt in zip(order, order[1:]):
+    html_order = ("Überblick: was wurde gemessen", "C1..CX gesamt",
+                  "Was wurde gemessen", "ABBA / Varianten-Diff",
+                  "Details: Pareto", "Wattkurven je GPU",
+                  "Energie/Token je Stufe", "Pflichtfelder und Rohdaten")
+    md_order = ("Überblick: was wurde gemessen", "C1..CX gesamt",
+                "Was wurde gemessen", "ABBA / Varianten-Diff",
+                "## Pareto-Front", "Wattkurven je GPU",
+                "Energie/Token je Stufe", "Pflichtfelder und Rohdaten")
+    for prev, nxt in zip(html_order, html_order[1:]):
         assert html.index(prev) < html.index(nxt), (prev, nxt)
+    for prev, nxt in zip(md_order, md_order[1:]):
         assert md.index(prev) < md.index(nxt), (prev, nxt)
+    assert "Fazit:" in html and "**Fazit:**" in md
+    assert "Pareto-Gewinner" in html and "Pareto-Gewinner" in md
+    assert "ABBA-Drift" in html and "ABBA-Drift" in md
+    assert "Pareto-Caveat" in html and "Pareto-Caveat" in md
+    assert "Watt-Zeitreihe" in html and "Watt-Zeitreihe" in md
     assert '<details class="b4-run" open>' in html
     assert "data:image/gif;base64," in html
     assert not re.search(r'(?:src|href)="https?://|url\(https?://', html)
@@ -353,3 +363,80 @@ def test_chart_axes_legends_ticks_and_animation_frames():
                for r in model["drift"])
     assert any(r["baseline"] == "B1" and r["candidate"] == "B2"
                for r in model["drift"])
+
+
+
+def test_sol_pareto_units_colors_and_watt_gif_axis(monkeypatch):
+    # power-only comparison: Pareto y metric must be W, not hard-coded J/TOK
+    model = b4_report.build_comparison([
+        {"label": "A1", "headline_prefill_tps": 100.0,
+         "power_series": {"available": True, "gpus": {
+             "GPU-A": {"gpu_uuid": "GPU-A", "n": 2, "last_w": 200.0,
+                       "peak_w": 210.0, "mean_w": 205.0,
+                       "samples": [{"t_rel_s": 0.0, "power_w": 200.0},
+                                   {"t_rel_s": 1.0, "power_w": 210.0}]}}}},
+        {"label": "B1", "headline_prefill_tps": 120.0,
+         "power_series": {"available": True, "gpus": {
+             "GPU-A": {"gpu_uuid": "GPU-A", "n": 2, "last_w": 260.0,
+                       "peak_w": 270.0, "mean_w": 265.0,
+                       "samples": [{"t_rel_s": 0.0, "power_w": 260.0},
+                                   {"t_rel_s": 1.0, "power_w": 270.0}]}}}},
+    ])
+    assert model["pareto_metric"] == "mean_power"
+    assert model["pareto_y_kind"] == "mean power (W)"
+    assert "mean power (W)" in model["pareto_caveat"]
+    xlab, ylab = b4_report._pareto_gif_labels(model["pareto"])
+    assert ylab == "WATT" and xlab == "PREFILL TOK/S"
+    svg = b4_report.render_pareto_svg(model["pareto"])
+    assert "mean power (W)" in svg
+    # color consistency between legend swatches and front/non-front points
+    gif_frames = []
+    monkeypatch.setattr(b4_report, "encode_gif",
+                        lambda frames, w, h, delay_cs=40: gif_frames.extend(frames) or b"GIF89a")
+    monkeypatch.setattr(b4_report, "_GIF_COLORS", b4_report._GIF_COLORS)
+    pts = [{"label": "A1", "x": 10.0, "y": 1.0, "speed_kind": "prefill tok/s",
+            "y_kind": "energy/token (J/tok)", "on_front": True},
+           {"label": "B1", "x": 12.0, "y": 2.0, "speed_kind": "prefill tok/s",
+            "y_kind": "energy/token (J/tok)", "on_front": False}]
+    b4_report.animated_pareto_gif(pts)
+    assert gif_frames
+    frame = gif_frames[0]
+    width, height = 560, 190
+    pad_l, pad_r, pad_t, pad_b = 52, 18, 36, 36
+    xs = [p["x"] for p in pts]; ys = [p["y"] for p in pts]
+    x0, x1 = b4_report._range(xs); y0, y1 = b4_report._range(ys)
+    sx = lambda v: pad_l + (width - pad_l - pad_r) * (v - x0) / (x1 - x0)
+    sy = lambda v: height - pad_b - (height - pad_t - pad_b) * (v - y0) / (y1 - y0)
+    for idx, p in enumerate(pts):
+        color = b4_report._GIF_SERIES[idx % len(b4_report._GIF_SERIES)]
+        assert frame[int(sy(p["y"])) * width + int(sx(p["x"]))] == color
+        # legend swatch pixel at y=6 uses the same color
+        lx = 110 + sum(12 + 6 * len(str(q["label"])[:4]) for q in pts[:idx])
+        assert frame[6 * width + lx + 2] == color
+
+
+def test_sol_single_decision_head_context_and_fields(tmp_path):
+    meta = _meta_with_all_fields()
+    prov = {"server": machine.server_block({}, meta)}
+    results = _simple_results()
+    results["concurrency"] = [
+        {"level": 1, "ok": 2, "requests": 2, "aggregate_tps": 80.0,
+         "ttft_ms": [10.0, 11.0], "decode_tps": [80.0, 82.0]},
+        {"level": 2, "ok": 2, "requests": 2, "aggregate_tps": 150.0,
+         "ttft_ms": [15.0, 16.0], "decode_tps": [75.0, 77.0]}]
+    results["machine"] = {"machine": {}, "server": {}}
+    (tmp_path / "report.json").write_text(json.dumps(results))
+    (tmp_path / "provenance.json").write_text(json.dumps(prov))
+    html = render_html(results, source_path=str(tmp_path / "report.json"))
+    md = render_markdown(results, source_path=str(tmp_path / "report.json"))
+    assert "BetterBench Laufbericht — m" in html
+    assert "Total throughput peaked" not in html
+    assert "decision-context" in html and "NVIDIA RTX PRO 6000" in html
+    assert "C1..CX Werte" in html and "C1..CX gesamt" in md
+    # core numbers appear before the meta table in both views
+    assert html.index("Prefill tok/s (Headline)") < html.index("Messgegenstand")
+    assert md.index("Prefill tok/s (Headline)") < md.index("Messgegenstand")
+    assert "KV-/Expert-Hit-Rate" in html and "KV-/Expert-Hit-Rate" in md
+    assert "KV-/Expert-Residency-Volumen" in html
+    assert "keine Server-KV-/Expert-Volumina" in html
+    assert "Stock-Sample ist keine Demand-Hit-Rate" in md

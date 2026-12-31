@@ -208,7 +208,9 @@ def test_with_cache_appends_cache_to_default_phases_and_keeps_phase_chip(
     partial = dict(res)
     del partial["concurrency"]
     assert "**phases**: decode, prefill, cache" in render_markdown(partial)
-    assert "phases: decode, prefill, cache" in render_html(partial)
+    # server runs render the German B4 decision header; the phase chip stays
+    # complete in that header too.
+    assert "Phasen: decode, prefill, cache" in render_html(partial)
 
 
 def test_sweep_stops_early_once_every_seed_is_rejected(monkeypatch):

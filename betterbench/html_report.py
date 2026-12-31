@@ -73,24 +73,33 @@ def _pretty_ts(raw: str) -> str:
 # --------------------------------------------------------------------------- #
 # Page sections
 # --------------------------------------------------------------------------- #
-def _header(results, cfg, env, data=None) -> str:
+def _header(results, cfg, env, data=None, b4_model=None) -> str:
+    de = b4_model is not None
     sampling = "greedy" if cfg.get("greedy") else f"temp {cfg.get('temperature')}"
     if "unique_nonce" not in cfg:
-        cache = "corpus prefix cache: unproven (legacy envelope, no field)"
+        cache = ("Korpus-Prefix-Cache: ungeprüft (Legacy-Envelope)"
+                 if de else "corpus prefix cache: unproven (legacy envelope, no field)")
     elif cfg.get("unique_nonce"):
-        cache = "corpus prefix cache: cold (nonce)"
+        cache = ("Korpus-Prefix-Cache: kalt (Nonce)" if de
+                 else "corpus prefix cache: cold (nonce)")
     else:
-        cache = "corpus prefix cache: warm"
+        cache = ("Korpus-Prefix-Cache: warm" if de
+                 else "corpus prefix cache: warm")
     chips = [
         _chip(f'<code>{_esc(env.get("endpoint", "?"))}</code>'),
-        _chip(f'corpus v{_esc(results.get("corpus_version", "?"))}'),
+        _chip((f'Korpus v' if de else 'corpus v') + f'{_esc(results.get("corpus_version", "?"))}'),
         _chip(_esc(cache)),
     ]
     if results.get("prefill"):
         state = prefill_cache_state(cfg)
-        pre = {"warm": "prefill: warm (deliberately cacheable)",
-               "cold": "prefill: intended cold (fresh nonce per pass)",
-               "legacy": "prefill: legacy (warmth not provable)"}[state]
+        if de:
+            pre = {"warm": "Prefill: warm (absichtlich cachebar)",
+                   "cold": "Prefill: beabsichtigt kalt (frische Nonce je Pass)",
+                   "legacy": "Prefill: Legacy (Wärme nicht belegbar)"}[state]
+        else:
+            pre = {"warm": "prefill: warm (deliberately cacheable)",
+                   "cold": "prefill: intended cold (fresh nonce per pass)",
+                   "legacy": "prefill: legacy (warmth not provable)"}[state]
         chips.append(_chip(_esc(pre)))
     if cfg.get("greedy") or cfg.get("temperature") is not None:
         chips.insert(2, _chip(_esc(sampling)))
@@ -111,15 +120,18 @@ def _header(results, cfg, env, data=None) -> str:
         chips.append(_chip(f"\u26a0\ufe0f {_unexpected} from server prefix cache \u2014 not cold",
                            "var(--s2)"))
     if results.get("single_stream") and cfg.get("runs_per_category") is not None:
-        chips.insert(2, _chip(f'{_esc(cfg.get("runs_per_category"))} passes/cat'))
+        chips.insert(2, _chip(f'{_esc(cfg.get("runs_per_category"))} ' +
+                             ('Durchläufe/Kat.' if de else 'passes/cat')))
     phases = phases_present(results)
     if tuple(phases) != DEFAULT_PHASES:
-        chips.append(_chip(f'phases: {_esc(", ".join(phases) or "none")}'))
+        chips.append(_chip((f'Phasen: ' if de else 'phases: ')
+                           + f'{_esc(", ".join(phases) or "none")}'))
     if cfg.get("concurrency_multiturn"):
         chips.append(_chip("multiturn concurrency"))
     ctx = env.get("max_model_len")
     if ctx:
-        chips.append(_chip(f"{int(ctx):,} tok context"))
+        chips.append(_chip(f"{int(ctx):,} " +
+                           ("Token Kontext" if de else "tok context")))
     if results.get("synthetic") is True:
         chips.insert(0, _chip("Datenstatus: synthetisch / kein Hardwarelauf",
                               "var(--s1)"))
@@ -139,7 +151,7 @@ def _header(results, cfg, env, data=None) -> str:
           <svg viewBox="0 0 32 24" aria-hidden="true"><path d="M0 21 4 11H10L6 21ZM9 21 15 6H21L15 21ZM18 21 26 1H32L24 21Z"/></svg>
           BetterBench <small>v{_esc(results.get("betterbench_version") or __version__)}</small>
         </div>
-        <div class="origin"><span>Run from · {_esc(env.get("host") or "Unknown")}</span><span class="file-size">Dateigröße: __FILESIZE__</span>{date}</div>
+        <div class="origin"><span>{"Lauf von" if de else "Run from"} · {_esc(env.get("host") or "Unknown")}</span><span class="file-size">Dateigröße: __FILESIZE__</span>{date}</div>
         <button hidden id="theme" type="button" aria-label="Switch to light mode">
           <svg aria-hidden="true" viewBox="0 0 24 24">
             <g class="sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></g>
@@ -147,9 +159,9 @@ def _header(results, cfg, env, data=None) -> str:
           </svg>
         </button>
       </div>
-      <h1>{_esc(env.get("model", "Benchmark run"))}</h1>
+      <h1>{"BetterBench Laufbericht — " if de else ""}{_esc(env.get("model", "Benchmark run"))}</h1>
     <div class="runbar">{"".join(chips)}</div>
-    {_finding(data) if data else ""}
+    {"" if de else (_finding(data) if data else "")}
   </header>"""
 
 
@@ -730,14 +742,17 @@ def render_sections(results: dict, detail: str | None = None,
     tables_html = _tables(rows, conc, pre, env, batched, rrows, passes, mtrows,
                           results.get("cache") or None, cfg, detail=detail,
                           results=results)
+    b4_model = None
     if b4_report.needs_run_b4_section(results, provenance):
         b4_model = b4_report.build_run_b4(results, provenance)
         tiles_html = b4_report.render_run_overview_html(b4_model) + "\n" + tiles_html
         tables_html = b4_report.render_run_b4_html(results, provenance) + "\n" + tables_html
 
+    title_text = (f'BetterBench Laufbericht — {env.get("model", "run")}'
+                  if b4_model is not None else f'BetterBench — {env.get("model", "run")}')
     return {
-        "title": _esc(f'BetterBench — {env.get("model", "run")}'),
-        "header": _header(results, cfg, env, data),
+        "title": _esc(title_text),
+        "header": _header(results, cfg, env, data, b4_model=b4_model),
         "tiles": tiles_html,
         "figures": figures,
         "tables": tables_html,
@@ -1109,6 +1124,7 @@ PAGE_CSS = r"""  :root {
   .b4 h2 { font:600 19px/1.3 var(--display); margin:0 0 8px; }
   .b4 h3 { font:600 15px/1.3 var(--sans); margin:12px 0 6px; }
   .b4 .finding { margin:6px 0 10px; }
+  .decision-context { font-size:12px; line-height:1.4; color:var(--ink-2); margin:2px 0 6px; }
   .b4-kpis { display:flex; flex-wrap:wrap; gap:10px; margin:10px 0 12px; }
   .b4-kpi { flex:1 1 190px; min-width:0; border:1px solid var(--border);
             border-radius:10px; padding:11px 13px; background:var(--surface-2); }
@@ -1142,10 +1158,16 @@ PAGE_CSS = r"""  :root {
     .finding { margin:8px 0 2px; font-size:13px; line-height:1.4; }
     .b4 { padding:10px; }
     .b4 h2 { font-size:17px; margin:0 0 4px; }
-    .b4-kpis { gap:6px; margin:6px 0 8px; }
-    .b4-kpi { padding:7px 9px; }
-    .b4-kpi strong { font-size:17px; }
-    .b4-chart-card { padding:8px; margin:6px 0 8px; }
+    .decision-context { font-size:10px; line-height:1.3; margin:2px 0 4px; }
+    .b4-kpis { display:grid; grid-template-columns:repeat(3,minmax(0,1fr));
+               gap:5px; margin:6px 0 8px; }
+    .b4-kpi { padding:5px 6px; }
+    .b4-kpi .k { font-size:10px; }
+    .b4-kpi strong { font-size:14px; }
+    .b4-kpi small { font-size:9px; }
+    .b4-chart-card { padding:6px; margin:4px 0 6px; }
+    .b4-chart .tick, .b4-chart .axtitle { font-size:22px; }
+    .b4-chart .lab { font-size:20px; }
     .tile { padding:10px; }
     .tile .val { font-size:22px; }
     figure { padding:12px 10px 10px; }
