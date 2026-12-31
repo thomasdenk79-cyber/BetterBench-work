@@ -116,6 +116,9 @@ class Config:
     # old Stufe-A default; 1.0 s matches DS105/hardening and cuts sampler cost).
     system_sampling: bool = True         # client system sampler during the run
     system_sample_interval_s: float = 1.0  # poll interval (>= 0.1 s)
+    # Optional client-local GPU pin for provenance snapshots (nvidia-smi
+    # index). None = all client GPUs, honestly labelled "ungepinnt".
+    client_gpu_indices: list[int] | None = None
 
     def effective_temp(self) -> float:
         return 0.0 if self.greedy else self.temperature

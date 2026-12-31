@@ -344,27 +344,64 @@ def _snap_num(text: str, *, integer: bool = False):
         return None
 
 
-def capture_gpu_snapshot(now: datetime | None = None) -> dict:
-    """One START/END nvidia-smi snapshot; unavailable is null + reason."""
+def _normalise_gpu_indices(gpu_indices) -> list[int] | None:
+    if gpu_indices is None:
+        return None
+    if isinstance(gpu_indices, int) and not isinstance(gpu_indices, bool):
+        return [gpu_indices]
+    out: list[int] = []
+    for value in gpu_indices:
+        if isinstance(value, bool):
+            continue
+        try:
+            out.append(int(value))
+        except (TypeError, ValueError):
+            continue
+    return sorted(set(out)) or None
+
+
+def _client_snapshot_label(indices: list[int] | None) -> str:
+    if indices:
+        return "gepinnte Client-GPU(s): " + ",".join(str(i) for i in indices)
+    return "alle GPUs des Clients, ungepinnt"
+
+
+def capture_client_gpu_snapshot(now: datetime | None = None, *,
+                                gpu_indices=None) -> dict:
+    """One START/END client-local nvidia-smi snapshot; unavailable = null+reason.
+
+    The snapshot is explicitly client-local and labelled: pinned to
+    ``gpu_indices`` when the run config/CLI knows a pin, otherwise all client
+    GPUs with the honest label ``alle GPUs des Clients, ungepinnt``.
+    """
+    indices = _normalise_gpu_indices(gpu_indices)
+    label = _client_snapshot_label(indices)
+    meta = {"scope": "client_local", "label": label,
+            "pinned": bool(indices), "gpu_indices": indices}
     stamp = berlin_iso(now)
     cmd = ["nvidia-smi", f"--query-gpu={_GPU_SNAPSHOT_QUERY}",
            "--format=csv,noheader,nounits"]
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=2.0)
     except (OSError, subprocess.SubprocessError) as e:
-        return {"available": False, "source": "nvidia-smi", "captured_at": stamp,
+        return {**meta, "available": False, "source": "nvidia-smi",
+                "captured_at": stamp,
                 "reason": f"nvidia-smi unavailable: {e}", "gpus": None}
     if proc.returncode != 0:
         reason = (proc.stderr or proc.stdout or "").strip() or f"exit {proc.returncode}"
-        return {"available": False, "source": "nvidia-smi", "captured_at": stamp,
+        return {**meta, "available": False, "source": "nvidia-smi",
+                "captured_at": stamp,
                 "reason": f"nvidia-smi failed: {reason}", "gpus": None}
     gpus = []
     for line in proc.stdout.strip().splitlines():
         parts = [p.strip() for p in line.split(",")]
         if len(parts) < 6:
             continue
+        idx = _snap_num(parts[0], integer=True)
+        if indices is not None and idx not in indices:
+            continue
         gpus.append({
-            "index": _snap_num(parts[0], integer=True),
+            "index": idx,
             "utilization_gpu_pct": _snap_num(parts[1], integer=True),
             "clocks_sm_mhz": _snap_num(parts[2], integer=True),
             "power_draw_w": _snap_num(parts[3]),
@@ -372,10 +409,52 @@ def capture_gpu_snapshot(now: datetime | None = None) -> dict:
             "memory_used_mib": _snap_num(parts[5]),
         })
     if not gpus:
-        return {"available": False, "source": "nvidia-smi", "captured_at": stamp,
-                "reason": "nvidia-smi returned no GPU rows", "gpus": None}
-    return {"available": True, "source": "nvidia-smi", "captured_at": stamp,
-            "reason": None, "gpus": gpus}
+        reason = ("nvidia-smi returned no GPU rows" if indices is None else
+                  f"pinned client GPU index(es) {indices} not present in "
+                  "nvidia-smi output")
+        return {**meta, "available": False, "source": "nvidia-smi",
+                "captured_at": stamp, "reason": reason, "gpus": None}
+    return {**meta, "available": True, "source": "nvidia-smi",
+            "captured_at": stamp, "reason": None, "gpus": gpus}
+
+
+def capture_gpu_snapshot(now: datetime | None = None, *,
+                         gpu_indices=None) -> dict:
+    """Backward-compatible alias: client-local snapshot with optional pin."""
+    return capture_client_gpu_snapshot(now, gpu_indices=gpu_indices)
+
+
+def server_gpu_snapshot() -> dict:
+    """The benchmark client never SSHes to the server: honest null + reason."""
+    return {"scope": "server", "start": None, "end": None, "available": False,
+            "reason": "server_gpu_not_queried"}
+
+
+def _endpoint_scope(endpoint: Any) -> str:
+    """Classify an endpoint (or list) as local/remote for provenance."""
+    from urllib.parse import urlparse
+    import platform
+    values = endpoint if isinstance(endpoint, (list, tuple)) else [endpoint]
+    scopes = []
+    for value in values:
+        if not isinstance(value, str) or not value.strip():
+            continue
+        parsed = urlparse(value if "://" in value else "//" + value)
+        host = (parsed.hostname or "").lower()
+        if not host:
+            scopes.append("unknown")
+        elif (host in ("localhost", "::1") or host.startswith("127.")
+              or host == platform.node().lower()):
+            scopes.append("local")
+        else:
+            scopes.append("remote")
+    if not scopes:
+        return "unknown"
+    if "remote" in scopes:
+        return "remote"
+    if all(s == "local" for s in scopes):
+        return "local"
+    return "unknown"
 
 
 # --------------------------------------------------------------------------- #
@@ -483,10 +562,12 @@ def build_provenance(run_id: str, *, model: str, endpoint: Any,
             "server_reason": (None if server_gpu is not None
                               else "server GPU not supplied (--server-meta/--note)"),
         },
-        "gpu_snapshot": {
+        "endpoint_scope": _endpoint_scope(endpoint),
+        "client_gpu_snapshot": {
             "start": gpu_snapshot_start,
             "end": gpu_snapshot_end,
         },
+        "server_gpu_snapshot": server_gpu_snapshot(),
         "comment": comment,
         "comment_keys": parse_comment_keys(comment),
         "comment_missing": comment_missing(comment),
@@ -547,14 +628,58 @@ def validate_provenance(prov: dict) -> list[str]:
             issues.append("measurement_schema.clock_id does not match clock_id")
         if not schema.get("bound") and not schema.get("clock_id_reason"):
             issues.append("unbound clock_id without a reason")
-    snap = prov.get("gpu_snapshot") or {}
-    for side in ("start", "end"):
-        s = snap.get(side)
-        if s is None:
-            issues.append(f"gpu_snapshot.{side} missing")
-        elif not s.get("available") and not s.get("reason"):
-            issues.append(f"gpu_snapshot.{side} unavailable without a reason")
+    if "client_gpu_snapshot" in prov or "server_gpu_snapshot" in prov:
+        client = prov.get("client_gpu_snapshot") or {}
+        for side in ("start", "end"):
+            s = client.get(side)
+            if s is None:
+                issues.append(f"client_gpu_snapshot.{side} missing")
+            elif not isinstance(s, dict):
+                issues.append(f"client_gpu_snapshot.{side} is not an object")
+            elif not s.get("available") and not s.get("reason"):
+                issues.append(
+                    f"client_gpu_snapshot.{side} unavailable without a reason")
+            elif "label" not in s:
+                issues.append(f"client_gpu_snapshot.{side} missing label")
+        srv = prov.get("server_gpu_snapshot")
+        if not isinstance(srv, dict):
+            issues.append("server_gpu_snapshot missing")
+        else:
+            for side in ("start", "end"):
+                if srv.get(side) is None and not srv.get("reason"):
+                    issues.append("server_gpu_snapshot null without a reason")
+    else:
+        # Legacy v2 provenance written before the client/server split stays
+        # readable: old gpu_snapshot was client-local and unlabelled.
+        snap = prov.get("gpu_snapshot") or {}
+        for side in ("start", "end"):
+            s = snap.get(side)
+            if s is None:
+                issues.append(f"gpu_snapshot.{side} missing")
+            elif not s.get("available") and not s.get("reason"):
+                issues.append(f"gpu_snapshot.{side} unavailable without a reason")
     return issues
+
+
+def gpu_snapshots_view(prov: dict) -> dict:
+    """Normalised client/server snapshot view, including legacy v2 runs."""
+    if not isinstance(prov, dict):
+        return {"client_gpu_snapshot": None,
+                "server_gpu_snapshot": server_gpu_snapshot(), "legacy": True}
+    if "client_gpu_snapshot" in prov or "server_gpu_snapshot" in prov:
+        return {
+            "client_gpu_snapshot": prov.get("client_gpu_snapshot"),
+            "server_gpu_snapshot": prov.get("server_gpu_snapshot"),
+            "legacy": False,
+        }
+    old = prov.get("gpu_snapshot") or {}
+    legacy_client = {
+        "start": old.get("start"), "end": old.get("end"),
+        "label": "legacy v2 gpu_snapshot (client-local, unlabelled)",
+        "legacy": True,
+    }
+    return {"client_gpu_snapshot": legacy_client,
+            "server_gpu_snapshot": server_gpu_snapshot(), "legacy": True}
 
 
 # --------------------------------------------------------------------------- #

@@ -118,6 +118,25 @@ def _power_log_source(args) -> str | None:
     return dict(getattr(args, "note", None) or []).get("power_log")
 
 
+def _apply_client_gpu_pin(args, cfg) -> None:
+    pin = getattr(args, "client_gpu_index", None)
+    if pin:
+        args._client_gpu_indices = sorted({int(x) for x in pin})
+    else:
+        from_cfg = getattr(cfg, "client_gpu_indices", None)
+        args._client_gpu_indices = ([int(x) for x in from_cfg]
+                                    if from_cfg else None)
+
+
+def _client_gpu_indices(args) -> list[int] | None:
+    values = getattr(args, "_client_gpu_indices", None)
+    if values is None:
+        values = getattr(args, "client_gpu_index", None)
+    if not values:
+        return None
+    return sorted({int(x) for x in values})
+
+
 def _open_default_run(args, model: str, endpoint, *,
                       server_meta: dict | None = None) -> tuple[Path | None, str | None, dict | None]:
     """Allocate and index a v2 run dir for commands without explicit --out.
@@ -138,7 +157,7 @@ def _open_default_run(args, model: str, endpoint, *,
         binary_sha256=binary, pack_sha256=pack,
         comment=getattr(args, "comment", None), endpoint=endpoint)
     print(f"output: {run_dir}")
-    return run_dir, run_id, storage.capture_gpu_snapshot()
+    return run_dir, run_id, storage.capture_client_gpu_snapshot(gpu_indices=_client_gpu_indices(args))
 
 
 def _write_default_run(run_dir: Path, run_id: str, report: dict, *,
@@ -203,6 +222,11 @@ def _add_storage_flags(parser, *, has_hash_flags: bool = True) -> None:
     parser.add_argument("--power-log", default=None, metavar="PATH",
                         help="power log file copied into the run directory raw/ "
                              "with sha256; without it power-log-ref is unavailable")
+    parser.add_argument("--client-gpu-index", action="append", type=int,
+                        default=None, metavar="N",
+                        help="pin the client GPU snapshot to nvidia-smi index N "
+                             "(repeatable; without it all client GPUs are "
+                             "labelled 'alle GPUs des Clients, ungepinnt')")
     if has_hash_flags:
         parser.add_argument("--binary-sha256", default=None,
                             help="engine binary SHA-256 for provenance (never guessed)")
@@ -349,6 +373,7 @@ def cmd_run(args):
                                      else args.sampler_interval),
         **_phase_overrides(args),
     })
+    _apply_client_gpu_pin(args, cfg)
     phases = [name for name, field in PHASES.items() if getattr(cfg, field)]
     if not phases:
         sys.exit("every phase is switched off — nothing to measure. Pass "
@@ -502,7 +527,7 @@ def cmd_run(args):
                 md = render_markdown(results, detail=cfg.report_detail)
             except Exception:
                 md = _partial_markdown(results, reason)
-            gpu_end = storage.capture_gpu_snapshot()
+            gpu_end = storage.capture_client_gpu_snapshot(gpu_indices=_client_gpu_indices(args))
             try:
                 _write_default_run(
                     run_dir, run_id, results, args=args, model=args.model,
@@ -579,7 +604,7 @@ def cmd_run(args):
         html_text = (None if args.no_html else
                      render_html(results, detail=cfg.report_detail,
                                  source_path=str(run_dir / "report.json")))
-        gpu_end = storage.capture_gpu_snapshot()
+        gpu_end = storage.capture_client_gpu_snapshot(gpu_indices=_client_gpu_indices(args))
         _write_default_run(
             run_dir, run_id, results, args=args, model=args.model,
             endpoint=args.endpoint, markdown=md, html_text=html_text,
@@ -629,6 +654,7 @@ def cmd_ab(args):
         "unique_nonce": args.unique_nonce,
         "chat_template_kwargs": args.chat_template_kwargs,
     })
+    _apply_client_gpu_pin(args, cfg)
     corpus = order_corpus(load_corpus(args.corpus, args.categories), cfg.category_order)
     # An A/B result that doesn't record which box, which GPU or which day it ran
     # is not archivable — and A/B is this tool's headline claim. Built before the
@@ -688,7 +714,7 @@ def cmd_ab(args):
                     run_dir, run_id, ab, args=args, model=args.model,
                     endpoint=[args.endpoint_a, args.endpoint_b], markdown=md,
                     server_meta=None, gpu_start=gpu_start,
-                    gpu_end=storage.capture_gpu_snapshot(),
+                    gpu_end=storage.capture_client_gpu_snapshot(gpu_indices=_client_gpu_indices(args)),
                     status="partial", reason=reason)
             except Exception as write_exc:
                 print(f"warning: partial report write failed: {write_exc}")
@@ -713,7 +739,7 @@ def cmd_ab(args):
             run_dir, run_id, ab, args=args, model=args.model,
             endpoint=[args.endpoint_a, args.endpoint_b], markdown=md,
             server_meta=None, gpu_start=gpu_start,
-            gpu_end=storage.capture_gpu_snapshot(), status="complete")
+            gpu_end=storage.capture_client_gpu_snapshot(gpu_indices=_client_gpu_indices(args)), status="complete")
         print(md)
         return
     storage.apply_report_metadata(
@@ -751,7 +777,7 @@ def _write_partial_simple(run_dir: Path, run_id: str, payload: dict, *,
         _write_default_run(
             run_dir, run_id, payload, args=args, model=model, endpoint=endpoint,
             markdown=md, server_meta=None, gpu_start=gpu_start,
-            gpu_end=storage.capture_gpu_snapshot(), status="partial",
+            gpu_end=storage.capture_client_gpu_snapshot(gpu_indices=_client_gpu_indices(args)), status="partial",
             reason=reason)
     except Exception as write_exc:
         print(f"warning: partial report write failed: {write_exc}")
@@ -791,6 +817,7 @@ def cmd_smart_run(args):
                      "the canonical cell_gate format pid:<pid>@<start_time>")
         args.engine_instance_id = canon
     cfg = Config.load(args.config)
+    _apply_client_gpu_pin(args, cfg)
     key = _api_key(args.api_key)
     stages = [parse_stage_tokens(s) for s in args.stages]
     cats = list(args.categories or CATEGORY_TASKS)
@@ -839,7 +866,7 @@ def cmd_smart_run(args):
             _write_default_run(
                 run_dir, run_id, cal, args=args, model=args.model,
                 endpoint=args.endpoint, markdown=md, server_meta=None,
-                gpu_start=gpu_start, gpu_end=storage.capture_gpu_snapshot(),
+                gpu_start=gpu_start, gpu_end=storage.capture_client_gpu_snapshot(gpu_indices=_client_gpu_indices(args)),
                 status="complete")
             print(md)
             return
@@ -913,7 +940,7 @@ def cmd_smart_run(args):
         _write_default_run(
             run_dir, run_id, doc, args=args, model=args.model,
             endpoint=args.endpoint, markdown=md, server_meta=None,
-            gpu_start=gpu_start, gpu_end=storage.capture_gpu_snapshot(),
+            gpu_start=gpu_start, gpu_end=storage.capture_client_gpu_snapshot(gpu_indices=_client_gpu_indices(args)),
             status="complete")
         print(md)
         return
@@ -976,6 +1003,7 @@ def _load_cells_input(path: str) -> list:
 def cmd_peer_run(args):
     from .peer_load import normalize_targets, run_peer_load, validate_peer_load
     cfg = Config.load(args.config)
+    _apply_client_gpu_pin(args, cfg)
     key = _api_key(args.api_key)
     try:
         raw_targets = json.loads(Path(args.targets).read_text())
@@ -1032,7 +1060,7 @@ def cmd_peer_run(args):
         _write_default_run(
             run_dir, run_id, doc, args=args, model=str(args.arm),
             endpoint=args.targets, markdown=md, server_meta=None,
-            gpu_start=gpu_start, gpu_end=storage.capture_gpu_snapshot(),
+            gpu_start=gpu_start, gpu_end=storage.capture_client_gpu_snapshot(gpu_indices=_client_gpu_indices(args)),
             status="complete")
         print(md)
         return

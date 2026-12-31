@@ -218,7 +218,10 @@ def test_comment_roundtrip_keys_power_log_and_provenance(server, tmp_path,
     assert prov["measurement_schema"]["clock_id"] == prov["clock_id"]
     assert prov["measurement_schema"]["schema_version"] == prov["schema_version"]
     assert prov["measurement_ids"]["run_id"] == prov["run_id"] == d.name
-    assert prov["gpu_snapshot"]["start"] and prov["gpu_snapshot"]["end"]
+    assert prov["client_gpu_snapshot"]["start"] and prov["client_gpu_snapshot"]["end"]
+    assert prov["server_gpu_snapshot"]["start"] is None
+    assert prov["server_gpu_snapshot"]["end"] is None
+    assert prov["server_gpu_snapshot"]["reason"] == "server_gpu_not_queried"
     assert prov["status"] == "complete"
 
     # power log copied into raw/ with digest, ref points at the copy
@@ -264,15 +267,113 @@ def test_gpu_snapshot_null_path_has_reason(monkeypatch, tmp_path):
         raise FileNotFoundError("nvidia-smi not installed")
 
     monkeypatch.setattr(storage.subprocess, "run", no_smi)
-    snap = storage.capture_gpu_snapshot()
+    snap = storage.capture_client_gpu_snapshot()
     assert snap["available"] is False
     assert snap["gpus"] is None
     assert "nvidia-smi unavailable" in snap["reason"]
+    assert snap["label"] == "alle GPUs des Clients, ungepinnt"
+    assert snap["pinned"] is False and snap["gpu_indices"] is None
     prov = storage.build_provenance(
         "r1", model="m", endpoint="http://x", argv=["run"],
         comment=None, gpu_snapshot_start=snap, gpu_snapshot_end=snap)
-    assert prov["gpu_snapshot"]["start"]["available"] is False
+    assert prov["client_gpu_snapshot"]["start"]["available"] is False
     assert storage.validate_provenance(prov) == []
+
+
+class _FakeSmi:
+    def __init__(self, stdout):
+        self.stdout = stdout
+        self.returncode = 0
+        self.stderr = ""
+
+
+_SMI_TWO_GPUS = "0, 10, 1800, 50.5, 55, 1000\n1, 90, 2400, 120.0, 70, 4000\n"
+
+
+def test_client_snapshot_unpinned_and_pinned_labels(monkeypatch):
+    monkeypatch.setattr(storage.subprocess, "run",
+                        lambda *a, **k: _FakeSmi(_SMI_TWO_GPUS))
+    all_snap = storage.capture_client_gpu_snapshot()
+    assert all_snap["available"] is True
+    assert all_snap["scope"] == "client_local"
+    assert all_snap["pinned"] is False
+    assert all_snap["gpu_indices"] is None
+    assert all_snap["label"] == "alle GPUs des Clients, ungepinnt"
+    assert [g["index"] for g in all_snap["gpus"]] == [0, 1]
+    assert all_snap["gpus"][1]["power_draw_w"] == 120.0
+    assert all_snap["gpus"][1]["clocks_sm_mhz"] == 2400
+
+    pinned = storage.capture_client_gpu_snapshot(gpu_indices=[1])
+    assert pinned["available"] is True
+    assert pinned["pinned"] is True and pinned["gpu_indices"] == [1]
+    assert "1" in pinned["label"]
+    assert [g["index"] for g in pinned["gpus"]] == [1]
+    missing = storage.capture_client_gpu_snapshot(gpu_indices=[7])
+    assert missing["available"] is False and missing["gpus"] is None
+    assert "not present" in missing["reason"]
+
+
+def test_remote_endpoint_keeps_server_snapshot_null_and_labels_client(monkeypatch):
+    monkeypatch.setattr(storage.subprocess, "run",
+                        lambda *a, **k: _FakeSmi(_SMI_TWO_GPUS))
+    snap = storage.capture_client_gpu_snapshot()
+    prov = storage.build_provenance(
+        "r1", model="m", endpoint="http://192.0.2.10:8080/v1",
+        argv=["run"], comment="remote", gpu_snapshot_start=snap,
+        gpu_snapshot_end=snap)
+    assert prov["endpoint_scope"] == "remote"
+    assert prov["client_gpu_snapshot"]["start"]["scope"] == "client_local"
+    assert prov["client_gpu_snapshot"]["start"]["label"] == (
+        "alle GPUs des Clients, ungepinnt")
+    assert prov["server_gpu_snapshot"] == {
+        "scope": "server", "start": None, "end": None, "available": False,
+        "reason": "server_gpu_not_queried"}
+    assert storage.validate_provenance(prov) == []
+
+
+def test_local_run_gpu_snapshot_pinned_via_cli(server, tmp_path, monkeypatch):
+    home = tmp_path / "bb"
+    calls = []
+
+    def fake_capture(now=None, *, gpu_indices=None):
+        calls.append(gpu_indices)
+        return {"scope": "client_local",
+                "label": storage._client_snapshot_label(gpu_indices),
+                "pinned": bool(gpu_indices), "gpu_indices": gpu_indices,
+                "available": False, "source": "nvidia-smi",
+                "captured_at": "2026-01-01T00:00:00+01:00",
+                "reason": "test fixture", "gpus": None}
+
+    monkeypatch.setattr(storage, "capture_client_gpu_snapshot", fake_capture)
+    _run_prefill(server, home, monkeypatch, "--client-gpu-index", "0")
+    d = _run_dir(home)
+    prov = json.loads((d / "provenance.json").read_text())
+    assert calls and all(c == [0] for c in calls)
+    assert prov["endpoint_scope"] == "local"
+    client = prov["client_gpu_snapshot"]
+    assert client["start"]["pinned"] is True
+    assert client["start"]["gpu_indices"] == [0]
+    assert "0" in client["start"]["label"]
+    assert prov["server_gpu_snapshot"]["start"] is None
+    assert prov["server_gpu_snapshot"]["reason"] == "server_gpu_not_queried"
+    assert storage.validate_provenance(prov) == []
+
+
+def test_legacy_v2_gpu_snapshot_without_split_remains_readable(monkeypatch):
+    old_snap = {"available": False, "reason": "legacy no gpu", "gpus": None}
+    prov = storage.build_provenance(
+        "old-run", model="m", endpoint="http://127.0.0.1:8080/v1",
+        argv=["run"], comment=None, gpu_snapshot_start=old_snap,
+        gpu_snapshot_end=old_snap)
+    # recreate a pre-split v2 provenance: old gpu_snapshot only
+    prov.pop("client_gpu_snapshot")
+    prov.pop("server_gpu_snapshot")
+    prov["gpu_snapshot"] = {"start": old_snap, "end": old_snap}
+    assert storage.validate_provenance(prov) == []
+    view = storage.gpu_snapshots_view(prov)
+    assert view["legacy"] is True
+    assert view["client_gpu_snapshot"]["start"] == old_snap
+    assert view["server_gpu_snapshot"]["reason"] == "server_gpu_not_queried"
 
 
 def test_provenance_null_hashes_need_reason():
