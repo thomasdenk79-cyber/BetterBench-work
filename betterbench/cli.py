@@ -143,8 +143,9 @@ def _attach_power(report: dict, args, groups: dict | None = None) -> None:
             "unit": "W", "time_unit": "s", "n": 0, "interval_s": None,
             "t0": None, "t0_epoch_s": None, "duration_s": None,
             "mean_w": None, "min_w": None, "max_w": None,
-            "gpu_index": None, "gpu_uuid": None, "samples": [],
-            "rows_skipped": 0,
+            "gpu_index": None, "gpu_uuid": None,
+            "gpu_count": 0, "gpu_uuids": [], "gpus": {},
+            "samples": [], "rows_skipped": 0, "duplicate_rows": 0,
         }
         energy = {"unit": "J", "method": "trapezoid",
                   "available": False, "reason": power.NO_POWER_REASON}

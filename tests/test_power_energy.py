@@ -172,3 +172,91 @@ def test_attach_power_without_log_is_honest_unavailable(tmp_path):
     assert "no power log supplied" in report["power_series"]["reason"]
     assert report["power_energy"]["available"] is False
     assert report["power_energy"]["phases"]["prefill"]["energy_j"] is None
+
+
+def test_multi_gpu_same_timestamp_keeps_series_and_sums_energy():
+    """400 W GPU-A + 80 W GPU-B at the same timestamps x 1 s -> 480 J total."""
+    text = (
+        "2026-12-31T12:00:00Z, 0, GPU-A, 95, 1800, 400.0, 60, 9000\n"
+        "2026-12-31T12:00:00Z, 1, GPU-B, 95, 1800, 80.0, 60, 9000\n"
+        "2026-12-31T12:00:01Z, 0, GPU-A, 95, 1800, 400.0, 60, 9000\n"
+        "2026-12-31T12:00:01Z, 1, GPU-B, 95, 1800, 80.0, 60, 9000\n"
+    )
+    series = power.parse_power_csv(text)
+    assert series["available"] is True
+    assert series["gpu_count"] == 2
+    assert set(series["gpus"]) == {"GPU-A", "GPU-B"}
+    assert series["gpus"]["GPU-A"]["gpu_index"] == 0
+    assert series["gpus"]["GPU-B"]["gpu_index"] == 1
+    assert series["gpus"]["GPU-A"]["mean_w"] == pytest.approx(400.0)
+    assert series["gpus"]["GPU-B"]["mean_w"] == pytest.approx(80.0)
+    assert series["duplicate_rows"] == 0
+    assert series["samples"][0]["missing_gpus"] == []
+
+    start = series["t0_epoch_s"]
+    result = power.energy_windows(series, {
+        "phase": {"start": start, "end": start + 1.0, "tokens": 10},
+    })["phase"]
+    assert result["per_gpu"]["GPU-A"]["energy_j"] == pytest.approx(
+        400.0, abs=1e-9)
+    assert result["per_gpu"]["GPU-B"]["energy_j"] == pytest.approx(
+        80.0, abs=1e-9)
+    assert result["energy_j"] == pytest.approx(480.0, abs=1e-9)
+    assert result["energy_per_token_j"] == pytest.approx(48.0)
+    assert result["gpus_missing"] == []
+    assert result["all_gpus_covered"] is True
+
+
+def test_mixed_intervals_phase_coverage_per_gpu_none_not_zero():
+    """GPU-B is sparse: missing samples and uncovered phases are explicit."""
+    text = (
+        "2026-12-31T12:00:00Z, 0, GPU-A, 95, 1800, 400.0, 60, 9000\n"
+        "2026-12-31T12:00:00Z, 1, GPU-B, 95, 1800, 80.0, 60, 9000\n"
+        "2026-12-31T12:00:01Z, 0, GPU-A, 95, 1800, 400.0, 60, 9000\n"
+        "2026-12-31T12:00:02Z, 0, GPU-A, 95, 1800, 400.0, 60, 9000\n"
+        "2026-12-31T12:00:02Z, 1, GPU-B, 95, 1800, 80.0, 60, 9000\n"
+        "2026-12-31T12:00:03Z, 0, GPU-A, 95, 1800, 400.0, 60, 9000\n"
+    )
+    series = power.parse_power_csv(text)
+    assert series["gpus"]["GPU-A"]["missing_samples"] == 0
+    assert series["gpus"]["GPU-B"]["missing_samples"] == 2
+    assert series["gpus"]["GPU-B"]["sample_coverage"] == pytest.approx(0.5)
+    assert series["samples"][1]["missing_gpus"] == ["GPU-B"]
+
+    start = series["t0_epoch_s"]
+    result = power.energy_windows(series, {
+        "full": {"start": start, "end": start + 3.0, "tokens": 10},
+        "tail": {"start": start + 2.0, "end": start + 3.0, "tokens": 10},
+    })
+    full = result["full"]
+    assert full["per_gpu"]["GPU-A"]["energy_j"] == pytest.approx(
+        1200.0, abs=1e-9)
+    assert full["per_gpu"]["GPU-B"]["energy_j"] == pytest.approx(
+        160.0, abs=1e-9)
+    assert full["per_gpu"]["GPU-B"]["covered_s"] == pytest.approx(2.0)
+    assert full["per_gpu"]["GPU-B"]["coverage_fraction"] == pytest.approx(
+        2.0 / 3.0)
+    assert full["energy_j"] == pytest.approx(1360.0, abs=1e-9)
+
+    tail = result["tail"]
+    assert tail["per_gpu"]["GPU-A"]["energy_j"] == pytest.approx(
+        400.0, abs=1e-9)
+    assert tail["per_gpu"]["GPU-A"]["covered_s"] == pytest.approx(1.0)
+    assert tail["per_gpu"]["GPU-A"]["coverage_fraction"] == pytest.approx(1.0)
+    assert tail["per_gpu"]["GPU-B"]["energy_j"] is None
+    assert tail["per_gpu"]["GPU-B"]["covered_s"] is None
+    assert tail["per_gpu"]["GPU-B"]["coverage_fraction"] is None
+    assert tail["energy_j"] == pytest.approx(400.0, abs=1e-9)
+    assert tail["gpus_missing"] == ["GPU-B"]
+    assert tail["all_gpus_covered"] is False
+
+
+def test_duplicate_gpu_timestamp_is_counted_not_silent():
+    text = (
+        "2026-12-31T12:00:00Z, 0, GPU-A, 95, 1800, 400.0, 60, 9000\n"
+        "2026-12-31T12:00:00Z, 0, GPU-A, 95, 1800, 410.0, 60, 9000\n"
+        "2026-12-31T12:00:01Z, 0, GPU-A, 95, 1800, 400.0, 60, 9000\n"
+    )
+    series = power.parse_power_csv(text)
+    assert series["duplicate_rows"] == 1
+    assert series["gpus"]["GPU-A"]["n"] == 2

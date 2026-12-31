@@ -119,13 +119,35 @@ def _median_positive(values: list[float]) -> float | None:
     return xs[mid] if len(xs) % 2 else (xs[mid - 1] + xs[mid]) / 2.0
 
 
+def _series_stats(points: list[tuple[float, float]], t0: float) -> dict:
+    """Build one relative-time watt series for a single GPU."""
+    watts_values = [w for _, w in points]
+    dts = [b[0] - a[0] for a, b in zip(points, points[1:])]
+    interval = _median_positive(dts)
+    return {
+        "n": len(points),
+        "interval_s": round(interval, 6) if interval is not None else None,
+        "t0": _iso_from_epoch(t0),
+        "t0_epoch_s": round(t0, 6),
+        "duration_s": round(points[-1][0] - points[0][0], 6) if points else None,
+        "mean_w": round(sum(watts_values) / len(watts_values), 6),
+        "min_w": round(min(watts_values), 6),
+        "max_w": round(max(watts_values), 6),
+        "samples": [{"t_rel_s": round(ts - t0, 6),
+                     "power_w": round(watts, 6)} for ts, watts in points],
+    }
+
+
 def parse_power_csv(text: str) -> dict:
-    """Parse a 1-Hz power CSV into a relative-time watt series.
+    """Parse a 1-Hz power CSV into one relative-time series per GPU-UUID.
 
     Supports nvidia-smi's no-header CSV (timestamp,index,uuid,...,power.draw)
-    and a header row naming ``timestamp`` and ``power.draw``/``power_w``.
-    Rows without a parseable timestamp or finite watt reading are skipped.
-    A file with no usable rows returns ``available: false`` + reason.
+    and a header row naming timestamp/index/uuid/power.draw (or power_w).
+    Each row is one GPU at one timestamp; readings are keyed by GPU-UUID (or
+    index as fallback), never overwritten across different GPUs.  Rows without
+    a parseable timestamp or finite watt reading are skipped.  Duplicate
+    (uuid, timestamp) rows are counted, not silently hidden.  A file with no
+    usable rows returns ``available: false`` + reason.
     """
     base: dict[str, Any] = {
         "schema": POWER_SERIES_SCHEMA,
@@ -143,8 +165,12 @@ def parse_power_csv(text: str) -> dict:
         "max_w": None,
         "gpu_index": None,
         "gpu_uuid": None,
+        "gpu_count": 0,
+        "gpu_uuids": [],
+        "gpus": {},
         "samples": [],
         "rows_skipped": 0,
+        "duplicate_rows": 0,
     }
     raw_lines = [(i, line.strip()) for i, line in enumerate(text.splitlines())
                  if line.strip() and not line.lstrip().startswith("#")]
@@ -152,7 +178,7 @@ def parse_power_csv(text: str) -> dict:
         base["reason"] = EMPTY_REASON
         return base
 
-    ts_idx, power_idx = 0, 5
+    ts_idx, idx_idx, uuid_idx, power_idx = 0, 1, 2, 5
     jump = 0
     first_fields = [p.strip().strip('"') for p in raw_lines[0][1].split(",")]
     if (_parse_timestamp(first_fields[0]) is None
@@ -170,11 +196,15 @@ def parse_power_csv(text: str) -> dict:
         else:
             base["reason"] = "power log header has no power.draw/power_w column"
             return base
+        uuid_idx = next((i for i, c in enumerate(cols)
+                         if "uuid" in c), None)
+        idx_idx = next((i for i, c in enumerate(cols)
+                        if c in ("index", "gpu", "gpu_index")), None)
         jump = 1
 
-    by_ts: dict[float, float] = {}
-    gpu_index: Any = None
-    gpu_uuid: Any = None
+    per_gpu: dict[str, dict[float, float]] = {}
+    gpu_indices: dict[str, Any] = {}
+    duplicate_rows = 0
     skipped = 0
     for _, line in raw_lines[jump:]:
         parts = [p.strip().strip('"') for p in line.split(",")]
@@ -186,43 +216,102 @@ def parse_power_csv(text: str) -> dict:
         if ts is None or watts is None:
             skipped += 1
             continue
-        by_ts[ts] = watts          # duplicate timestamp: keep last reading
-        if len(parts) >= 3:
-            if gpu_index is None:
+        uuid = (parts[uuid_idx]
+                if uuid_idx is not None and uuid_idx < len(parts)
+                and parts[uuid_idx] else None)
+        idx = (parts[idx_idx]
+               if idx_idx is not None and idx_idx < len(parts) else None)
+        if uuid is None:
+            key = f"index:{idx}" if idx not in (None, "") else "unknown"
+        else:
+            key = uuid
+        points = per_gpu.setdefault(key, {})
+        if ts in points:
+            duplicate_rows += 1       # counted, not silently overwritten
+        points[ts] = watts
+        if key not in gpu_indices:
+            parsed_idx: Any = None
+            if idx not in (None, ""):
                 try:
-                    gpu_index = int(parts[1])
+                    parsed_idx = int(idx)
                 except ValueError:
-                    gpu_index = parts[1] if parts[1] else None
-            if gpu_uuid is None and parts[2]:
-                gpu_uuid = parts[2]
-    if not by_ts:
+                    parsed_idx = idx
+            gpu_indices[key] = parsed_idx
+    if not per_gpu:
         base["reason"] = UNPARSEABLE_REASON
         base["rows_skipped"] = skipped
+        base["duplicate_rows"] = duplicate_rows
         return base
 
-    points = sorted(by_ts.items())
-    t0 = points[0][0]
-    t_last = points[-1][0]
-    samples = [{"t_rel_s": round(ts - t0, 6),
-                "power_w": round(watts, 6)} for ts, watts in points]
-    watts_values = [w for _, w in points]
-    dts = [b[0] - a[0] for a, b in zip(points, points[1:])]
+    all_ts = sorted({ts for points in per_gpu.values() for ts in points})
+    t0 = all_ts[0]
+    t_last = all_ts[-1]
+    union_n = len(all_ts)
+    gpus: dict[str, dict] = {}
+    ordered_keys = sorted(per_gpu, key=lambda k: (
+        min(per_gpu[k]), k))
+    for key in ordered_keys:
+        points = sorted(per_gpu[key].items())
+        stats = _series_stats(points, t0)
+        missing = union_n - len(points)
+        gpus[key] = {
+            "gpu_uuid": key if not key.startswith(("index:", "unknown")) else None,
+            "gpu_index": gpu_indices.get(key),
+            "n": stats["n"],
+            "interval_s": stats["interval_s"],
+            "t0": stats["t0"],
+            "t0_epoch_s": stats["t0_epoch_s"],
+            "duration_s": stats["duration_s"],
+            "mean_w": stats["mean_w"],
+            "min_w": stats["min_w"],
+            "max_w": stats["max_w"],
+            "missing_samples": missing,
+            "sample_coverage": round(len(points) / union_n, 6) if union_n else None,
+            "samples": stats["samples"],
+        }
+
+    # Per-timestamp aggregate: sum of present GPUs, missing GPUs made explicit.
+    timestamps: dict[float, dict[str, float]] = {}
+    for key in ordered_keys:
+        for ts, watts in per_gpu[key].items():
+            timestamps.setdefault(ts, {})[key] = watts
+    all_keys = set(ordered_keys)
+    total_samples = []
+    total_watts = []
+    for ts in all_ts:
+        present = timestamps[ts]
+        missing = sorted(all_keys - set(present))
+        total = sum(present.values())
+        total_watts.append(total)
+        total_samples.append({
+            "t_rel_s": round(ts - t0, 6),
+            "power_w": round(total, 6),
+            "gpus_present": sorted(present),
+            "missing_gpus": missing,
+        })
+    dts = [b - a for a, b in zip(all_ts, all_ts[1:])]
     interval = _median_positive(dts)
+    single = ordered_keys[0] if len(ordered_keys) == 1 else None
     base.update({
         "available": True,
         "reason": None,
-        "n": len(samples),
+        "n": union_n,
         "interval_s": round(interval, 6) if interval is not None else None,
         "t0": _iso_from_epoch(t0),
         "t0_epoch_s": round(t0, 6),
         "duration_s": round(t_last - t0, 6),
-        "mean_w": round(sum(watts_values) / len(watts_values), 6),
-        "min_w": round(min(watts_values), 6),
-        "max_w": round(max(watts_values), 6),
-        "gpu_index": gpu_index,
-        "gpu_uuid": gpu_uuid,
-        "samples": samples,
+        "mean_w": round(sum(total_watts) / len(total_watts), 6),
+        "min_w": round(min(total_watts), 6),
+        "max_w": round(max(total_watts), 6),
+        "gpu_index": gpus[single]["gpu_index"] if single else None,
+        "gpu_uuid": (gpus[single]["gpu_uuid"]
+                     or single) if single else None,
+        "gpu_count": len(ordered_keys),
+        "gpu_uuids": ordered_keys,
+        "gpus": gpus,
+        "samples": total_samples,
         "rows_skipped": skipped,
+        "duplicate_rows": duplicate_rows,
     })
     return base
 
@@ -272,18 +361,47 @@ def integrate_energy_j(samples: list[tuple[float, float]],
     return total
 
 
+def _series_gpu_samples(series: dict) -> dict[str, list[tuple[float, float]]]:
+    """Extract absolute ``(epoch_s, watts)`` samples per GPU key."""
+    per_gpu: dict[str, list[tuple[float, float]]] = {}
+    if not isinstance(series, dict) or not series.get("available"):
+        return per_gpu
+    gpus = series.get("gpus")
+    if isinstance(gpus, dict) and gpus:
+        for key, entry in gpus.items():
+            if not isinstance(entry, dict):
+                continue
+            t0 = entry.get("t0_epoch_s", series.get("t0_epoch_s"))
+            if not _is_num(t0):
+                continue
+            samples: list[tuple[float, float]] = []
+            for sample in entry.get("samples") or []:
+                rel = sample.get("t_rel_s") if isinstance(sample, dict) else None
+                watts = sample.get("power_w") if isinstance(sample, dict) else None
+                if _is_num(rel) and _is_num(watts):
+                    samples.append((float(t0) + float(rel), float(watts)))
+            per_gpu[str(key)] = samples
+        return per_gpu
+    # Legacy single-GPU series without ``gpus`` map.
+    t0 = series.get("t0_epoch_s")
+    if not _is_num(t0):
+        return per_gpu
+    samples = []
+    for sample in series.get("samples") or []:
+        rel = sample.get("t_rel_s") if isinstance(sample, dict) else None
+        watts = sample.get("power_w") if isinstance(sample, dict) else None
+        if _is_num(rel) and _is_num(watts):
+            samples.append((float(t0) + float(rel), float(watts)))
+    key = series.get("gpu_uuid") or "gpu0"
+    per_gpu[str(key)] = samples
+    return per_gpu
+
+
 def energy_windows(series: dict, windows: dict[str, dict]) -> dict[str, dict]:
-    """Integrate energy per named window and derive J per token."""
+    """Integrate energy per GPU and per named window; sum for total J/token."""
     out: dict[str, dict] = {}
     available = bool(isinstance(series, dict) and series.get("available"))
-    t0 = series.get("t0_epoch_s") if available else None
-    samples: list[tuple[float, float]] = []
-    if available and _is_num(t0):
-        for sample in series.get("samples") or []:
-            rel = sample.get("t_rel_s") if isinstance(sample, dict) else None
-            watts = sample.get("power_w") if isinstance(sample, dict) else None
-            if _is_num(rel) and _is_num(watts):
-                samples.append((float(t0) + float(rel), float(watts)))
+    per_gpu_samples = _series_gpu_samples(series)
     for name, spec in (windows or {}).items():
         spec = spec if isinstance(spec, dict) else {}
         start = spec.get("start")
@@ -293,36 +411,76 @@ def energy_windows(series: dict, windows: dict[str, dict]) -> dict[str, dict]:
                   if _is_num(tokens_raw) and float(tokens_raw) > 0 else None)
         if tokens is not None and tokens.is_integer():
             tokens = int(tokens)
+        duration = (float(end) - float(start)
+                    if _is_num(start) and _is_num(end) else None)
+        per_gpu: dict[str, dict] = {}
+        missing_gpus: list[str] = []
         energy = None
         reason = None
-        coverage = 0.0
+        coverage: float | None = None
         if not available:
             reason = series.get("reason") if isinstance(series, dict) else NO_POWER_REASON
             reason = reason or NO_POWER_REASON
         elif not _is_num(start) or not _is_num(end) or float(end) <= float(start):
             reason = "window needs numeric start < end"
-        elif not samples:
+        elif not per_gpu_samples or not any(per_gpu_samples.values()):
             reason = "power series has no samples"
         else:
-            energy = integrate_energy_j(samples, float(start), float(end))
-            if energy is None:
-                reason = "no power samples overlap window"
+            gpu_energies: list[float] = []
+            coverages: list[float] = []
+            for key, samples in per_gpu_samples.items():
+                gpu_energy = integrate_energy_j(samples, float(start), float(end))
+                gpu_covered: float | None = None
+                if gpu_energy is not None and samples:
+                    lo = max(float(start), samples[0][0])
+                    hi = min(float(end), samples[-1][0])
+                    gpu_covered = max(0.0, hi - lo)
+                fraction = (gpu_covered / duration
+                            if gpu_covered is not None and duration and duration > 0
+                            else None)
+                per_gpu[key] = {
+                    "energy_j": gpu_energy,
+                    "covered_s": gpu_covered,
+                    "coverage_fraction": fraction,
+                    "energy_per_token_j": (gpu_energy / tokens
+                                           if gpu_energy is not None and tokens
+                                           else None),
+                    "reason": None if gpu_energy is not None
+                    else "no power samples overlap window",
+                }
+                if gpu_energy is None:
+                    missing_gpus.append(key)
+                else:
+                    gpu_energies.append(gpu_energy)
+                    if gpu_covered is not None:
+                        coverages.append(gpu_covered)
+            if gpu_energies:
+                energy = sum(gpu_energies)
+                coverage = max(coverages) if coverages else 0.0
             else:
-                lo = max(float(start), samples[0][0])
-                hi = min(float(end), samples[-1][0])
-                coverage = max(0.0, hi - lo)
-        duration = (float(end) - float(start)
-                    if _is_num(start) and _is_num(end) else None)
+                reason = "no power samples overlap window"
+        if not per_gpu and available and reason:
+            # Honest per-GPU visibility even when the window is invalid.
+            for key in per_gpu_samples:
+                per_gpu[key] = {
+                    "energy_j": None, "covered_s": None,
+                    "coverage_fraction": None,
+                    "energy_per_token_j": None, "reason": reason,
+                }
+                missing_gpus.append(key)
         out[name] = {
             "start": start,
             "end": end,
             "duration_s": duration,
-            "covered_s": coverage if energy is not None else None,
+            "covered_s": coverage,
             "energy_j": energy,
             "energy_per_token_j": (energy / tokens
                                    if energy is not None and tokens else None),
             "tokens": tokens,
             "token_basis": spec.get("token_basis"),
+            "per_gpu": per_gpu,
+            "gpus_missing": missing_gpus,
+            "all_gpus_covered": (not missing_gpus) if per_gpu_samples else None,
             "reason": reason,
         }
     return out
