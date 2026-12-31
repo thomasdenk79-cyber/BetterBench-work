@@ -130,6 +130,18 @@ def test_raw_and_measured_gaps_keep_sub_ms_updates():
     assert delivery_gaps(gaps) == []                # legacy 1 ms grouping only
 
 
+def test_delivery_fusion_threshold_is_pinned_and_separates_burst_from_real_sub_ms():
+    from betterbench.client import DELIVERY_FUSION_GAP_MS
+    assert DELIVERY_FUSION_GAP_MS == 0.1
+    # Measured burst fixture below the threshold folds into one delivery.
+    assert measured_delivery_gaps([0.01, 0.01, 5.0]) == pytest.approx([5.02])
+    # Exactly at the threshold (>=) is a separate delivery.
+    assert measured_delivery_gaps([DELIVERY_FUSION_GAP_MS, 5.0]) == pytest.approx(
+        [DELIVERY_FUSION_GAP_MS, 5.0])
+    # The pinned 0.4 ms real-update floor is retained.
+    assert measured_delivery_gaps([0.4, 0.4]) == pytest.approx([0.4, 0.4])
+
+
 def test_sub_ms_stream_updates_are_retained_with_native_itl(server):
     base = server(ttft_ms=5.0, itl_ms=0.4, tokens=30)
     r = _run(base, max_tokens=30)

@@ -76,9 +76,16 @@ EXACT_REASONING_SOURCE = "usage.completion_tokens_details.reasoning_tokens"
 # what it actually measures is the client parsing a burst of messages that came
 # off the socket together.
 DELIVERY_GAP_MS = 1.0
-# Measurement grouping uses only a tiny parse/fusion epsilon so real sub-ms
-# updates (e.g. 0.4 ms) survive; DELIVERY_GAP_MS remains the legacy display
-# grouping used by old callers/tests.
+# Measurement grouping epsilon in milliseconds. It separates two measured
+# floors in this tree, not an assumed server ITL:
+# - a client read/parse burst (tools/mock_server.py:241-248 writes frames in
+#   one flush) shows gaps around 0.007-0.012 ms in
+#   tests/test_chunk_gaps.py::test_delivery_gaps_merge_messages_that_arrived_together;
+# - the smallest real sub-ms update v4 requires us to retain is pinned at
+#   0.4 ms (docs/MEASUREMENT-V4.md; test_sub_ms_stream_updates_are_retained_with_native_itl).
+# 0.1 ms is the documented separator (~10x above the burst fixture, 4x below
+# the 0.4 ms real-update floor); raw gaps stay untouched and DELIVERY_GAP_MS
+# remains the legacy 1 ms display grouping.
 DELIVERY_FUSION_GAP_MS = 0.1
 
 # Optional server-side prompt counting, cached per endpoint/model and
