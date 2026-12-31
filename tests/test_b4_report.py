@@ -668,3 +668,93 @@ def test_render_metadata_measures_total_and_gif_ms_honestly():
     assert results2["measurement"]["render_gif_ms"] is None
     assert results2["measurement"]["render_gif_reason"] == meta2["render_gif_reason"]
 
+
+def _peer_load_fixture_doc():
+    from betterbench.peer_load import _summarize
+    requests = [
+        {"client": 0, "request_index": 0, "target_id": "a",
+         "endpoint": "e", "model": "m", "ok": True, "error": None,
+         "completion_tokens": 10, "prompt_tokens": 100,
+         "ttft_ms": 100.0, "wall_ms": 1000.0, "decode_tps": 100.0,
+         "decode_wall_ms": 900.0, "finish_reason": "stop",
+         "timings": {"predicted_n": 10, "predicted_ms": 100.0},
+         "predicted_n": 10.0, "predicted_ms": 100.0,
+         "engine_single_request_rate_tps": 100.0,
+         "start_monotonic_ms": 0.0, "end_monotonic_ms": 1000.0},
+        {"client": 1, "request_index": 0, "target_id": "b",
+         "endpoint": "e", "model": "m", "ok": True, "error": None,
+         "completion_tokens": 20, "prompt_tokens": 100,
+         "ttft_ms": 200.0, "wall_ms": 1000.0, "decode_tps": 200.0,
+         "decode_wall_ms": 900.0, "finish_reason": "stop",
+         "timings": {"predicted_n": 20, "predicted_ms": 100.0},
+         "predicted_n": 20.0, "predicted_ms": 100.0,
+         "engine_single_request_rate_tps": 200.0,
+         "start_monotonic_ms": 500.0, "end_monotonic_ms": 2000.0},
+    ]
+    doc = {
+        "schema": "peer-load/1",
+        "run": {"peer_group": "P_Pool", "client_count": 2,
+                "pair_id": "p", "stage": "1k"},
+        "targets": [
+            {"id": "a", "endpoint": "e", "model": "m", "weight": 1.0,
+             "slots": 1, "queue_slots": 0},
+            {"id": "b", "endpoint": "e", "model": "m", "weight": 1.0,
+             "slots": 1, "queue_slots": 0},
+        ],
+        "requests": requests,
+        "summary": {},
+    }
+    _summarize(doc)
+    return doc
+
+
+def test_peer_group_agg_output_tps_mapped_from_peer_load_fixture():
+    doc = _peer_load_fixture_doc()
+    assert doc["summary"]["common_wall_ms"] == 2000.0
+    assert doc["summary"]["agg_output_tps"] == 15.0
+    model = b4_report.build_run_b4(doc)
+    peer = model["peer"]
+    assert peer["peer_group_id"] == "P_Pool"
+    assert peer["peer_group_agg_output_tps"] == 15.0
+    assert peer["peer_group_common_wall_ms"] == 2000.0
+    assert peer["source"] == (
+        "peer_load.summary.target_contributions[].output_tps_common_wall")
+    assert "kein Mittel aus Einzel-Request-Raten" in peer["definition"]
+    assert model["peer_group_id"] == "P_Pool"
+    assert model["peer_group_agg_output_tps"] == 15.0
+    assert not [m for m in model["missing"]
+                if m["field"] == "peer_group_agg_output_tps"]
+    rec = b4_report.extract_run(doc, label="P_Pool")
+    assert rec["peer_group_id"] == "P_Pool"
+    assert rec["peer_group_agg_output_tps"] == 15.0
+    assert rec["peer_group_common_wall_ms"] == 2000.0
+    assert rec["peer"]["peer_group_agg_output_tps"] == 15.0
+    assert not [m for m in rec["missing"]
+                if m["field"] == "peer_group_agg_output_tps"]
+
+
+def test_peer_group_agg_output_tps_missing_is_none_with_reason_no_proxy():
+    results = _simple_results()
+    # Single-stream decode exists, but it must never be used as a peer proxy.
+    assert results["single_stream"]["prose"][0]["decode_tps"] == 85.0
+    model = b4_report.build_run_b4(results)
+    peer = model["peer"]
+    assert peer["peer_group_agg_output_tps"] is None
+    assert model["peer_group_agg_output_tps"] is None
+    miss = [m for m in peer["missing"]
+            if m["field"] == "peer_group_agg_output_tps"]
+    assert len(miss) == 1 and "target_contributions" in miss[0]["reason"]
+    rec = b4_report.extract_run(results)
+    assert rec["peer_group_agg_output_tps"] is None
+    assert any(m["field"] == "peer_group_agg_output_tps"
+               for m in rec["missing"])
+
+    # Partial/missing contribution value stays None with an explicit reason
+    # (no partial-sum or single-request-rate proxy).
+    doc = _peer_load_fixture_doc()
+    doc["summary"]["target_contributions"][1]["output_tps_common_wall"] = None
+    peer2 = b4_report.build_run_b4(doc)["peer"]
+    assert peer2["peer_group_agg_output_tps"] is None
+    miss2 = [m for m in peer2["missing"]
+             if m["field"] == "peer_group_agg_output_tps"]
+    assert miss2 and "b" in miss2[0]["reason"]

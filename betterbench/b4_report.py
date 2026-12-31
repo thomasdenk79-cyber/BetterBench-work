@@ -462,6 +462,76 @@ def total_energy_per_token(rows: list[dict]) -> tuple[float | None, str | None]:
 # --------------------------------------------------------------------------- #
 # Single-run B4 model: mandatory owner fields + power/energy section
 # --------------------------------------------------------------------------- #
+def _peer_metrics(results: dict) -> dict:
+    """Map peer-load common-wall aggregates into B4 metadata (no proxy).
+
+    ``peer_group_agg_output_tps`` is the sum of
+    ``summary.target_contributions[].output_tps_common_wall`` for the peer
+    group on the common wall (never a mean of single-request rates). Missing
+    peer data leaves the field ``None`` with an explicit reason in ``missing``.
+    """
+    run = results.get("run") if isinstance(results.get("run"), dict) else {}
+    summary = (results.get("summary")
+               if isinstance(results.get("summary"), dict) else {})
+    raw_group = run.get("peer_group")
+    peer_group_id = (raw_group.strip()
+                     if isinstance(raw_group, str) and raw_group.strip()
+                     else None)
+    missing: list[dict] = []
+    if peer_group_id is None:
+        missing.append({"field": "peer_group_id",
+                        "reason": "run.peer_group fehlt oder ist leer"})
+    contribs = summary.get("target_contributions")
+    common_wall = _num(summary.get("common_wall_ms"))
+    agg: float | None = None
+    source = "peer_load.summary.target_contributions[].output_tps_common_wall"
+    if not isinstance(contribs, list) or not contribs:
+        reason = ("kein peer_load-summary.target_contributions vorhanden "
+                  "(kein Proxy aus Einzelwerten)")
+        missing.append({"field": "peer_group_agg_output_tps",
+                        "reason": reason})
+    else:
+        vals: list[float] = []
+        bad: list[str] = []
+        for contrib in contribs:
+            if not isinstance(contrib, dict):
+                bad.append("nicht-Objekt")
+                continue
+            v = _num(contrib.get("output_tps_common_wall"))
+            if v is None:
+                bad.append(str(contrib.get("id") or "unbekannt"))
+            else:
+                vals.append(v)
+        if bad:
+            missing.append({
+                "field": "peer_group_agg_output_tps",
+                "reason": ("target_contributions[].output_tps_common_wall "
+                           "fehlt/ungueltig fuer: " + ", ".join(bad)),
+            })
+        elif not vals:
+            missing.append({
+                "field": "peer_group_agg_output_tps",
+                "reason": ("keine numerischen output_tps_common_wall-Werte "
+                           "in target_contributions"),
+            })
+        else:
+            agg = sum(vals)
+    if common_wall is None:
+        missing.append({
+            "field": "peer_group_common_wall_ms",
+            "reason": "summary.common_wall_ms fehlt oder ist keine Zahl"})
+    return {
+        "peer_group_id": peer_group_id,
+        "peer_group_agg_output_tps": agg,
+        "peer_group_common_wall_ms": common_wall,
+        "source": source,
+        "definition": ("Summe output_tps_common_wall der "
+                       "target_contributions je Peer-Gruppe auf gemeinsamer "
+                       "Wall-Clock; kein Mittel aus Einzel-Request-Raten"),
+        "missing": missing,
+    }
+
+
 def build_run_b4(results: dict, provenance: dict | None = None) -> dict:
     """Model shared by HTML and Markdown for the owner-required fields."""
     results = results if isinstance(results, dict) else {}
@@ -654,6 +724,7 @@ def build_run_b4(results: dict, provenance: dict | None = None) -> dict:
         "data_status": ("synthetisch / kein Hardwarelauf" if synthetic
                         else "gespeicherte Rohdaten"),
     }
+    peer = _peer_metrics(results)
     return {
         "source": source,
         "server_values": sv,
@@ -662,6 +733,11 @@ def build_run_b4(results: dict, provenance: dict | None = None) -> dict:
         "energy_rows": erows,
         "energy_total_per_token": (ept, ept_src),
         "overview": overview,
+        "peer": peer,
+        "peer_group_id": peer["peer_group_id"],
+        "peer_group_agg_output_tps": peer["peer_group_agg_output_tps"],
+        "peer_group_common_wall_ms": peer["peer_group_common_wall_ms"],
+        "missing": peer["missing"],
     }
 
 
@@ -1162,6 +1238,8 @@ def extract_run(doc: dict, *, label: str | None = None,
         if vals:
             total_ept = sum(vals) / len(vals)
             total_src = "mean of stage energy/token"
+    b4_model = build_run_b4(work_doc, prov)
+    peer = b4_model["peer"]
     return {
         "label": str(lbl),
         "source_path": source_path,
@@ -1178,7 +1256,12 @@ def extract_run(doc: dict, *, label: str | None = None,
         "concurrency": _concurrency_series(doc),
         "server": sv,
         "meta": meta,
-        "model": build_run_b4(work_doc, prov),
+        "peer": peer,
+        "peer_group_id": peer["peer_group_id"],
+        "peer_group_agg_output_tps": peer["peer_group_agg_output_tps"],
+        "peer_group_common_wall_ms": peer["peer_group_common_wall_ms"],
+        "missing": peer["missing"],
+        "model": b4_model,
     }
 
 
