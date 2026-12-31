@@ -14,6 +14,7 @@ import base64
 import html
 import json
 import math
+import re
 import statistics
 from pathlib import Path
 from typing import Any
@@ -65,10 +66,25 @@ def _fmt_bytes(value: Any) -> str:
     if v is None:
         return MISSING
     if v >= 2**30:
-        return f"{v:,.1f} GiB ({int(v):,} B)"
+        return f"{v / 2**30:,.1f} GiB ({int(v):,} B)"
     if v >= 2**20:
         return f"{v / 2**20:,.1f} MiB ({int(v):,} B)"
     return f"{int(v):,} B"
+
+
+def finalize_file_size(text: str, marker: str = "__FILESIZE__") -> str:
+    """Fill a visible header size marker with the final UTF-8 byte count."""
+    if marker not in text:
+        return text
+    candidate = "0 B"
+    for _ in range(20):
+        rendered = text.replace(marker, candidate)
+        size = len(rendered.encode("utf-8"))
+        new = f"{size:,} B"
+        if new == candidate:
+            return rendered
+        candidate = new
+    return text.replace(marker, candidate)
 
 
 # --------------------------------------------------------------------------- #
@@ -508,6 +524,14 @@ def build_run_b4(results: dict, provenance: dict | None = None) -> dict:
     if cfg.get("unique_nonce") is True:
         method_bits.append("Prefix-Cache kalt (Nonce je Lauf)")
     limits = []
+    synthetic = bool(results.get("synthetic") is True
+                     or (prov or {}).get("synthetic") is True)
+    if not synthetic and isinstance(results.get("server_adapter"), dict):
+        synthetic = bool(is_synthetic_server_meta(results["server_adapter"]))
+    if synthetic:
+        limits.append("Datenstatus: synthetisch / kein Hardwarelauf (Fixture-Daten)")
+    if any(r.get("key") == "ssd_read" and r.get("missing") for r in rows):
+        limits.append("SSD-Leserate nicht geliefert (not supplied)")
     missing_owner = [r["label"] for r in rows if r.get("missing")]
     if missing_owner:
         limits.append(f"{len(missing_owner)} Pflichtfelder fehlen: " +
@@ -542,6 +566,9 @@ def build_run_b4(results: dict, provenance: dict | None = None) -> dict:
         "limitations": limits,
         "verdict": _run_verdict(pref, dec, ept, limits),
         "concurrency": _concurrency_series(results),
+        "synthetic": synthetic,
+        "data_status": ("synthetisch / kein Hardwarelauf" if synthetic
+                        else "gespeicherte Rohdaten"),
     }
     return {
         "source": source,
@@ -599,7 +626,8 @@ def energy_table_html(model: dict) -> str:
         ept = _fmt_num(row.get("energy_per_token_j"), 4, " J/tok")
         cov = _fmt_num(row.get("coverage_s"), 1, " s")
         body.append(f"<tr><td>{_esc(row['scope'])}: {_esc(row['stage'])}</td>"
-                    f"<td>{e}</td><td>{tok}</td><td>{ept}</td><td>{cov}</td></tr>")
+                    f"<td class=\"num\">{e}</td><td class=\"num\">{tok}</td>"
+                    f"<td class=\"num\">{ept}</td><td class=\"num\">{cov}</td></tr>")
     return ('<div class="tscroll"><table><caption>Energie je Stufe '
             '(Trapez-Integration über 1-Hz-Leistungsreihe)</caption>'
             '<thead><tr><th>Stufe</th><th>Energie</th><th>Tokens</th>'
@@ -630,7 +658,10 @@ def needs_run_b4_section(results: dict, provenance: dict | None = None) -> bool:
     if not isinstance(results, dict):
         return False
     if any(k in results for k in ("machine", "server_adapter", "power_series",
-                                  "power_energy", "provenance")):
+                                  "power_energy", "provenance", "events",
+                                  "measurements")):
+        return True
+    if results.get("schema") == "smart-run/1":
         return True
     return False
 
@@ -682,16 +713,22 @@ def render_run_overview_html(model: dict) -> str:
     limits = ov.get("limitations") or []
     lim_html = ("<ul>" + "".join(f"<li>{_esc(x)}</li>" for x in limits[:6]) +
                 "</ul>") if limits else "<p class=\"note\">Keine bekannte Einschränkung aus den Rohdaten.</p>"
+    status = ov.get("data_status") or "gespeicherte Rohdaten"
+    status_cls = " synth" if ov.get("synthetic") else ""
+    chart = (render_concurrency_svg([{"label": "Lauf",
+                                      "concurrency": ov.get("concurrency") or {}}])
+             if len(ov.get("concurrency") or {}) > 1 else "")
     return (
         '<section class="b4 b4-overview">'
         '<h2>Überblick: was wurde gemessen</h2>'
+        f'<p class="data-status{status_cls}"><strong>Datenstatus:</strong> '
+        f'{_esc(status)}</p>'
         f'<p class="finding b4-verdict">{_esc(ov.get("verdict", MISSING))}</p>'
         f'<div class="b4-kpis">{cards}</div>'
-        '<div class="tscroll"><table class="kv"><caption>Messgegenstand</caption>'
+        + chart
+        + '<div class="tscroll"><table class="kv"><caption>Messgegenstand</caption>'
         '<thead><tr><th>Feld</th><th>Wert</th></tr></thead><tbody>'
         + "".join(meta_rows) + "</tbody></table></div>"
-        + (render_concurrency_svg([{"label": "Lauf", "concurrency": ov.get("concurrency") or {}}])
-           if len(ov.get("concurrency") or {}) > 1 else "")
         + '<div class="b4-limits"><h3>Wichtigste Einschränkungen / Urteil</h3>'
         + lim_html + "</div></section>"
     )
@@ -699,28 +736,30 @@ def render_run_overview_html(model: dict) -> str:
 
 def render_run_overview_md(model: dict) -> str:
     ov = model.get("overview") or {}
+    status = ov.get("data_status") or "gespeicherte Rohdaten"
     out = ["## Überblick: was wurde gemessen", "",
-           f"**Urteil / Kurzfassung:** {ov.get('verdict', MISSING)}", "",
-           "| Messgegenstand | Wert |", "|---|---|",
-           f"| Modell | {ov.get('model', MISSING)} |",
-           f"| GPU | {ov.get('gpu', MISSING)} |",
-           f"| Checkpoint | {ov.get('checkpoint', MISSING)} · SHA {ov.get('checkpoint_sha', MISSING)} |",
-           f"| Engine | {ov.get('engine', MISSING)} · SHA {ov.get('engine_sha', MISSING)} |",
-           f"| Getestete PR-Patches | {ov.get('patches', MISSING)} |",
-           f"| Methode | {ov.get('method', MISSING)} |",
-           f"| Host / Zeit | {ov.get('host', MISSING)} · {ov.get('timestamp', MISSING)} |",
-           "",
-           "| Headline | Wert | Quelle |", "|---|---:|---|",
-           f"| Prefill tok/s (Headline) | {_fmt_num(ov.get('prefill_tps'), 1)} | {ov.get('prefill_source', MISSING)} |",
-           f"| Decode tok/s | {_fmt_num(ov.get('decode_tps'), 1)} | {ov.get('decode_source', MISSING)} |",
-           f"| Energie / Token | {_fmt_num(ov.get('energy_per_token_j'), 4, ' J/tok')} | {ov.get('energy_source') or MISSING} |",
-           "", "**Wichtigste Einschränkungen / Urteil:**", ""]
+           f"**Datenstatus:** {status}", "",
+           f"**Urteil / Kurzfassung:** {ov.get('verdict', MISSING)}", ""]
     conc = ov.get("concurrency") or {}
     if len(conc) > 1:
-        out += ["", "### C1..CX gesamt (Aggregat tok/s)", "",
+        out += ["### C1..CX gesamt (Aggregat tok/s)", "",
                 "| Level | Aggregat tok/s |", "|---|---:|"]
         for lv, val in sorted(conc.items(), key=lambda kv: float(kv[0])):
             out.append(f"| C{lv} | {_fmt_num(val, 1)} |")
+        out.append("")
+    out += ["| Messgegenstand | Wert |", "|---|---|",
+            f"| Modell | {ov.get('model', MISSING)} |",
+            f"| GPU | {ov.get('gpu', MISSING)} |",
+            f"| Checkpoint | {ov.get('checkpoint', MISSING)} · SHA {ov.get('checkpoint_sha', MISSING)} |",
+            f"| Engine | {ov.get('engine', MISSING)} · SHA {ov.get('engine_sha', MISSING)} |",
+            f"| Getestete PR-Patches | {ov.get('patches', MISSING)} |",
+            f"| Methode | {ov.get('method', MISSING)} |",
+            f"| Host / Zeit | {ov.get('host', MISSING)} · {ov.get('timestamp', MISSING)} |",
+            "",
+            "| Headline | Wert | Quelle |", "|---|---:|---|",
+            f"| Prefill tok/s (Headline) | {_fmt_num(ov.get('prefill_tps'), 1)} | {ov.get('prefill_source', MISSING)} |",
+            f"| Decode tok/s | {_fmt_num(ov.get('decode_tps'), 1)} | {ov.get('decode_source', MISSING)} |",
+            f"| Energie / Token | {_fmt_num(ov.get('energy_per_token_j'), 4, ' J/tok')} | {ov.get('energy_source') or MISSING} |"]
     limits = ov.get("limitations") or []
     out += ["", "**Wichtigste Einschränkungen / Urteil:**", ""]
     out += [f"- {x}" for x in limits] if limits else ["- Keine bekannte Einschränkung aus den Rohdaten."]
@@ -743,7 +782,9 @@ def render_run_b4_html(results: dict, provenance: dict | None = None) -> str:
                 'Animierte Wattkurve (Playhead über die Zeit)</span></figcaption>'
                 f'<img class="b4-gif" src="data:image/gif;base64,{base64.b64encode(gif).decode()}" '
                 'alt="Animierte Wattkurve je GPU mit Playhead; erste Frame zeigt alle Kurven">'
-                '</figure>')
+                '<p class="note b4-motion-note">Animation ausgeblendet '
+                '(prefers-reduced-motion); statische SVG-Kurve und Tabelle zeigen '
+                'dieselben Werte.</p></figure>')
     else:
         parts.append(f'<p class="note">Wattkurve: {MISSING} '
                      f'({_esc(pm.get("reason") or "kein Power-Log geliefert")}).</p>')
@@ -1157,6 +1198,41 @@ def pareto_front(points: list[dict]) -> list[dict]:
     return out
 
 
+def _drift_rows(records: list[dict]) -> list[dict]:
+    """Within-arm drift: later repeat minus earlier repeat (A2-A1, B2-B1)."""
+    groups: dict[str, list[tuple[int, dict]]] = {}
+    for rec in records:
+        m = re.match(r"^([A-Za-z]+)(\d+)$", str(rec.get("label") or ""))
+        if not m:
+            continue
+        groups.setdefault(m.group(1), []).append((int(m.group(2)), rec))
+    rows: list[dict] = []
+    for arm in sorted(groups):
+        items = sorted(groups[arm], key=lambda x: x[0])
+        if len(items) < 2:
+            continue
+        a_idx, a = items[0]
+        b_idx, b = items[-1]
+        metrics = [
+            ("prefill_tps", "Prefill tok/s (Headline)", True,
+             a.get("prefill_tps"), b.get("prefill_tps")),
+            ("decode_tps", "Decode tok/s", True,
+             a.get("decode_tps"), b.get("decode_tps")),
+            ("energy_per_token_j", "Energie/Token (J/tok)", False,
+             a.get("energy_per_token_j"), b.get("energy_per_token_j")),
+        ]
+        for metric, label, higher, av, bv in metrics:
+            if av is None and bv is None:
+                continue
+            row = _abba_metric_row(metric, label, higher,
+                                   [] if av is None else [float(av)],
+                                   [] if bv is None else [float(bv)])
+            row["baseline"] = f"{arm}{a_idx}"
+            row["candidate"] = f"{arm}{b_idx}"
+            rows.append(row)
+    return rows
+
+
 def build_comparison(runs: list) -> dict:
     records = _records_from(runs)
     abba = build_abba_diff(records)
@@ -1193,6 +1269,7 @@ def build_comparison(runs: list) -> dict:
     return {
         "runs": records,
         "abba": abba,
+        "drift": _drift_rows(records),
         "stages": stages,
         "levels": levels,
         "pareto": pareto_front(pareto_points),
@@ -1215,7 +1292,34 @@ _GIF_COLORS = (
 _GIF_SERIES = (4, 5, 6, 7, 8, 9, 10, 11)
 
 
-def _svg_axes(width: int, height: int, pad: dict, xr, yr, xlabel, ylabel):
+def _axis_tick_values(lo: float, hi: float, n: int = 5):
+    """Readable, unique tick values/labels for a numeric range."""
+    span = abs(hi - lo)
+    if span >= 100:
+        digits = 0
+    elif span >= 10:
+        digits = 1
+    elif span >= 1:
+        digits = 2
+    elif span >= 0.1:
+        digits = 3
+    elif span >= 0.01:
+        digits = 4
+    elif span >= 0.001:
+        digits = 5
+    else:
+        digits = 6
+    vals = [lo + (hi - lo) * i / (n - 1) for i in range(n)]
+    while digits < 10:
+        labels = [f"{v:,.{digits}f}" for v in vals]
+        if len(set(labels)) == n:
+            return vals, labels
+        digits += 1
+    return vals, [f"{v:,.{digits}f}" for v in vals]
+
+
+def _svg_axes(width: int, height: int, pad: dict, xr, yr, xlabel, ylabel,
+              *, xtick_values=None, xtick_labels=None):
     x0, x1 = xr
     y0, y1 = yr
 
@@ -1230,20 +1334,26 @@ def _svg_axes(width: int, height: int, pad: dict, xr, yr, xlabel, ylabel):
     parts = [f'<svg class="b4-chart" viewBox="0 0 {width} {height}" '
              f'width="100%" height="{height}" role="img" '
              f'aria-label="{_esc(xlabel)} gegen {_esc(ylabel)}">']
-    for i in range(5):
-        frac = i / 4.0
-        yv = y0 + (y1 - y0) * frac
+    yvals, ylabs = _axis_tick_values(y0, y1, 5)
+    for yv, ylab in zip(yvals, ylabs):
         yy = sy(yv)
         parts.append(f'<line class="gridline" x1="{pad["l"]}" x2="{width - pad["r"]}" '
                      f'y1="{yy:.1f}" y2="{yy:.1f}"/>')
         parts.append(f'<text class="tick" x="{pad["l"] - 6}" y="{yy + 4:.1f}" '
-                     f'text-anchor="end">{yv:.3g}</text>')
-    for i in range(5):
-        frac = i / 4.0
-        xv = x0 + (x1 - x0) * frac
-        xx = sx(xv)
-        parts.append(f'<text class="tick" x="{xx:.1f}" y="{height - pad["b"] + 17}" '
-                     f'text-anchor="middle">{xv:.3g}</text>')
+                     f'text-anchor="end">{ylab}</text>')
+    if xtick_values is not None:
+        xvls = list(xtick_values)
+        xlabs = list(xtick_labels or [f"{v:g}" for v in xvls])
+        for xv, xlab in zip(xvls, xlabs):
+            xx = sx(float(xv))
+            parts.append(f'<text class="tick" x="{xx:.1f}" y="{height - pad["b"] + 17}" '
+                         f'text-anchor="middle">{_esc(xlab)}</text>')
+    else:
+        xvals, xlabs = _axis_tick_values(x0, x1, 5)
+        for xv, xlab in zip(xvals, xlabs):
+            xx = sx(xv)
+            parts.append(f'<text class="tick" x="{xx:.1f}" y="{height - pad["b"] + 17}" '
+                         f'text-anchor="middle">{xlab}</text>')
     parts.append(f'<text class="axtitle" x="{width - pad["r"]}" y="{height - 6}" '
                  f'text-anchor="end">{_esc(xlabel)}</text>')
     parts.append(f'<text class="axtitle" x="{pad["l"]}" y="14">'
@@ -1334,8 +1444,12 @@ def render_concurrency_svg(records: list[dict], *,
     xr = (min(all_x), max(all_x)) if min(all_x) != max(all_x) else (
         min(all_x) - 0.5, max(all_x) + 0.5)
     yr = _range(all_y)
+    level_vals = sorted({x for _, pts in series for x, _ in pts})
+    level_labels = [f"C{int(x) if float(x).is_integer() else x:g}"
+                    for x in level_vals]
     parts, sx, sy = _svg_axes(width, height, pad, xr, yr,
-                              "Parallelität Cx", "Aggregat tok/s")
+                              "Parallelität Cx (C1..CX)", "Aggregat tok/s",
+                              xtick_values=level_vals, xtick_labels=level_labels)
     legend = []
     for idx, (name, pts) in enumerate(series):
         color = _COLORS[idx % len(_COLORS)]
@@ -1376,20 +1490,33 @@ def render_pareto_svg(points: list[dict], *,
                         for p in front)
         parts.append(f'<polyline fill="none" stroke="var(--s1)" '
                      f'stroke-width="1.5" stroke-dasharray="5 4" points="{poly}"/>')
+    legend = []
+    idx = 0
     for p in points:
         if _num(p.get("x")) is None or _num(p.get("y")) is None:
             continue
-        color = "var(--s1)" if p.get("on_front") else "var(--dot)"
+        color = _COLORS[idx % len(_COLORS)]
+        idx += 1
         px, py = sx(float(p["x"])), sy(float(p["y"]))
         parts.append(f'<circle cx="{px:.1f}" cy="{py:.1f}" r="4.5" fill="{color}" '
                      f'stroke="var(--surface)" stroke-width="1.5"/>')
-        tag = f"{p.get('label')}{' ★' if p.get('on_front') else ''}"
-        parts.append(f'<text class="lab" x="{px + 8:.1f}" y="{py - 7:.1f}">'
+        marker = " ★" if p.get("on_front") else ""
+        tag = f"{p.get('label')}{marker}"
+        parts.append(f'<text class="lab" x="{px + 8:.1f}" '
+                     f'y="{py - 7 if idx % 2 else py + 15:.1f}">'
                      f'{_esc(tag)}</text>')
+        legend.append(f'<span><span class="swatch" style="background:{color}">'
+                      f'</span>{_esc(tag)}</span>')
     parts.append("</svg>")
+    xunit = xlabel if any(u in xlabel for u in ("tok/s", "ms", "W")) else f"{xlabel} (tok/s)"
+    # keep the axis title explicit with unit where the model supplied a kind
+    parts = [p.replace(f'>{_esc(xlabel)}</text>', f'>{_esc(xunit)}</text>')
+             if "axtitle" in p and xlabel in p else p for p in parts]
     return ('<figure class="b4-chart-card"><figcaption><span class="t">'
-            'Pareto: Speed gegen Energie/Token (Stern = Front)</span>'
-            '</figcaption>' + "".join(parts) + "</figure>")
+            'Pareto: Speed gegen Energie/Token (Punkt = Variante, ★ = Front)'
+            '</span></figcaption>'
+            '<div class="legend">' + "".join(legend) + "</div>"
+            + "".join(parts) + "</figure>")
 
 
 # --------------------------------------------------------------------------- #
@@ -1418,6 +1545,12 @@ _FONT = {
     "C": ("01110", "10001", "10000", "10000", "10000", "10001", "01110"),
     "D": ("11110", "10001", "10001", "10001", "10001", "10001", "11110"),
     "E": ("11111", "10000", "10000", "11110", "10000", "10000", "11111"),
+    "F": ("11111", "10000", "10000", "11110", "10000", "10000", "10000"),
+    "H": ("10001", "10001", "10001", "11111", "10001", "10001", "10001"),
+    "M": ("10001", "11011", "10101", "10101", "10001", "10001", "10001"),
+    "Q": ("01110", "10001", "10001", "10001", "10101", "10010", "01101"),
+    "Y": ("10001", "10001", "01010", "00100", "00100", "00100", "00100"),
+    "Z": ("11111", "00001", "00010", "00100", "01000", "10000", "11111"),
     "G": ("01110", "10001", "10000", "10111", "10001", "10001", "01110"),
     "I": ("01110", "00100", "00100", "00100", "00100", "00100", "01110"),
     "J": ("00001", "00001", "00001", "00001", "00001", "10001", "01110"),
@@ -1583,7 +1716,8 @@ def encode_gif(frames: list[bytes], width: int, height: int,
 
 def _gif_plot_frames(series, width=560, height=190, frames_n=8):
     """Rasterize a playhead watt animation; frame 0 shows the full plot."""
-    pad_l, pad_r, pad_t, pad_b = 44, 12, 22, 28
+    pad_l, pad_r, pad_b = 50, 12, 34
+    pad_t = min(92, max(28, 14 + len(series) * 9))
     xs = [p[0] for _, pts in series for p in pts]
     ys = [p[1] for _, pts in series for p in pts]
     x0, x1 = min(xs), max(xs)
@@ -1593,6 +1727,7 @@ def _gif_plot_frames(series, width=560, height=190, frames_n=8):
     ypad = (y1 - y0) * 0.12 or abs(y1) * 0.12 or 1.0
     y0 = max(0.0, y0 - ypad)
     y1 = y1 + ypad
+    yvals, ylabs = _axis_tick_values(y0, y1, 5)
 
     def sx(v):
         return pad_l + (width - pad_l - pad_r) * (v - x0) / (x1 - x0)
@@ -1606,20 +1741,26 @@ def _gif_plot_frames(series, width=560, height=190, frames_n=8):
     for frac in fracs:
         c = _Canvas(width, height)
         c.rect(0, 0, width - 1, height - 1, 0)
-        # grid + axes
-        for i in range(5):
-            yy = int(sy(y0 + (y1 - y0) * i / 4.0))
+        c.text(4, 4, "LEISTUNG W", 3, 1)
+        for yv, ylab in zip(yvals, ylabs):
+            yy = int(sy(yv))
             for x in range(pad_l, width - pad_r):
                 if x % 3:
                     c.set(x, yy, 1)
-            val = y0 + (y1 - y0) * i / 4.0
-            c.text(4, yy - 3, f"{val:.0f}", 11, 1)
+            c.text(4, yy - 3, ylab.replace(",", ""), 11, 1)
         c.line(pad_l, pad_t, pad_l, height - pad_b, 2)
         c.line(pad_l, height - pad_b, width - pad_r, height - pad_b, 2)
+        # time axis ticks + title
+        for f in (0.0, 0.5, 1.0):
+            tv = x0 + (x1 - x0) * f
+            lab = f"{tv:.0f}S"
+            tx = int(sx(tv) - 3 * len(lab))
+            c.text(max(pad_l, min(width - pad_r - 6 * len(lab), tx)),
+                   height - pad_b + 4, lab, 11, 1)
+        c.text(width - pad_r - 36, height - 10, "ZEIT S", 3, 1)
         t_now = x0 + (x1 - x0) * frac
         for idx, (name, pts) in enumerate(series):
             color = _GIF_SERIES[idx % len(_GIF_SERIES)]
-            # full curve faint first, then active segment bright
             for (ax, ay), (bx, by) in zip(pts, pts[1:]):
                 c.line(sx(ax), sy(ay), sx(bx), sy(by), 14, 1)
             active = [p for p in pts if p[0] <= t_now] or [pts[0]]
@@ -1629,12 +1770,13 @@ def _gif_plot_frames(series, width=560, height=190, frames_n=8):
             c.circle(sx(last[0]), sy(last[1]), 4, color)
         px = int(sx(t_now))
         c.line(px, pad_t, px, height - pad_b, 3)
-        # live label (short, unit W)
+        # live labels right-aligned, separate from the left y-axis title
         for idx, (name, pts) in enumerate(series):
             color = _GIF_SERIES[idx % len(_GIF_SERIES)]
             active = [p for p in pts if p[0] <= t_now] or [pts[0]]
-            c.text(6, 4 + idx * 10,
-                   f"{name[:18]} {active[-1][1]:.0f}W", color, 1)
+            text = f"{name[:10]} {active[-1][1]:.0f}W"
+            c.text(max(pad_l + 2, width - 6 - 6 * len(text)),
+                   4 + idx * 9, text, color, 1)
         frames.append(bytes(c.px))
     return frames, width, height
 
@@ -1666,11 +1808,13 @@ def animated_pareto_gif(points: list[dict], *, frames_n: int = 6) -> bytes | Non
     if len(usable) < 2:
         return None
     width, height = 560, 190
-    pad_l, pad_r, pad_t, pad_b = 48, 20, 24, 28
+    pad_l, pad_r, pad_t, pad_b = 52, 18, 36, 36
     xs = [float(p["x"]) for p in usable]
     ys = [float(p["y"]) for p in usable]
     x0, x1 = _range(xs)
     y0, y1 = _range(ys)
+    yvals, ylabs = _axis_tick_values(y0, y1, 5)
+    xvals, xlabs = _axis_tick_values(x0, x1, 3)
 
     def sx(v):
         return pad_l + (width - pad_l - pad_r) * (v - x0) / ((x1 - x0) or 1.0)
@@ -1680,27 +1824,48 @@ def animated_pareto_gif(points: list[dict], *, frames_n: int = 6) -> bytes | Non
             (v - y0) / ((y1 - y0) or 1.0))
 
     n = len(usable)
-    steps = sorted(set([n] + [max(1, int(round(1 + i * (n - 1) / max(1, frames_n - 1))))
-                              for i in range(frames_n)]))
+    subsets = sorted(set([n] + [max(1, int(round(1 + i * (n - 1) / max(1, frames_n - 1))))
+                                for i in range(frames_n)]))
+    # First frame shows all points (alt text promise); later frames reveal growth.
+    steps = [n] + [k for k in subsets if k != n]
+    legend = usable[:6]
     frames = []
     for shown in steps:
         c = _Canvas(width, height)
         c.rect(0, 0, width - 1, height - 1, 0)
-        for i in range(5):
-            yy = int(sy(y0 + (y1 - y0) * i / 4.0))
+        c.text(4, 4, f"PARETO {shown}/{n}", 3, 1)
+        lx = 110
+        for idx, p in enumerate(legend):
+            color = _GIF_SERIES[idx % len(_GIF_SERIES)]
+            c.rect(lx, 4, lx + 4, 8, color)
+            label = str(p.get("label") or "")[:4]
+            c.text(lx + 7, 4, label, 11, 1)
+            lx += 12 + 6 * len(label)
+        for yv, ylab in zip(yvals, ylabs):
+            yy = int(sy(yv))
             for x in range(pad_l, width - pad_r):
                 if x % 3:
                     c.set(x, yy, 1)
-            c.text(4, yy - 3, f"{y0 + (y1 - y0) * i / 4.0:.2g}", 11, 1)
+            txt = ylab.replace(",", "")
+            c.text(4, yy - 3, txt, 11, 1)
+        for xv, xlab in zip(xvals, xlabs):
+            xx = int(sx(xv))
+            c.line(xx, height - pad_b, xx, height - pad_b + 3, 2)
+            txt = xlab.replace(",", "")
+            c.text(max(pad_l, min(width - pad_r - 6 * len(txt), xx - 3 * len(txt))),
+                   height - pad_b + 5, txt, 11, 1)
         c.line(pad_l, pad_t, pad_l, height - pad_b, 2)
         c.line(pad_l, height - pad_b, width - pad_r, height - pad_b, 2)
+        c.text(4, height - 10, "J/TOK", 3, 1)
+        c.text(width - pad_r - 72, height - 10, "SPEED TOK/S", 3, 1)
         visible = [p for p in points
                    if _num(p.get("y")) is not None and _num(p.get("x")) is not None][:shown]
         for idx, p in enumerate(visible):
             color = _GIF_SERIES[idx % len(_GIF_SERIES)]
             cx, cy = sx(float(p["x"])), sy(float(p["y"]))
-            c.circle(cx, cy, 4, 4 if p.get("on_front") else color)
-        c.text(6, 4, f"PARETO {shown}/{n}", 3, 1)
+            c.circle(cx, cy, 4, color)
+            if p.get("on_front"):
+                c.circle(cx, cy, 5, 3)
         frames.append(bytes(c.px))
     return encode_gif(frames, width, height, delay_cs=55)
 
@@ -1724,6 +1889,15 @@ def _comparison_overview(model: dict) -> dict:
         limitations.append("keine Energie/Token-Werte je Stufe in den Rohdaten")
     if not (model.get("abba") or {}).get("rows"):
         limitations.append("keine ABBA-/Varianten-Diff-Zeilen berechenbar")
+    synth_labels = [r["label"] for r in runs
+                    if ((r.get("model") or {}).get("overview") or {}).get("synthetic")]
+    if synth_labels:
+        limitations.insert(0, "Datenstatus: synthetisch / kein Hardwarelauf ("
+                           + ", ".join(synth_labels) + ")")
+    if any(any(f.get("key") == "ssd_read" and f.get("missing")
+               for f in ((r.get("model") or {}).get("owner_fields") or []))
+           for r in runs):
+        limitations.append("SSD-Leserate nicht geliefert (not supplied)")
     fast = [r for r in runs if r.get("prefill_tps") is not None]
     fast = max(fast, key=lambda r: r["prefill_tps"]) if fast else None
     lean = [r for r in runs if r.get("energy_per_token_j") is not None]
@@ -1740,7 +1914,11 @@ def _comparison_overview(model: dict) -> dict:
         verdict += " — Einschränkung: " + limitations[0]
     return {"verdict": verdict, "limitations": limitations,
             "fastest": fast["label"] if fast else None,
-            "leanest": lean["label"] if lean else None}
+            "leanest": lean["label"] if lean else None,
+            "synthetic": bool(synth_labels),
+            "synthetic_labels": synth_labels,
+            "data_status": ("synthetisch / kein Hardwarelauf" if synth_labels
+                            else "gespeicherte Rohdaten")}
 
 
 def render_comparison_markdown(model: dict) -> str:
@@ -1749,11 +1927,32 @@ def render_comparison_markdown(model: dict) -> str:
            "Erzeugt aus gespeicherten Rohdaten (JSON + Geschwister-Provenienz + "
            "Roh-CSV). Das HTML nutzt dasselbe Modell; fehlende Werte bleiben "
            f"`{MISSING}`.", "",
+           f"**Datenstatus:** {ov.get('data_status', 'gespeicherte Rohdaten')}", "",
            "## Überblick: was wurde gemessen", "",
-           f"**Urteil / Kurzfassung:** {ov['verdict']}", "",
-           "| Variante | Arm | Modell | GPU | Checkpoint | Engine / SHA | Patch | "
-           "Methode | Prefill tok/s (Headline) | Decode tok/s | Energie/Token (J/tok) |",
-           "|---|---|---|---|---|---|---|---|---:|---:|---:|"]
+           f"**Urteil / Kurzfassung:** {ov['verdict']}", ""]
+
+    out += ["### C1..CX gesamt (Aggregat tok/s)", ""]
+    levels = model.get("levels") or []
+    if not levels:
+        out.append(f"Keine Concurrency-Reihe ({MISSING}).\n")
+    else:
+        out += ["| Variante | " + " | ".join(f"C{lv}" for lv in levels) + " |",
+                "|---|" + "---:|" * len(levels)]
+        for r in model["runs"]:
+            vals = [f"{_fmt_opt(r.get('concurrency', {}).get(lv), 1)}"
+                    for lv in levels]
+            out.append(f"| {r['label']} | " + " | ".join(vals) + " |")
+        out.append("")
+
+    out += ["", "**Wichtigste Einschränkungen / Urteil:**", ""]
+    out += [f"- {x}" for x in ov["limitations"]] if ov["limitations"] else \
+        ["- Keine bekannte Einschränkung aus den Rohdaten."]
+    out.append("")
+
+    out += ["## Was wurde gemessen (Varianten-Tabelle)", "",
+            "| Variante | Arm | Modell | GPU | Checkpoint | Engine / SHA | Patch | "
+            "Methode | Prefill tok/s (Headline) | Decode tok/s | Energie/Token (J/tok) |",
+            "|---|---|---|---|---|---|---|---|---:|---:|---:|"]
     for r in model["runs"]:
         meta = r.get("meta") or {}
         out.append(
@@ -1767,23 +1966,7 @@ def render_comparison_markdown(model: dict) -> str:
             f"{_fmt_opt(r.get('prefill_tps'), 1)} | "
             f"{_fmt_opt(r.get('decode_tps'), 1)} | "
             f"{_fmt_opt(r.get('energy_per_token_j'), 4)} |")
-    out += ["", "**Wichtigste Einschränkungen / Urteil:**", ""]
-    out += [f"- {x}" for x in ov["limitations"]] if ov["limitations"] else \
-        ["- Keine bekannte Einschränkung aus den Rohdaten."]
     out.append("")
-
-    out += ["## C1..CX gesamt (Aggregat tok/s)", ""]
-    levels = model.get("levels") or []
-    if not levels:
-        out.append(f"Keine Concurrency-Reihe ({MISSING}).\n")
-    else:
-        out += ["| Variante | " + " | ".join(f"C{lv}" for lv in levels) + " |",
-                "|---|" + "---:|" * len(levels)]
-        for r in model["runs"]:
-            vals = [f"{_fmt_opt(r.get('concurrency', {}).get(lv), 1)}"
-                    for lv in levels]
-            out.append(f"| {r['label']} | " + " | ".join(vals) + " |")
-        out.append("")
 
     out += ["## ABBA / Varianten-Diff (B − A)", ""]
     abba = model.get("abba") or {}
@@ -1804,20 +1987,33 @@ def render_comparison_markdown(model: dict) -> str:
                 f"{_fmt_opt(row.get('delta_abs'), 3)} | {pct} | {direction} |")
         out.append("")
 
-    stages = model.get("stages") or []
-    out += ["## Energie/Token je Stufe (J/tok)", ""]
-    if not stages:
-        out.append(f"Keine Stufen-Energiedaten ({MISSING}).\n")
+    out += ["### Drift innerhalb Arm (späterer − früherer Lauf: A2 − A1 / B2 − B1)", ""]
+    drift = model.get("drift") or []
+    if not drift:
+        out.append(f"Keine Drift-Zeilen ({MISSING}).\n")
     else:
-        out += ["| Variante | " + " | ".join(stages) + " |",
-                "|---|" + "---:|" * len(stages)]
-        for r in model["runs"]:
-            vals = [f"{_fmt_opt(r.get('energy_by_stage', {}).get(s), 4)}"
-                    for s in stages]
-            out.append(f"| {r['label']} | " + " | ".join(vals) + " |")
+        out += ["| Früher | Später | Metrik | Mittel früher | Mittel später | Δ abs | Δ % |",
+                "|---|---|---|---:|---:|---:|---:|"]
+        for row in drift:
+            pct = (f"{row['delta_pct']:+.2f}%" if row.get("delta_pct") is not None
+                   else MISSING)
+            out.append(f"| {row['baseline']} | {row['candidate']} | {row['label']} | "
+                       f"{_fmt_opt(row.get('mean_a'), 2)} | "
+                       f"{_fmt_opt(row.get('mean_b'), 2)} | "
+                       f"{_fmt_opt(row.get('delta_abs'), 3)} | {pct} |")
         out.append("")
 
-    out += ["## Wattkurve je GPU (statische Entsprechung zur Animation)", ""]
+    out += ["## Pareto-Front (Speed × Energie/Token)", ""]
+    out += ["| Variante | Speed | Energie/Token bzw. y | Auf Front | Dominiert von |",
+            "|---|---:|---:|---|---|"]
+    for p in model.get("pareto") or []:
+        out.append(f"| {p['label']} | {_fmt_opt(p.get('x'), 1)} | "
+                   f"{_fmt_opt(p.get('y'), 4)} | "
+                   f"{'ja' if p.get('on_front') else 'nein'} | "
+                   f"{p.get('dominated_by') or '—'} |")
+    out.append("")
+
+    out += ["## Wattkurven je GPU (statische Entsprechung zur Animation)", ""]
     out += ["| Variante | GPU | Proben | Letzte W | Peak W | Mittel W |",
             "|---|---|---:|---:|---:|---:|"]
     for r in model["runs"]:
@@ -1831,15 +2027,18 @@ def render_comparison_markdown(model: dict) -> str:
                        f"{g['mean_w']:.1f} |")
     out.append("")
 
-    out += ["## Pareto-Front (Speed × Energie/Token)", ""]
-    out += ["| Variante | Speed | Energie/Token bzw. y | Auf Front | Dominiert von |",
-            "|---|---:|---:|---|---|"]
-    for p in model.get("pareto") or []:
-        out.append(f"| {p['label']} | {_fmt_opt(p.get('x'), 1)} | "
-                   f"{_fmt_opt(p.get('y'), 4)} | "
-                   f"{'ja' if p.get('on_front') else 'nein'} | "
-                   f"{p.get('dominated_by') or '—'} |")
-    out.append("")
+    stages = model.get("stages") or []
+    out += ["## Energie/Token je Stufe (J/tok)", ""]
+    if not stages:
+        out.append(f"Keine Stufen-Energiedaten ({MISSING}).\n")
+    else:
+        out += ["| Variante | " + " | ".join(stages) + " |",
+                "|---|" + "---:|" * len(stages)]
+        for r in model["runs"]:
+            vals = [f"{_fmt_opt(r.get('energy_by_stage', {}).get(s), 4)}"
+                    for s in stages]
+            out.append(f"| {r['label']} | " + " | ".join(vals) + " |")
+        out.append("")
 
     out += ["## Pflichtfelder und Rohdaten je Variante", ""]
     for r in model["runs"]:
@@ -1867,9 +2066,9 @@ def render_comparison_html(model: dict) -> str:
             f"<td>{_esc(meta.get('patch', MISSING))}</td>"
             f"<td>{_esc(r.get('prefill_source', MISSING))}<br>"
             f"<small>{_esc(r.get('decode_source', MISSING))}</small></td>"
-            f"<td>{_esc(_fmt_opt(r.get('prefill_tps'), 1))}</td>"
-            f"<td>{_esc(_fmt_opt(r.get('decode_tps'), 1))}</td>"
-            f"<td>{_esc(_fmt_opt(r.get('energy_per_token_j'), 4))}</td></tr>")
+            f"<td class=\"num\">{_esc(_fmt_opt(r.get('prefill_tps'), 1))}</td>"
+            f"<td class=\"num\">{_esc(_fmt_opt(r.get('decode_tps'), 1))}</td>"
+            f"<td class=\"num\">{_esc(_fmt_opt(r.get('energy_per_token_j'), 4))}</td></tr>")
     ov_table = (
         '<div class="tscroll"><table><caption>Was wurde gemessen '
         '(Variante, Modell, GPU, Checkpoint, Engine, Methode, Headline)</caption>'
@@ -1903,11 +2102,11 @@ def render_comparison_html(model: dict) -> str:
                 f"<tr><td>{_esc(row['baseline'])}</td>"
                 f"<td>{_esc(row['candidate'])}</td>"
                 f"<td>{_esc(row['label'])}</td>"
-                f"<td>{row['n_a']}/{row['n_b']}</td>"
-                f"<td>{_esc(_fmt_opt(row.get('mean_a'), 2))}</td>"
-                f"<td>{_esc(_fmt_opt(row.get('mean_b'), 2))}</td>"
-                f"<td>{_esc(_fmt_opt(row.get('delta_abs'), 3))}</td>"
-                f"<td>{_esc(pct)}</td><td>{direction}</td></tr>")
+                f"<td class=\"num\">{row['n_a']}/{row['n_b']}</td>"
+                f"<td class=\"num\">{_esc(_fmt_opt(row.get('mean_a'), 2))}</td>"
+                f"<td class=\"num\">{_esc(_fmt_opt(row.get('mean_b'), 2))}</td>"
+                f"<td class=\"num\">{_esc(_fmt_opt(row.get('delta_abs'), 3))}</td>"
+                f"<td class=\"num\">{_esc(pct)}</td><td>{direction}</td></tr>")
         abba_html = ('<div class="tscroll"><table><caption>ABBA / Varianten-Diff '
                      '(B − A; Mittel über Blöcke)</caption><thead><tr>'
                      '<th>Baseline</th><th>Kandidat</th><th>Metrik</th>'
@@ -1916,6 +2115,29 @@ def render_comparison_html(model: dict) -> str:
                      '<tbody>' + "".join(abba_rows) + "</tbody></table></div>")
     else:
         abba_html = f'<p class="note">ABBA-/Varianten-Diff: {MISSING}.</p>'
+    drift = model.get("drift") or []
+    if drift:
+        d_rows = []
+        for row in drift:
+            pct = (f"{row['delta_pct']:+.2f}%"
+                   if row.get("delta_pct") is not None else MISSING)
+            d_rows.append(
+                f"<tr><td>{_esc(row['baseline'])}</td>"
+                f"<td>{_esc(row['candidate'])}</td>"
+                f"<td>{_esc(row['label'])}</td>"
+                f"<td class=\"num\">{_esc(_fmt_opt(row.get('mean_a'), 2))}</td>"
+                f"<td class=\"num\">{_esc(_fmt_opt(row.get('mean_b'), 2))}</td>"
+                f"<td class=\"num\">{_esc(_fmt_opt(row.get('delta_abs'), 3))}</td>"
+                f"<td class=\"num\">{_esc(pct)}</td></tr>")
+        drift_html = ('<div class="tscroll"><table><caption>Drift innerhalb Arm '
+                      '(späterer − früherer Lauf: A2 − A1 / B2 − B1)</caption>'
+                      '<thead><tr><th>Früher</th><th>Später</th><th>Metrik</th>'
+                      '<th>Mittel früher</th><th>Mittel später</th>'
+                      '<th>Δ abs</th><th>Δ %</th></tr></thead><tbody>'
+                      + "".join(d_rows) + "</tbody></table></div>")
+    else:
+        drift_html = (f'<p class="note">Drift innerhalb Arm (A2 − A1 / B2 − B1): '
+                      f'{MISSING}.</p>')
 
     levels = model.get("levels") or []
     if levels:
@@ -1923,7 +2145,7 @@ def render_comparison_html(model: dict) -> str:
         rows = []
         for r in runs:
             cells = "".join(
-                f"<td>{_esc(_fmt_opt(r.get('concurrency', {}).get(lv), 1))}</td>"
+                f"<td class=\"num\">{_esc(_fmt_opt(r.get('concurrency', {}).get(lv), 1))}</td>"
                 for lv in levels)
             rows.append(f"<tr><td>{_esc(r['label'])}</td>{cells}</tr>")
         conc_html = ('<div class="tscroll"><table><caption>C1..CX gesamt '
@@ -1940,7 +2162,7 @@ def render_comparison_html(model: dict) -> str:
         rows = []
         for r in runs:
             cells = "".join(
-                f"<td>{_esc(_fmt_opt(r.get('energy_by_stage', {}).get(s), 4))}</td>"
+                f"<td class=\"num\">{_esc(_fmt_opt(r.get('energy_by_stage', {}).get(s), 4))}</td>"
                 for s in stages)
             rows.append(f"<tr><td>{_esc(r['label'])}</td>{cells}</tr>")
         energy_html = ('<div class="tscroll"><table><caption>Energie/Token je '
@@ -1958,8 +2180,8 @@ def render_comparison_html(model: dict) -> str:
             for key, g in pm.get("gpus", {}).items():
                 power_rows.append(
                     f"<tr><td>{_esc(r['label'])}</td><td>{_esc(key)}</td>"
-                    f"<td>{g['n']}</td><td>{g['last_w']:.1f}</td>"
-                    f"<td>{g['peak_w']:.1f}</td><td>{g['mean_w']:.1f}</td></tr>")
+                    f"<td class=\"num\">{g['n']}</td><td class=\"num\">{g['last_w']:.1f}</td>"
+                    f"<td class=\"num\">{g['peak_w']:.1f}</td><td class=\"num\">{g['mean_w']:.1f}</td></tr>")
         else:
             power_rows.append(
                 f"<tr><td>{_esc(r['label'])}</td><td>{MISSING}</td>"
@@ -1974,8 +2196,8 @@ def render_comparison_html(model: dict) -> str:
     for p in model.get("pareto") or []:
         pareto_rows.append(
             f"<tr><td>{_esc(p['label'])}</td>"
-            f"<td>{_esc(_fmt_opt(p.get('x'), 1))}</td>"
-            f"<td>{_esc(_fmt_opt(p.get('y'), 4))}</td>"
+            f"<td class=\"num\">{_esc(_fmt_opt(p.get('x'), 1))}</td>"
+            f"<td class=\"num\">{_esc(_fmt_opt(p.get('y'), 4))}</td>"
             f"<td>{'ja' if p.get('on_front') else 'nein'}</td>"
             f"<td>{_esc(p.get('dominated_by') or '—')}</td></tr>")
     pareto_table = ('<div class="tscroll"><table><caption>Pareto-Front '
@@ -1995,7 +2217,9 @@ def render_comparison_html(model: dict) -> str:
             f'{base64.b64encode(watt_gif).decode()}" '
             'alt="Animierte Wattkurve je GPU mit Playhead; erste Frame zeigt '
             'alle Kurven und Endwerte, die Tabelle daneben nennt alle Zahlen">'
-            '</figure>')
+            '<p class="note b4-motion-note">Animation ausgeblendet '
+            '(prefers-reduced-motion); statische SVG-Kurve und Tabelle zeigen '
+            'dieselben Werte.</p></figure>')
     else:
         gif_html = (f'<p class="note">Animierte Wattkurve: {MISSING} '
                     '(keine Leistungsreihe).</p>')
@@ -2009,7 +2233,10 @@ def render_comparison_html(model: dict) -> str:
             f'<img class="b4-gif" src="data:image/gif;base64,'
             f'{base64.b64encode(pareto_gif).decode()}" '
             'alt="Animierte Pareto-Punkte je Variante; erste Frame zeigt alle '
-            'Punkte, die Tabelle daneben nennt alle Werte"></figure>')
+            'Punkte, die Tabelle daneben nennt alle Werte">'
+            '<p class="note b4-motion-note">Animation ausgeblendet '
+            '(prefers-reduced-motion); statisches SVG und Tabelle zeigen '
+            'dieselben Punkte.</p></figure>')
 
     run_details = []
     for r in runs:
@@ -2041,14 +2268,17 @@ def render_comparison_html(model: dict) -> str:
         ".b4-kpi strong{display:block;font-size:20px;line-height:1.25;"
         "overflow-wrap:anywhere}"
         ".b4-limits ul{margin:6px 0 0 20px;padding:0}"
-        ".tscroll{overflow-x:auto;max-width:100%;padding-bottom:8px;"
+        ".tscroll{overflow-x:auto;max-width:100%;width:100%;padding-bottom:8px;"
         "scrollbar-width:auto;scrollbar-color:var(--axis) var(--grid)}"
         "table{border-collapse:collapse;width:100%;font:13px/1.45 ui-monospace,"
         "monospace;margin-bottom:12px}"
         "caption{text-align:left;font:600 13px/1.4 system-ui,sans-serif;"
-        "padding:4px 0 8px}"
+        "padding:4px 0 8px;white-space:normal;overflow-wrap:anywhere;"
+        "position:sticky;left:0}"
         "th,td{padding:8px 12px 8px 0;text-align:right;vertical-align:top;"
         "white-space:normal;overflow-wrap:anywhere}"
+        "td.num,th.num{white-space:nowrap;overflow-wrap:normal}"
+        "thead th{white-space:nowrap}"
         "th:first-child,td:first-child{text-align:left}"
         "thead th{position:sticky;top:0;z-index:2;background:var(--surface);"
         "color:var(--muted);font:600 11px/1.3 ui-monospace,monospace;"
@@ -2056,6 +2286,9 @@ def render_comparison_html(model: dict) -> str:
         "border-bottom:1px solid var(--axis)}"
         "tbody tr+tr td{border-top:1px solid var(--grid)}"
         ".missing{color:#a3263f}"
+        ".data-status{font-size:12px;color:var(--muted);margin:2px 0 6px}"
+        ".data-status.synth{color:#a3263f;font-weight:600}"
+        ".file-size{white-space:nowrap}"
         ".b4-chart-card{background:var(--surface);border:1px solid var(--border);"
         "border-radius:10px;padding:14px 16px;margin:0 0 12px;min-width:0}"
         "figcaption .t{font:600 15px/1.3 system-ui,sans-serif}"
@@ -2069,14 +2302,23 @@ def render_comparison_html(model: dict) -> str:
         ".lab{font-size:12px;fill:var(--ink2)}"
         ".gridline{stroke:var(--grid);stroke-width:1}"
         ".b4-gif{display:block;max-width:100%;height:auto;border-radius:6px}"
+        ".b4-motion-note{display:none}"
+        "@media (prefers-reduced-motion: reduce){.b4-gif{display:none}"
+        ".b4-motion-note{display:block}}"
         "details.b4-owner>summary{cursor:pointer;font-weight:600;padding:6px 0}"
         "details.b4-run{border-top:1px solid var(--grid);padding:6px 0}"
-        "@media (max-width:760px){body{padding:14px 12px 40px}"
-        "header,section{padding:12px}.tscroll{overflow-x:auto}"
-        "th,td{white-space:nowrap}td:first-child,th:first-child{position:sticky;"
-        "left:0;z-index:1;background:var(--surface)}"
-        ".tscroll::before{content:'↔ Tabelle horizontal scrollbar';display:block;"
-        "font-size:11px;color:var(--muted);padding:2px 0}}"
+        "@media (max-width:1100px){.tscroll::before{content:'↔ Tabelle "
+        "horizontal scrollbar';display:block;font-size:11px;color:var(--muted);"
+        "padding:2px 0 4px;position:sticky;left:0}}"
+        "@media (max-width:760px){body{padding:10px 10px 32px}"
+        "header,section{padding:10px}h1{font-size:23px;margin:0 0 4px}"
+        "header .note{font-size:11px;margin:2px 0 4px}"
+        ".finding{font-size:13px;line-height:1.35;margin:4px 0 6px}"
+        ".b4-kpis{gap:6px;margin:6px 0 8px}.b4-kpi{padding:7px 9px}"
+        ".b4-kpi strong{font-size:17px}.b4-chart-card{padding:8px 8px;"
+        "margin-bottom:8px}.tscroll{overflow-x:auto}"
+        "td:first-child,th:first-child{position:sticky;left:0;z-index:1;"
+        "background:var(--surface)}.b4-limits ul{margin:4px 0 0 18px}}"
     )
     body = (
         "<!doctype html><html lang=\"de\"><head><meta charset=\"utf-8\">"
@@ -2086,24 +2328,30 @@ def render_comparison_html(model: dict) -> str:
         "<header><h1>BetterBench — Vergleichsbericht</h1>"
         "<p class=\"note\">Ein-Datei-HTML (CSS inline, GIFs als data:-URI, "
         "keine externen Referenzen). Erzeugt aus gespeicherten Rohdaten; "
-        "dieselben Aussagen stehen im Markdown-Bericht.</p>"
+        "dieselben Aussagen stehen im Markdown-Bericht. "
+        "<span class=\"file-size\">Dateigröße: __FILESIZE__</span></p>"
+        f"<p class=\"data-status{' synth' if ov.get('synthetic') else ''}\">"
+        f"<strong>Datenstatus:</strong> {_esc(ov.get('data_status', MISSING))}</p>"
+        "<h2>Überblick: was wurde gemessen</h2>"
         "<div class=\"b4-overview\">"
         f"<p class=\"finding b4-verdict\">{_esc(ov['verdict'])}</p>"
         f"<div class=\"b4-kpis\">{cards}</div></div>"
-        "<section class=\"b4-limits\"><h2>Wichtigste Einschränkungen / Urteil</h2>"
+        + render_concurrency_svg(runs) + conc_html
+        + "<section class=\"b4-limits\"><h3>Wichtigste Einschränkungen / Urteil</h3>"
         + lim_html + "</section></header>"
-        "<section class=\"b4-overview-table\"><h2>Überblick: was wurde gemessen</h2>"
-        + ov_table
-        + "<h2>C1..CX gesamt (Varianten-Legende)</h2>"
-        + render_concurrency_svg(runs) + conc_html + "</section>"
+        "<section class=\"b4-overview-table\"><h2>Was wurde gemessen "
+        "(Varianten-Tabelle)</h2>"
+        + ov_table + "</section>"
         "<section><h2>Details: ABBA / Varianten-Diff</h2>"
-        + abba_html + "</section>"
+        + abba_html + drift_html + "</section>"
         "<section><h2>Details: Pareto (Speed × Energie)</h2>"
         + render_pareto_svg(model["pareto"]) + pareto_gif_html
         + pareto_table + "</section>"
         "<section><h2>Details: Wattkurven je GPU</h2>"
-        + render_watt_svg(runs) + gif_html + energy_html + power_table + "</section>"
+        + render_watt_svg(runs) + gif_html + power_table + "</section>"
+        "<section><h2>Details: Energie/Token je Stufe</h2>"
+        + energy_html + "</section>"
         "<section><h2>Details: Pflichtfelder und Rohdaten</h2>"
         + "".join(run_details) + "</section>"
         "</div></body></html>")
-    return body
+    return finalize_file_size(body)

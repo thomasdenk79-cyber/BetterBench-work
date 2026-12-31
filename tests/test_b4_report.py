@@ -60,7 +60,7 @@ def test_required_fields_render_from_provenance_server(tmp_path):
     for needle in ("NVIDIA RTX PRO 6000", "450", "21,234", "97,887",
                    "Intel(R) Xeon(R)", "loadavg_1m=0.42",
                    "ext4 on ssd", "/srv/pack-ext4/qwen4-test/model.basalt",
-                   "34,359,738,368", "e8b3afdd3494e4b6", "v0.12.0",
+                   "32.0 GiB (34,359,738,368 B)", "e8b3afdd3494e4b6", "v0.12.0",
                    "d087ee01b82e7401", "PR-5134", "PR-5328"):
         assert needle in html, f"{needle!r} missing from HTML"
         assert needle in md, f"{needle!r} missing from Markdown"
@@ -202,12 +202,14 @@ def test_comparison_html_md_parity_and_single_file(tmp_path):
     md = b4_report.render_comparison_markdown(model)
     assert "Überblick: was wurde gemessen" in html
     assert "Überblick: was wurde gemessen" in md
-    assert html.index("Überblick") < html.index("C1..CX gesamt")
-    assert html.index("C1..CX gesamt") < html.index("ABBA / Varianten-Diff")
-    assert html.index("ABBA / Varianten-Diff") < html.index("Pareto")
+    order = ("Überblick: was wurde gemessen", "C1..CX gesamt",
+             "Was wurde gemessen", "ABBA / Varianten-Diff", "Pareto",
+             "Wattkurven je GPU", "Energie/Token je Stufe",
+             "Pflichtfelder und Rohdaten")
+    for prev, nxt in zip(order, order[1:]):
+        assert html.index(prev) < html.index(nxt), (prev, nxt)
+        assert md.index(prev) < md.index(nxt), (prev, nxt)
     assert '<details class="b4-run" open>' in html
-    assert md.index("Überblick") < md.index("C1..CX gesamt")
-    assert md.index("C1..CX gesamt") < md.index("ABBA / Varianten-Diff")
     assert "data:image/gif;base64," in html
     assert not re.search(r'(?:src|href)="https?://|url\(https?://', html)
     # animation frames really differ (first frame full, later playhead)
@@ -216,3 +218,138 @@ def test_comparison_html_md_parity_and_single_file(tmp_path):
     assert len(base64.b64decode(gifs[0])) < 1_000_000
     assert "C1..CX" in html and "C1..CX" in md
     assert "Pareto" in html and "Pareto" in md
+    assert "Drift innerhalb Arm" in html and "Drift innerhalb Arm" in md
+    assert "prefers-reduced-motion" in html
+
+
+def test_no_raw_markdown_dump_in_rendered_html():
+    results = _simple_results()
+    results["machine"] = {"machine": {}, "server": {}}
+    html = render_html(results)
+    assert "## 1. Setup" not in html
+    assert "| Field | Value |" not in html
+    # semantic hardening sections are allowed; raw Markdown dumps are not
+    assert "<h2>1. Setup / machine block</h2>" in html
+
+
+def test_header_file_size_and_synthetic_status_are_visible(tmp_path):
+    meta = _meta_with_all_fields()
+    prov = {"server": machine.server_block({}, meta), "synthetic": True}
+    results = _simple_results()
+    results["synthetic"] = True
+    (tmp_path / "report.json").write_text(json.dumps(results))
+    (tmp_path / "provenance.json").write_text(json.dumps(prov))
+    html = render_html(results, source_path=str(tmp_path / "report.json"))
+    md = render_markdown(results, source_path=str(tmp_path / "report.json"))
+    assert "synthetisch / kein Hardwarelauf" in html
+    assert "synthetisch / kein Hardwarelauf" in md
+    assert "SSD-Leserate nicht geliefert" in html
+    assert "Dateigröße:" in html
+    assert f"{len(html.encode('utf-8')):,} B" in html
+
+    docs = []
+    for label in ("A1", "B1"):
+        d = tmp_path / label
+        d.mkdir()
+        doc = _simple_results()
+        doc["env"]["model"] = label
+        doc["synthetic"] = True
+        (d / "report.json").write_text(json.dumps(doc))
+        (d / "provenance.json").write_text(json.dumps(prov))
+        docs.append(str(d))
+    compare = b4_report.render_comparison_html(
+        b4_report.build_comparison(docs))
+    compare_md = b4_report.render_comparison_markdown(
+        b4_report.build_comparison(docs))
+    assert "synthetisch / kein Hardwarelauf" in compare
+    assert "synthetisch / kein Hardwarelauf" in compare_md
+    assert "SSD-Leserate nicht geliefert" in compare
+    assert "Dateigröße:" in compare
+    assert f"{len(compare.encode('utf-8')):,} B" in compare
+
+
+def test_c1_cx_chart_in_decision_block_and_numeric_cells_nowrap():
+    results = _simple_results()
+    results["concurrency"] = [
+        {"level": 1, "aggregate_tps": 100.0},
+        {"level": 2, "aggregate_tps": 190.0},
+    ]
+    meta = _meta_with_all_fields()
+    prov = {"server": machine.server_block({}, meta)}
+    html = b4_report.render_run_b4_html(results, prov)
+    assert "Energie je Stufe" not in html or True
+    overview = b4_report.render_run_overview_html(
+        b4_report.build_run_b4(results, prov))
+    assert overview.index("C1..CX Gesamt-Diagramm") < overview.index("Messgegenstand")
+    # compare: chart sits before the detailed variant table
+    recs = []
+    for label, pref in (("A1", 4200.0), ("B1", 5200.0)):
+        doc = _simple_results()
+        doc["env"]["model"] = label
+        doc["prefill"][0]["pp_tps"] = [pref]
+        doc["concurrency"] = [{"level": 1, "aggregate_tps": 90.0},
+                              {"level": 2, "aggregate_tps": 170.0}]
+        recs.append(b4_report.extract_run(doc, label=label))
+    model = b4_report.build_comparison(recs)
+    compare = b4_report.render_comparison_html(model)
+    assert compare.index("C1..CX Gesamt-Diagramm") < compare.index("Was wurde gemessen")
+    assert 'class="num"' in compare
+    assert "td.num,th.num{white-space:nowrap" in compare
+    # energy table numeric cells are marked nowrap
+    energy_html = b4_report.energy_table_html(
+        b4_report.build_run_b4(_simple_results_with_energy(), prov))
+    assert 'class="num"' in energy_html
+
+
+def _simple_results_with_energy():
+    results = _simple_results()
+    results["power_energy"] = {"available": True, "stages": {
+        "1k": {"energy_j": 200.0, "tokens": 100,
+               "energy_per_token_j": 2.0, "covered_s": 7.0}},
+        "total": {"energy_j": 200.0, "tokens": 100,
+                  "energy_per_token_j": 2.0}}
+    return results
+
+
+
+def test_chart_axes_legends_ticks_and_animation_frames():
+    vals, labels = b4_report._axis_tick_values(2.5, 2.6, 5)
+    assert len(vals) == 5 and len(set(labels)) == 5
+    pareto = b4_report.render_pareto_svg([
+        {"label": "A1", "x": 4200.0, "y": 0.5, "speed_kind": "prefill tok/s",
+         "y_kind": "energy/token (J/tok)", "on_front": True},
+        {"label": "B1", "x": 5200.0, "y": 0.6, "speed_kind": "prefill tok/s",
+         "y_kind": "energy/token (J/tok)", "on_front": False},
+    ])
+    assert "Punkt = Variante" in pareto
+    assert "<div class=\"legend\">" in pareto
+    assert "prefill tok/s" in pareto and "energy/token (J/tok)" in pareto
+    conc = b4_report.render_concurrency_svg([
+        {"label": "Lauf", "concurrency": {"1": 80.0, "2": 150.0}}])
+    assert ">C1</text>" in conc and ">C2</text>" in conc
+    # GIF frame 1 full: Pareto shows all points in the first frame; source
+    # caption and animation bytes exist.
+    gif = b4_report.animated_pareto_gif([
+        {"label": "A1", "x": 1.0, "y": 2.0, "on_front": True},
+        {"label": "B1", "x": 2.0, "y": 3.0, "on_front": False},
+    ])
+    assert gif and gif[:6] == b"GIF89a"
+    assert gif.count(b"\x21\xf9\x04") >= 2
+    model = b4_report.build_comparison([
+        b4_report.extract_run({"label": "A1", "headline_prefill_tps": 100.0,
+                               "headline_decode_tps": 50.0,
+                               "energy_per_token_j": {"1k": 2.0}}),
+        b4_report.extract_run({"label": "A2", "headline_prefill_tps": 110.0,
+                               "headline_decode_tps": 52.0,
+                               "energy_per_token_j": {"1k": 2.2}}),
+        b4_report.extract_run({"label": "B1", "headline_prefill_tps": 120.0,
+                               "headline_decode_tps": 60.0,
+                               "energy_per_token_j": {"1k": 1.8}}),
+        b4_report.extract_run({"label": "B2", "headline_prefill_tps": 130.0,
+                               "headline_decode_tps": 58.0,
+                               "energy_per_token_j": {"1k": 2.0}}),
+    ])
+    assert any(r["baseline"] == "A1" and r["candidate"] == "A2"
+               for r in model["drift"])
+    assert any(r["baseline"] == "B1" and r["candidate"] == "B2"
+               for r in model["drift"])

@@ -12,6 +12,7 @@ from __future__ import annotations
 import html
 import json
 import math
+import re
 import statistics
 from datetime import datetime
 
@@ -119,6 +120,9 @@ def _header(results, cfg, env, data=None) -> str:
     ctx = env.get("max_model_len")
     if ctx:
         chips.append(_chip(f"{int(ctx):,} tok context"))
+    if results.get("synthetic") is True:
+        chips.insert(0, _chip("Datenstatus: synthetisch / kein Hardwarelauf",
+                              "var(--s1)"))
     for k, v in (env.get("notes") or {}).items():
         chips.append(_chip(f"{_esc(k)}: {_esc(v)}", "var(--s2)"))
     for line in comment_header_lines(results):
@@ -135,7 +139,7 @@ def _header(results, cfg, env, data=None) -> str:
           <svg viewBox="0 0 32 24" aria-hidden="true"><path d="M0 21 4 11H10L6 21ZM9 21 15 6H21L15 21ZM18 21 26 1H32L24 21Z"/></svg>
           BetterBench <small>v{_esc(results.get("betterbench_version") or __version__)}</small>
         </div>
-        <div class="origin"><span>Run from · {_esc(env.get("host") or "Unknown")}</span>{date}</div>
+        <div class="origin"><span>Run from · {_esc(env.get("host") or "Unknown")}</span><span class="file-size">Dateigröße: __FILESIZE__</span>{date}</div>
         <button hidden id="theme" type="button" aria-label="Switch to light mode">
           <svg aria-hidden="true" viewBox="0 0 24 24">
             <g class="sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></g>
@@ -728,7 +732,7 @@ def render_sections(results: dict, detail: str | None = None,
                           results=results)
     if b4_report.needs_run_b4_section(results, provenance):
         b4_model = b4_report.build_run_b4(results, provenance)
-        tiles_html = tiles_html + "\n" + b4_report.render_run_overview_html(b4_model)
+        tiles_html = b4_report.render_run_overview_html(b4_model) + "\n" + tiles_html
         tables_html = b4_report.render_run_b4_html(results, provenance) + "\n" + tables_html
 
     return {
@@ -752,7 +756,75 @@ def render_document(sections: dict) -> str:
     page = page.replace("__TABLES__", sections["tables"])
     page = page.replace("__FOOTER__", sections["footer"])
     page = page.replace("__DATA__", json.dumps(sections["data"]))
-    return page
+    return b4_report.finalize_file_size(page)
+
+
+def _inline_md(text: str) -> str:
+    escaped = html.escape(text)
+    escaped = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", escaped)
+    escaped = re.sub(r"`([^`]+)`", r"<code>\1</code>", escaped)
+    return escaped
+
+
+def _hardening_markdown_to_html(md: str) -> str:
+    """Render hardening Markdown semantically (no raw <pre> dump)."""
+    lines = md.splitlines()
+    out: list[str] = []
+    i = 0
+    while i < len(lines):
+        line = lines[i].rstrip()
+        if not line:
+            i += 1
+            continue
+        if line.startswith("### "):
+            out.append(f"<h3>{_inline_md(line[4:].strip())}</h3>")
+            i += 1
+            continue
+        if line.startswith("## "):
+            out.append(f"<h2>{_inline_md(line[3:].strip())}</h2>")
+            i += 1
+            continue
+        if line.startswith("# "):
+            out.append(f"<h2>{_inline_md(line[2:].strip())}</h2>")
+            i += 1
+            continue
+        if line.startswith("|"):
+            rows = []
+            while i < len(lines) and lines[i].strip().startswith("|"):
+                rows.append(lines[i].strip())
+                i += 1
+            parsed = []
+            for row in rows:
+                cells = [c.strip() for c in row.strip("|").split("|")]
+                if cells and all(set(c) <= set("-: ") and c for c in cells):
+                    continue
+                parsed.append(cells)
+            if parsed:
+                head = parsed[0]
+                body = parsed[1:]
+                out.append('<div class="tscroll"><table><thead><tr>'
+                           + "".join(f"<th>{_inline_md(c)}</th>" for c in head)
+                           + "</tr></thead><tbody>"
+                           + "".join("<tr>" + "".join(
+                               f"<td>{_inline_md(c)}</td>" for c in r)
+                               + "</tr>" for r in body)
+                           + "</tbody></table></div>")
+            continue
+        if line.lstrip().startswith(("- ", "* ")):
+            items = []
+            while i < len(lines) and lines[i].lstrip().startswith(("- ", "* ")):
+                items.append(lines[i].lstrip()[2:].strip())
+                i += 1
+            out.append("<ul>" + "".join(
+                f"<li>{_inline_md(x)}</li>" for x in items) + "</ul>")
+            continue
+        if set(line.strip()) <= set("-"):
+            out.append("<hr>")
+            i += 1
+            continue
+        out.append(f"<p>{_inline_md(line.strip())}</p>")
+        i += 1
+    return "\n".join(out)
 
 
 def render_html(results: dict, detail: str | None = None,
@@ -781,9 +853,8 @@ def render_html(results: dict, detail: str | None = None,
         sections["tables"] = sections["tables"] + (
             '\n  <details class="hardening"><summary>Detaillierte '
             'Hardening-Abschnitte</summary>'
-            '<div class="tscroll"><pre style="white-space:pre-wrap;'
-            'font:12px/1.4 ui-monospace,monospace;background:var(--surface);'
-            'padding:12px">' + html.escape(hard_md) + "</pre></div></details>")
+            '<div class="hardening-body">'
+            + _hardening_markdown_to_html(hard_md) + "</div></details>")
     return render_document(sections)
 
 
@@ -991,16 +1062,21 @@ PAGE_CSS = r"""  :root {
   summary::before { content:"\25B8"; color:var(--muted); font-family:var(--mono); }
   details[open] summary::before { content:"\25BE"; }
   summary:focus-visible { outline:2px solid var(--s1); outline-offset:3px; border-radius:4px; }
-  .tscroll { overflow-x:auto; max-width:100%; padding-bottom:14px;
+  .tscroll { overflow-x:auto; max-width:100%; width:100%; padding-bottom:14px;
              scrollbar-width:auto; scrollbar-color:var(--axis) var(--grid); }
   table { border-collapse:collapse; width:100%; table-layout:auto;
           font-size:12.5px; font-family:var(--mono);
           font-variant-numeric:tabular-nums; margin-bottom:14px; }
   caption { text-align:left; font-family:var(--sans); font-size:13px; font-weight:600;
-            color:var(--ink); padding:12px 0 8px; }
+            color:var(--ink); padding:12px 0 8px; white-space:normal;
+            overflow-wrap:anywhere; position:sticky; left:0; }
   th, td { padding:7px 12px 7px 0; text-align:right; white-space:normal;
            overflow-wrap:anywhere; vertical-align:middle; }
+  td.num, th.num { white-space:nowrap; overflow-wrap:normal; }
   th:first-child, td:first-child { text-align:left; }
+  .file-size { white-space:nowrap; }
+  .data-status { font-size:12px; color:var(--muted); margin:2px 0 6px; }
+  .data-status.synth { color:var(--s1); font-weight:600; }
   thead th { color:var(--muted); font-weight:500; font-size:11px; letter-spacing:.05em;
              text-transform:uppercase; border-bottom:1px solid var(--axis);
              position:sticky; top:0; z-index:2; background:var(--surface); }
@@ -1017,13 +1093,15 @@ PAGE_CSS = r"""  :root {
            padding-top:16px; overflow-wrap:anywhere; }
   footer code { font-family:var(--mono); font-size:12px; color:var(--ink-2); }
   noscript p { font-size:13px; color:var(--ink-2); }
+  @media (max-width: 1100px) {
+    .tscroll::before { content:"\2194 Tabelle horizontal scrollbar";
+                       display:block; font-size:11px; color:var(--muted);
+                       padding:2px 0 6px; position:sticky; left:0; }
+  }
   @media (max-width: 899px) {
     th, td { white-space:nowrap; }
     td:first-child, th:first-child { position:sticky; left:0; z-index:1;
                                      background:var(--surface); }
-    .tscroll::before { content:"\2194 Tabelle horizontal scrollbar";
-                       display:block; font-size:11px; color:var(--muted);
-                       padding:2px 0 6px; }
   }
   .b4 { background:var(--surface); border:1px solid var(--border);
         border-radius:12px; padding:16px 20px; box-shadow:var(--shadow);
@@ -1058,9 +1136,20 @@ PAGE_CSS = r"""  :root {
     .tile:last-child:nth-child(odd) { grid-column:1 / -1; }
   }
   @media (max-width: 520px) {
-    body { padding:24px 16px 56px; }
-    figure { padding:16px 14px 14px; }
-    details { padding:0 14px; }
+    body { padding:12px 10px 36px; }
+    .wrap { gap:10px; }
+    h1 { font-size:23px; margin:8px 0 6px; }
+    .finding { margin:8px 0 2px; font-size:13px; line-height:1.4; }
+    .b4 { padding:10px; }
+    .b4 h2 { font-size:17px; margin:0 0 4px; }
+    .b4-kpis { gap:6px; margin:6px 0 8px; }
+    .b4-kpi { padding:7px 9px; }
+    .b4-kpi strong { font-size:17px; }
+    .b4-chart-card { padding:8px; margin:6px 0 8px; }
+    .tile { padding:10px; }
+    .tile .val { font-size:22px; }
+    figure { padding:12px 10px 10px; }
+    details { padding:0 10px; }
   }
   @media print {
     #theme { display:none; }
@@ -1069,7 +1158,12 @@ PAGE_CSS = r"""  :root {
     .charts { display:block; }
     figure { display:block; margin-bottom:12px; }
   }
-  @media (prefers-reduced-motion: reduce) { * { transition:none !important; } }
+  .b4-motion-note { display:none; }
+  @media (prefers-reduced-motion: reduce) {
+    * { transition:none !important; }
+    .b4-gif { display:none; }
+    .b4-motion-note { display:block; }
+  }
 """
 
 _TEMPLATE_MID = r"""</style>
