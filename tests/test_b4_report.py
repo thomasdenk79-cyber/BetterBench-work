@@ -576,3 +576,43 @@ def test_sol_mobile_axes_html_caption_and_real_series_label(tmp_path):
     assert "X: Zeit seit erster Probe (s)" in compare
     assert ".b4-chart .tick{font-size:27px}" in compare
     assert "X: prefill tok/s" in compare
+
+
+def test_sol_compare_table_scan_compact_caption_and_word_breaks(tmp_path):
+    assert b4_report._short_gpu_label(
+        "NVIDIA RTX PRO 6000 Blackwell Workstation Edition · "
+        "NVIDIA RTX 3500 Ada Generation Laptop GPU") == \
+        "RTX PRO 6000 · RTX 3500 Ada"
+    assert b4_report._short_path_label(
+        "/srv/pack-ext4/qwen4-test/model.basalt") == "qwen4-test/model.basalt"
+    assert b4_report._short_patch_label(
+        "PR-5134 kernel scheduling; PR-5328 parser") == "PR-5134, PR-5328"
+    meta = _meta_with_all_fields()
+    prov = {"server": machine.server_block({}, meta)}
+    docs = []
+    for idx, label in enumerate(("A1", "B1")):
+        doc = _simple_results()
+        doc["env"]["model"] = label
+        doc["prefill"][0]["pp_tps"] = [4200.0 + idx]
+        doc["energy_per_token_j"] = 2.42 + idx
+        d = tmp_path / label
+        d.mkdir()
+        (d / "report.json").write_text(json.dumps(doc))
+        (d / "provenance.json").write_text(json.dumps(prov))
+        docs.append(str(d))
+    model = b4_report.build_comparison(docs)
+    html = b4_report.render_comparison_html(model)
+    # caption is outside the horizontal scroll container (never clipped)
+    assert '<div class="table-caption">Was wurde gemessen' in html
+    assert "<caption>Was wurde gemessen" not in html
+    # scan table uses short forms; full names remain in the Pflichtfeld block
+    assert "<td>RTX PRO 6000</td>" in html
+    assert "qwen4-test/model.basalt" in html
+    assert "PR-5134, PR-5328" in html
+    assert "NVIDIA RTX PRO 6000 Blackwell Workstation Edition" in html
+    assert "d087ee01b82e7401c2395cd1df32add66d5318daa4a641138d519d1e9958a4af" in html
+    # units/headers are allowed to wrap only at spaces, never inside words
+    assert ".b4-overview-table th,.b4-overview-table td{overflow-wrap:normal;" in html
+    assert "word-break:normal}" in html
+    assert "<th>Energie/Token (J/tok)</th>" in html
+    assert ".b4-overview-table table{min-width:820px}" in html

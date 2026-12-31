@@ -2266,6 +2266,36 @@ def render_comparison_markdown(model: dict) -> str:
     return "\n".join(out)
 
 
+def _short_gpu_label(gpu: Any) -> str:
+    text = str(gpu or "").strip()
+    if not text or text == MISSING:
+        return MISSING
+    parts = [p.strip() for p in text.split("·") if p.strip()]
+    short = []
+    for part in parts:
+        part = re.sub(r"^NVIDIA\s+", "", part)
+        short.append(" ".join(part.split()[:3]))
+    return " · ".join(short) or MISSING
+
+
+def _short_path_label(path: Any) -> str:
+    text = str(path or "").strip()
+    if not text or text == MISSING:
+        return MISSING
+    bits = [b for b in text.rstrip("/").split("/") if b]
+    return "/".join(bits[-2:]) if len(bits) >= 2 else text
+
+
+def _short_patch_label(patch: Any) -> str:
+    text = str(patch or "").strip()
+    if not text or text == MISSING:
+        return MISSING
+    prs = list(dict.fromkeys(re.findall(r"PR-\d+", text)))
+    if prs:
+        return ", ".join(prs)
+    return text if len(text) <= 28 else text[:27].rstrip() + "…"
+
+
 def render_comparison_html(model: dict) -> str:
     ov = _comparison_overview(model)
     runs = model["runs"]
@@ -2273,28 +2303,32 @@ def render_comparison_html(model: dict) -> str:
     ov_rows = []
     for r in runs:
         meta = r.get("meta") or {}
+        engine = str(meta.get("engine", MISSING))
+        patch = _short_patch_label(meta.get("patch", MISSING))
         ov_rows.append(
-            f"<tr><td><strong>{_esc(r['label'])}</strong></td>"
-            f"<td>{_esc(r.get('arm') or MISSING)}</td>"
+            f"<tr><td><strong>{_esc(r['label'])}</strong><br>"
+            f"<small>Arm {_esc(r.get('arm') or MISSING)}</small></td>"
             f"<td>{_esc(meta.get('model', MISSING))}</td>"
-            f"<td>{_esc(meta.get('gpu', MISSING))}</td>"
-            f"<td>{_esc(r.get('server', {}).get('pack_path', MISSING))}</td>"
-            f"<td>{_esc(meta.get('engine', MISSING))}<br>"
-            f"<small>{_esc(r.get('server', {}).get('binary_sha256', MISSING))}</small></td>"
-            f"<td>{_esc(meta.get('patch', MISSING))}</td>"
+            f"<td>{_esc(_short_gpu_label(meta.get('gpu', MISSING)))}</td>"
+            f"<td>{_esc(_short_path_label(r.get('server', {}).get('pack_path', MISSING)))}"
+            f"<br><small>{_esc(engine)} · {_esc(patch)}</small></td>"
             f"<td>{_esc(r.get('prefill_source', MISSING))}<br>"
             f"<small>{_esc(r.get('decode_source', MISSING))}</small></td>"
             f"<td class=\"num\">{_esc(_fmt_opt(r.get('prefill_tps'), 1))}</td>"
             f"<td class=\"num\">{_esc(_fmt_opt(r.get('decode_tps'), 1))}</td>"
             f"<td class=\"num\">{_esc(_fmt_opt(r.get('energy_per_token_j'), 4))}</td></tr>")
     ov_table = (
-        '<div class="tscroll"><table><caption>Was wurde gemessen '
-        '(Variante, Modell, GPU, Checkpoint, Engine, Methode, Headline)</caption>'
-        '<thead><tr><th>Variante</th><th>Arm</th><th>Modell</th><th>GPU</th>'
-        '<th>Checkpoint</th><th>Engine / SHA</th><th>Patch</th>'
+        '<div class="table-caption">Was wurde gemessen '
+        '(Variante, Modell, GPU, Checkpoint/Engine/Patch, Quelle, Headline; '
+        'Kurzform – vollständig im Pflichtfeldblock)</div>'
+        '<div class="tscroll"><table>'
+        '<thead><tr><th>Variante</th><th>Modell</th><th>GPU</th>'
+        '<th>Checkpoint / Engine / Patch</th>'
         '<th>Methode (Quelle)</th><th>Prefill tok/s (Headline)</th>'
         '<th>Decode tok/s</th><th>Energie/Token (J/tok)</th></tr></thead>'
-        '<tbody>' + "".join(ov_rows) + "</tbody></table></div>")
+        '<tbody>' + "".join(ov_rows) + "</tbody></table></div>"
+        '<p class="note">Kurzform fuer den Tabellenscan; volle GPU-/Pfad-/SHA-/'
+        'Patch-Bezeichnungen stehen im Pflichtfeldblock je Variante.</p>')
     cards = "".join(
         f'<div class="b4-kpi"><span class="k">{_esc(k)}</span>'
         f'<strong>{_esc(v)}</strong></div>'
@@ -2521,10 +2555,14 @@ def render_comparison_html(model: dict) -> str:
         "scrollbar-width:auto;scrollbar-color:var(--axis) var(--grid)}"
         "table{border-collapse:collapse;width:100%;font:13px/1.45 ui-monospace,"
         "monospace;margin-bottom:12px}"
-        ".b4-overview-table table{min-width:960px}"
-        "caption{text-align:left;font:600 13px/1.4 system-ui,sans-serif;"
-        "padding:4px 0 8px;white-space:normal;overflow-wrap:anywhere;"
-        "position:sticky;left:0}"
+        ".b4-overview-table table{min-width:820px}"
+        ".b4-overview-table th,.b4-overview-table td{overflow-wrap:normal;"
+        "word-break:normal}"
+        ".b4-overview-table thead th{white-space:normal;letter-spacing:0}"
+        ".b4-overview-table td small{font-weight:400;color:var(--muted)}"
+        "caption,.table-caption{text-align:left;font:600 13px/1.4 system-ui,"
+        "sans-serif;padding:4px 0 8px;white-space:normal;overflow-wrap:anywhere}"
+        ".table-caption{display:block}"
         "th,td{padding:8px 12px 8px 0;text-align:right;vertical-align:top;"
         "white-space:normal;overflow-wrap:anywhere}"
         "td.num,th.num{white-space:nowrap;overflow-wrap:normal}"
@@ -2574,7 +2612,6 @@ def render_comparison_html(model: dict) -> str:
         ".b4-chart .tick{font-size:27px}"
         ".b4-chart .lab{font-size:24px}"
         ".axis-caption{font-size:11px}.tscroll{overflow-x:auto}"
-        ".b4-overview-table thead th{white-space:normal;letter-spacing:0}"
         ".b4-overview-table th,.b4-overview-table td{padding-left:8px;"
         "padding-right:4px}"
         "td:first-child,th:first-child{position:sticky;left:0;z-index:1;"
