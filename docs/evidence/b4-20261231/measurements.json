@@ -5,16 +5,22 @@
     "body_scrollWidth": 1600,
     "max_table_overflow": 0,
     "tables_over": [],
-    "first_tile_top": 1617,
+    "first_tile_top": 1615,
     "b4_overview_top": 196,
     "b4_kpis_top": 364,
     "first_chart_top": 461,
-    "first_chart_bottom": 822,
+    "first_chart_bottom": 820,
     "h1": "BetterBench Laufbericht — A1",
     "has_english_throughput_finding": false,
     "has_decision_context": true,
     "has_conclusion": false,
     "has_pflichtfeld_reasons": true,
+    "effective_tick_px": 15.91,
+    "chart_scale": 1.447,
+    "axis_caption_px": 11.5,
+    "axis_caption_count": 2,
+    "overview_table": null,
+    "thead_css_top": null,
     "overview_table_top": null,
     "fonts": {
       "body": 14,
@@ -30,8 +36,8 @@
     ],
     "gif_count": 1,
     "synthetic_badge": true,
-    "filesize_text": "215,872 B",
-    "doc_height": 5305,
+    "filesize_text": "218,676 B",
+    "doc_height": 6238,
     "has_hardening_raw_dump": false,
     "has_c1_cx_chart": true,
     "has_pareto_legend": false,
@@ -51,16 +57,22 @@
     "body_scrollWidth": 1024,
     "max_table_overflow": 0,
     "tables_over": [],
-    "first_tile_top": 1658,
+    "first_tile_top": 1663,
     "b4_overview_top": 188,
     "b4_kpis_top": 379,
     "first_chart_top": 476,
-    "first_chart_bottom": 758,
+    "first_chart_bottom": 763,
     "h1": "BetterBench Laufbericht — A1",
     "has_english_throughput_finding": false,
     "has_decision_context": true,
     "has_conclusion": false,
     "has_pflichtfeld_reasons": true,
+    "effective_tick_px": 11.34,
+    "chart_scale": 1.031,
+    "axis_caption_px": 11.5,
+    "axis_caption_count": 2,
+    "overview_table": null,
+    "thead_css_top": null,
     "overview_table_top": null,
     "fonts": {
       "body": 14,
@@ -76,8 +88,8 @@
     ],
     "gif_count": 1,
     "synthetic_badge": true,
-    "filesize_text": "215,872 B",
-    "doc_height": 5608,
+    "filesize_text": "218,676 B",
+    "doc_height": 6573,
     "has_hardening_raw_dump": false,
     "has_c1_cx_chart": true,
     "has_pareto_legend": false,
@@ -104,22 +116,28 @@
         "cap": "Single-stream, batch = 1"
       }
     ],
-    "first_tile_top": 2030,
+    "first_tile_top": 2046,
     "b4_overview_top": 284,
     "b4_kpis_top": 520,
     "first_chart_top": 601,
-    "first_chart_bottom": 745,
+    "first_chart_bottom": 761,
     "h1": "BetterBench Laufbericht — A1",
     "has_english_throughput_finding": false,
     "has_decision_context": true,
     "has_conclusion": false,
     "has_pflichtfeld_reasons": true,
+    "effective_tick_px": 10.49,
+    "chart_scale": 0.388,
+    "axis_caption_px": 11,
+    "axis_caption_count": 2,
+    "overview_table": null,
+    "thead_css_top": null,
     "overview_table_top": null,
     "fonts": {
       "body": 14,
       "td": 12.5,
       "th": 11,
-      "tick": 20
+      "tick": 27
     },
     "external_refs": 0,
     "http_literal_findings": [
@@ -129,8 +147,8 @@
     ],
     "gif_count": 1,
     "synthetic_badge": true,
-    "filesize_text": "215,872 B",
-    "doc_height": 8452,
+    "filesize_text": "218,676 B",
+    "doc_height": 9894,
     "has_hardening_raw_dump": false,
     "has_c1_cx_chart": true,
     "has_pareto_legend": false,
@@ -160,6 +178,17 @@
     "has_decision_context": true,
     "has_conclusion": true,
     "has_pflichtfeld_reasons": true,
+    "effective_tick_px": 15.96,
+    "chart_scale": 1.451,
+    "axis_caption_px": 11.5,
+    "axis_caption_count": 3,
+    "overview_table": {
+      "cw": 1282,
+      "sw": 1282,
+      "ov": 0,
+      "caption_outside_scroll": true
+    },
+    "thead_css_top": "0px",
     "overview_table_top": 1206,
     "fonts": {
       "body": 15,
@@ -171,8 +200,8 @@
     "http_literal_findings": [],
     "gif_count": 2,
     "synthetic_badge": true,
-    "filesize_text": "262,718 B",
-    "doc_height": 12007,
+    "filesize_text": "262,773 B",
+    "doc_height": 11823,
     "has_hardening_raw_dump": false,
     "has_c1_cx_chart": true,
     "has_pareto_legend": true,
@@ -190,15 +219,8 @@
     "vw": 1024,
     "page_overflow": 0,
     "body_scrollWidth": 1024,
-    "max_table_overflow": 65,
-    "tables_over": [
-      {
-        "ov": 65,
-        "cw": 925,
-        "sw": 990,
-        "cap": "Was wurde gemessen (Variante, Modell, GPU, Checkpoint, Engin"
-      }
-    ],
+    "max_table_overflow": 0,
+    "tables_over": [],
     "first_tile_top": null,
     "b4_overview_top": 189,
     "b4_kpis_top": 349,
@@ -209,6 +231,17 @@
     "has_decision_context": true,
     "has_conclusion": true,
     "has_pflichtfeld_reasons": true,
+    "effective_tick_px": 11.39,
+    "chart_scale": 1.036,
+    "axis_caption_px": 11.5,
+    "axis_caption_count": 3,
+    "overview_table": {
+      "cw": 925,
+      "sw": 925,
+      "ov": 0,
+      "caption_outside_scroll": true
+    },
+    "thead_css_top": "0px",
     "overview_table_top": 1179,
     "fonts": {
       "body": 15,
@@ -220,8 +253,8 @@
     "http_literal_findings": [],
     "gif_count": 2,
     "synthetic_badge": true,
-    "filesize_text": "262,718 B",
-    "doc_height": 13789,
+    "filesize_text": "262,773 B",
+    "doc_height": 12338,
     "has_hardening_raw_dump": false,
     "has_c1_cx_chart": true,
     "has_pareto_legend": true,
@@ -239,13 +272,13 @@
     "vw": 390,
     "page_overflow": 0,
     "body_scrollWidth": 390,
-    "max_table_overflow": 612,
+    "max_table_overflow": 472,
     "tables_over": [
       {
-        "ov": 612,
+        "ov": 472,
         "cw": 348,
-        "sw": 960,
-        "cap": "Was wurde gemessen (Variante, Modell, GPU, Checkpoint, Engin"
+        "sw": 820,
+        "cap": "Was wurde gemessen (Variante, Modell, GPU, Checkpoint/Engine"
       },
       {
         "ov": 260,
@@ -260,10 +293,10 @@
         "cap": "Drift innerhalb Arm (späterer − früherer Lauf: A2 − A1 / B2 "
       },
       {
-        "ov": 103,
+        "ov": 162,
         "cw": 348,
-        "sw": 451,
-        "cap": "Pareto-Front (Speed × Energie/Token bzw. Leistung)"
+        "sw": 510,
+        "cap": "Pareto-Front (prefill tok/s × energy/token (J/tok))"
       },
       {
         "ov": 3,
@@ -276,25 +309,36 @@
     "b4_overview_top": 188,
     "b4_kpis_top": 438,
     "first_chart_top": 509,
-    "first_chart_bottom": 675,
+    "first_chart_bottom": 698,
     "h1": "BetterBench — Vergleichsbericht",
     "has_english_throughput_finding": false,
     "has_decision_context": true,
     "has_conclusion": true,
     "has_pflichtfeld_reasons": true,
-    "overview_table_top": 1084,
+    "effective_tick_px": 10.36,
+    "chart_scale": 0.384,
+    "axis_caption_px": 11,
+    "axis_caption_count": 3,
+    "overview_table": {
+      "cw": 348,
+      "sw": 820,
+      "ov": 472,
+      "caption_outside_scroll": true
+    },
+    "thead_css_top": "0px",
+    "overview_table_top": 1106,
     "fonts": {
       "body": 15,
       "td": 13,
       "th": 11,
-      "tick": 20
+      "tick": 27
     },
     "external_refs": 0,
     "http_literal_findings": [],
     "gif_count": 2,
     "synthetic_badge": true,
-    "filesize_text": "262,718 B",
-    "doc_height": 21988,
+    "filesize_text": "262,773 B",
+    "doc_height": 21955,
     "has_hardening_raw_dump": false,
     "has_c1_cx_chart": true,
     "has_pareto_legend": true,
@@ -308,13 +352,35 @@
     "console_errors": [],
     "runtime_exceptions": []
   },
+  "detail:detail-wide-table-1600.png": {
+    "ok": true,
+    "anchor": "section.b4-overview-table .tscroll (scrollLeft=max)",
+    "scroll_left": 0,
+    "scroll_width": 1282,
+    "client_width": 1282,
+    "overflow": 0,
+    "caption_text": "Was wurde gemessen (Variante, Modell, GPU, Checkpoint/Engine/Patch, Quelle, Headline; Kurzform – vollständig im Pflichtfeldblock)",
+    "caption_in_viewport": true,
+    "window_scroll_y": 1198,
+    "first_col_sticky_visible": true,
+    "sample_num_texts": [
+      "4,200.0",
+      "199.5",
+      "2.4200",
+      "4,100.0",
+      "199.5",
+      "2.4200"
+    ]
+  },
   "detail:detail-wide-table-end-1024.png": {
     "ok": true,
     "anchor": "section.b4-overview-table .tscroll (scrollLeft=max)",
-    "scroll_left": 65,
-    "scroll_width": 990,
+    "scroll_left": 0,
+    "scroll_width": 925,
     "client_width": 925,
-    "overflow": 65,
+    "overflow": 0,
+    "caption_text": "Was wurde gemessen (Variante, Modell, GPU, Checkpoint/Engine/Patch, Quelle, Headline; Kurzform – vollständig im Pflichtfeldblock)",
+    "caption_in_viewport": true,
     "window_scroll_y": 1171,
     "first_col_sticky_visible": true,
     "sample_num_texts": [
@@ -329,11 +395,13 @@
   "detail:detail-wide-table-end-390.png": {
     "ok": true,
     "anchor": "section.b4-overview-table .tscroll (scrollLeft=max)",
-    "scroll_left": 612,
-    "scroll_width": 960,
+    "scroll_left": 472,
+    "scroll_width": 820,
     "client_width": 348,
-    "overflow": 612,
-    "window_scroll_y": 1076,
+    "overflow": 472,
+    "caption_text": "Was wurde gemessen (Variante, Modell, GPU, Checkpoint/Engine/Patch, Quelle, Headline; Kurzform – vollständig im Pflichtfeldblock)",
+    "caption_in_viewport": true,
+    "window_scroll_y": 1098,
     "first_col_sticky_visible": true,
     "sample_num_texts": [
       "4,200.0",
@@ -344,12 +412,36 @@
       "2.4200"
     ]
   },
+  "detail:detail-table-vertical-scroll-1024.png": {
+    "ok": true,
+    "anchor": "window.scrollTo(overview table thead top + 140px)",
+    "window_scroll_y": 1421,
+    "thead_top_in_viewport": -140,
+    "thead_bottom_in_viewport": -95,
+    "sticky_thead_visible_at_top": false,
+    "row_in_viewport": false
+  },
+  "detail:detail-abba-1600.png": {
+    "ok": true,
+    "window_scroll_y": 1574,
+    "heading": "Details: ABBA / Varianten-Diff"
+  },
+  "detail:detail-pareto-static-1600.png": {
+    "ok": true,
+    "window_scroll_y": 2139,
+    "heading": "Details: Pareto (prefill tok/s × energy/token (J/tok))"
+  },
+  "detail:detail-energie-stufe-1600.png": {
+    "ok": true,
+    "window_scroll_y": 7956,
+    "heading": "Details: Energie/Token je Stufe"
+  },
   "detail:detail-pflichtfelder-1024.png": {
     "ok": true,
     "anchor": "window.scrollTo(row KV-/Expert-Hit-Rate top - 150px)",
     "hit_text": "not supplied (keine verifizierte Server-Telemetrie; ein Stock-Sample ist keine Demand-Hit-Rate)",
     "residency_text": "not supplied (keine Server-KV-/Expert-Volumina im Rohergebnis; kein Client-History-/VRAM-Proxy)",
-    "window_scroll_y": 2887,
+    "window_scroll_y": 2892,
     "hit_visible": true
   },
   "detail:detail-pflichtfelder-390.png": {
@@ -357,7 +449,7 @@
     "anchor": "window.scrollTo(row KV-/Expert-Hit-Rate top - 150px)",
     "hit_text": "not supplied (keine verifizierte Server-Telemetrie; ein Stock-Sample ist keine Demand-Hit-Rate)",
     "residency_text": "not supplied (keine Server-KV-/Expert-Volumina im Rohergebnis; kein Client-History-/VRAM-Proxy)",
-    "window_scroll_y": 4332,
+    "window_scroll_y": 4348,
     "hit_visible": true
   },
   "detail:detail-pflichtfelder-compare-1024.png": {
@@ -365,10 +457,15 @@
     "anchor": "window.scrollTo(row KV-/Expert-Hit-Rate top - 150px)",
     "hit_text": "not supplied (keine verifizierte Server-Telemetrie; ein Stock-Sample ist keine Demand-Hit-Rate)",
     "residency_text": "not supplied (keine Server-KV-/Expert-Volumina im Rohergebnis; kein Client-History-/VRAM-Proxy)",
-    "window_scroll_y": 10328,
+    "window_scroll_y": 8877,
     "hit_visible": true
   },
   "detail:md-render-single-overview.png": {},
+  "detail:md-render-single-watt-timeseries.png": {
+    "ok": true,
+    "window_scroll_y": 1912,
+    "heading": "Watt-Zeitreihe (1-Hz, t_rel_s / W)"
+  },
   "detail:md-render-compare-watt-timeseries.png": {
     "ok": true,
     "window_scroll_y": 2450,

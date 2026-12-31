@@ -55,16 +55,16 @@ Erzeugt aus gespeicherten Rohdaten (JSON + Geschwister-Provenienz + Roh-CSV). Da
 | B1 | B2 | Decode tok/s | 199.50 | 199.50 | 0.000 | +0.00% |
 | B1 | B2 | Energie/Token (J/tok) | 2.62 | 2.62 | 0.000 | +0.00% |
 
-## Pareto-Front (Speed × Energie/Token)
+## Pareto-Front (prefill tok/s × energy/token (J/tok))
 
-| Variante | Speed | Energie/Token bzw. y | Auf Front | Dominiert von |
+| Variante | prefill tok/s | energy/token (J/tok) | Auf Front | Dominiert von |
 |---|---:|---:|---|---|
 | A1 | 4,200.0 | 2.4200 | ja | — |
 | A2 | 4,100.0 | 2.4200 | nein | A1 |
 | B1 | 5,200.0 | 2.6220 | ja | — |
 | B2 | 5,100.0 | 2.6220 | nein | B1 |
 
-*Pareto-Caveat: RAM/VRAM sind nicht Teil der Pareto-Achsen; es gibt keine durchgehend vergleichbare VRAM-/RAM-Auslastung je Variante in den Rohdaten (ehrlich keine zweite Achse/Filter). Gezeigt wird nur Speed × energy/token (J/tok).*
+*Pareto-Caveat: RAM/VRAM sind nicht Teil der Pareto-Achsen; es gibt keine durchgehend vergleichbare VRAM-/RAM-Auslastung je Variante in den Rohdaten (ehrlich keine zweite Achse/Filter). Gezeigt wird nur prefill tok/s × energy/token (J/tok).*
 
 ## Wattkurven je GPU (statische Entsprechung zur Animation)
 

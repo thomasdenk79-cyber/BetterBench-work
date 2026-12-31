@@ -1,4 +1,4 @@
-# B4 report evidence — 2026-12-31 (updated after Sol P0/rest re-sight)
+# B4 report evidence — 2026-12-31 (updated after Sol round 3 re-sight)
 
 Synthetic raw-data fixture report evidence (**no GPU/engine run**). All fixture
 documents in `fixture-data/` carry `"synthetic": true` in report and provenance;
@@ -12,8 +12,8 @@ dual-GPU 400/80 W series and B1 trapezoid stage energy.
 
 ## Artifacts
 
-- HTML/MD: `bb-b4-single.{html,md}` (215,872 B / 15,352 B),
-  `bb-b4-compare.{html,md}` (262,718 B / 18,743 B)
+- HTML/MD: `bb-b4-single.{html,md}` (218,676 B / 16,983 B),
+  `bb-b4-compare.{html,md}` (262,773 B / 18,774 B)
 - Screenshots (Edge 159 headless/CDP, viewport captures; Playwright-MCP was
   blocked for `file://`/LAN, Edge/CDP is the honest fallback):
   `bb-b4-single-{1600,1024,390}.png`, `bb-b4-compare-{1600,1024,390}.png`
@@ -23,44 +23,57 @@ dual-GPU 400/80 W series and B1 trapezoid stage energy.
   reveal variants)
 - Evidence detail screenshots (`capture_details.py`, explicit scroll anchors
   recorded in `detail_captures.json` and `measurements.json`):
-  - `detail-wide-table-end-1024.png`, `detail-wide-table-end-390.png`:
-    `section.b4-overview-table .tscroll` at scroll end (`scrollLeft=max`:
-    overflow 65 px @1024 and 612 px @390; exact values in
-    `detail_captures.json` / `measurements.json`). Shows unbroken numeric `td.num` values
-    (`4,200.0`, `199.5`, `2.4200`, `4,100.0` etc.) and the sticky first
-    column (`A1`/`A2`/`B1`/`B2`) visible. The C1..CX aggregate table with
-    `369.6` is visible in `bb-b4-compare-390.png` at the right edge; the wide
-    variant table's numeric cells are not broken across lines.
+  - `detail-wide-table-1600.png`, `detail-wide-table-end-1024.png`,
+    `detail-wide-table-end-390.png`: compact scan table with caption outside
+    the horizontal scroll container (`caption_in_viewport=true` at all three).
+    The table fits without horizontal scroll at 1600/1024 (`overflow=0`), and
+    scrolls 472 px at 390 with sticky first column (`A1`/`A2`/`B1`/`B2`) and
+    unbroken numeric `td.num` values. Scan labels are short (`RTX PRO 6000`,
+    `qwen4-test/model.basalt`, `PR-5134, PR-5328`, engine version); full GPU
+    name, path, SHA and patch text remain in each variant's Pflichtfeld block.
+    Headers/units wrap at spaces, never inside words; GPU and PR labels are
+    `nowrap`.
+  - `detail-table-vertical-scroll-1024.png`: explicit probe at scroll Y=1421
+    showing the table header 140 px above the viewport top
+    (`sticky_thead_visible_at_top=false`). **Sticky table header on vertical
+    page scroll is marked NOT supported**: the horizontal `.tscroll`
+    (`overflow-x:auto`) is a scroll container, so `thead` sticky is not
+    viewport-scoped; only the first column is sticky. Stated honestly rather
+    than claimed.
+  - `detail-abba-1600.png`, `detail-pareto-static-1600.png`,
+    `detail-energie-stufe-1600.png`: detail views of the ABBA + within-arm
+    drift tables, the static Pareto front (axis caption `prefill tok/s ×
+    energy/token (J/tok)`, legend, caveat) and the energy/token per stage
+    table.
   - `detail-pflichtfelder-{1024,390}.png` and
     `detail-pflichtfelder-compare-1024.png`: scroll-anchored detail of the
-    mandatory-field (`Pflichtfelder je Lauf`) block (window scroll Y
-    2887/3514 single, 10328 compare; `hit_visible=true`). Missing
-    `KV-/Expert-Hit-Rate` and `KV-/Expert-Residency-Volumen` are shown in the
-    block itself as `not supplied (Grund)` with the reason, not only in the
-    closed Hardening section.
-  - `md-render-single-overview.png`, `md-render-compare-watt-timeseries.png`:
-    **MD-Render** previews. These are a temporary Markdown→HTML wrapper
-    (`md_preview.py`, banner says "MD-Render (Markdown→HTML temporär, nicht
-    Browser-nativ)"), not a browser-native Markdown view and not part of the
-    delivered HTML. The single preview shows the same core numbers in the same
-    position as the HTML overview (`Prefill 4,200.0`, `Decode 199.5`,
-    `Energie 2.4200 J/tok`, C1..CX with `369.6`); the compare preview shows the
-    Watt time-series table (`t_rel_s` / W) beyond end/max/mean.
+    mandatory-field block with `KV-/Expert-Hit-Rate` and
+    `KV-/Expert-Residency-Volumen` shown as `not supplied (Grund)` in the block
+    itself (`hit_visible=true`; window scroll Y 2892/4348/8877).
+  - `md-render-single-overview.png`, `md-render-single-watt-timeseries.png`,
+    `md-render-compare-watt-timeseries.png`: **MD-Render** previews using a
+    temporary Markdown→HTML wrapper (`md_preview.py`; banner says "MD-Render
+    (Markdown→HTML temporär, nicht Browser-nativ)"), not browser-native
+    Markdown. Single overview matches HTML core numbers/position; single MD
+    now contains the Watt time-series table (`t_rel_s`/W) before the energy
+    table; compare MD shows the same time series.
 - Layout/CDP metrics: `measurements.json` (`measure_cdp.py`, direct `file://`
   page, CDP Network/Runtime/Log enabled) and `detail_captures.json`:
-  - page overflow 0 at all viewports; visible header file size matches actual
-    UTF-8 bytes (215,872 B single / 262,718 B compare);
-  - first C1..CX chart top/bottom: single 461/822 @1600, 476/758 @1024,
-    601/745 @390; compare 375/820 @1600, 430/771 @1024, 509/675 @390 —
-    single chart fully fits all viewports with visible x-axis title and
-    readable ticks; compare chart visible all widths;
-  - synthetic badge true; German single header (`BetterBench Laufbericht — A1`)
-    with no English throughput finding; decision context (`Modell`, `GPU`,
-    `Engine/Patch`, `Methode`) true in both; compare decision block has
-    `Fazit` (Pareto winner + ABBA drift) true; `Pflichtfeld` reasons true;
-  - table scroll contained in `.tscroll` with visible hint <=1100 px; sticky
-    first column active at all widths; mobile text cells wrap while `td.num`
-    stays `nowrap`; body 14/15 px, `td` >=12.5 px, `th`/tick readable;
+  - page overflow 0 at all six viewports; visible header file size matches
+    actual UTF-8 bytes (218,676 B single / 262,773 B compare);
+  - first C1..CX chart top/bottom: single 461/820 @1600, 476/763 @1024,
+    601/761 @390; compare 375/820 @1600, 430/771 @1024, 509/698 @390;
+  - mobile axis readability: effective SVG tick font **10.36 px** (compare)
+    and **10.49 px** (single) @390 with 27-unit responsive ticks; HTML axis
+    captions (`X: ... · Y: ...`) 11 px @390 / 11.5 px desktop; single chart
+    legend uses real series label `A1` (not `Lauf`), compare A1/A2/B1/B2;
+  - synthetic badge true; German single header with no English throughput
+    finding; decision context (`Modell`, `GPU`, `Engine/Patch`, `Methode`)
+    true in both; compare decision block `Fazit` (Pareto winner + ABBA drift)
+    true; `Pflichtfeld` reasons true;
+  - overview table `caption_outside_scroll=true`, overflow 0 @1600/1024,
+    472 @390; all other table scroll contained in `.tscroll` with visible
+    hint <=1100 px;
   - raw hardening dump false; Pareto legend present; animation frame 1
     complete; `prefers-reduced-motion` hides GIFs with static SVG/table note.
 - Helper scripts: `generate_b4_evidence.py` (regenerate HTML/MD),
@@ -68,33 +81,31 @@ dual-GPU 400/80 W series and B1 trapezoid stage energy.
   `cdp_shot.py` (minimal CDP screenshot client), `measure_cdp.py` (layout +
   network/console/evidence metrics)
 
-## Sol-P0 + rest-list fixes covered in this evidence set
+## Sol-P0 + rest-list/round-3 fixes covered in this evidence set
 
 1. P0-4 checkpoint GiB formatting fixed (`32.0 GiB (34,359,738,368 B)`).
-2. P0-7 raw Markdown `<pre>` hardening dump removed; hardening Markdown is
-   rendered semantically (headings/tables/lists) without duplication.
-3. P0-8 canonical HTML/MD section order (overview -> C1..CX -> measured table
-   -> ABBA + within-arm drift A2-A1/B2-B1 -> Pareto -> watt -> energy/token ->
-   required fields); both formats carry the same statements. Single MD
-   overview table matches HTML core numbers/position; Compare MD adds a
-   Watt-Zeitreihe table; headers/decision block carry the conclusion.
-4. P0-1/3/5/6/8 layout: C1..CX chart with variant legend directly under the
-   decision tiles in both reports; compact single chart (height 190, 4 y-ticks,
-   mobile font sizing) fits 1600/1024/390 without clipping; synthetic status
-   visible in header; German single header and decision context; compare
-   decision block shows Pareto winner and ABBA drift; Pareto caveat states
-   RAM/VRAM are not in the Pareto axes (no consistent comparable series, no
-   proxy); Pareto GIF axis labels derive from actual x/y metrics (J/TOK vs
-   WATT) and point/legend colors match; tables keep numeric values/units
-   nowrap with scroll hint and sticky first column; Watt/Pareto axes have
-   units, ticks deduplicated, Pareto has variant legend; animation frame 1 is
-   complete; `prefers-reduced-motion` hides GIFs with static SVG/table note.
-5. P0-9 single-file/offline: 0 external `src`/`href`/CSS URL refs; visible
-   header file size; CDP network log lists only the local `file://` document,
-   inline `data:image/gif;base64` counted separately, 0 external network
-   requests, 0 console errors, 0 runtime exceptions. Benign `http://` text
-   literals in single HTML are endpoint text (2x) and the SVG namespace (1x);
-   compare HTML has 0; these are documented probes, not requests.
+2. P0-7 raw Markdown `<pre>` hardening dump removed; semantic headings/tables.
+3. P0-8 canonical HTML/MD section order; single MD/HTML overview core numbers
+   aligned; single MD (and HTML) carry the Watt-Zeitreihe table before the
+   energy table; compare MD/HTML carry the same time series.
+4. P0-5 Pareto single X metric: one plot uses prefill **or** decode (never a
+   per-variant fallback mix); variants lacking the chosen metric are listed as
+   missing (`pareto_missing`) in HTML/MD/caveat, and axis/title/table captions
+   name the metric (`prefill tok/s` or `decode tok/s`); static Pareto detail
+   evidence added.
+5. P0-3 table scan: compact variant table (short GPU basename/checkpoint/
+   engine/PR labels; full values in Pflichtfeld block), caption outside the
+   horizontal scroll container, word-break controlled (no mid-word breaks for
+   units/labels; numeric cells `nowrap`), detail at 1600/1024/390; sticky
+   table head on vertical scroll honestly marked unsupported with probe image.
+6. P0-6 axes/legend: responsive mobile SVG ticks ~10.4 px @390, HTML axis
+   captions 11 px, single series label `A1`; responsive chart heights keep
+   single chart inside 1024x768 and compare chart visible at all widths.
+7. P0-1/2/9 layout/offline: decision headers/context/conclusion; page overflow
+   0; single-file/offline verified via CDP: 0 external `src`/`href`/CSS URL
+   references, 0 external network requests, 0 console errors, 0 runtime
+   exceptions; benign `http://` literals remain documented probes (single 3:
+   endpoint x2 + SVG namespace; compare 0).
 
 ## Honest limits
 
@@ -103,6 +114,8 @@ dual-GPU 400/80 W series and B1 trapezoid stage energy.
   shown honestly as `not supplied`/missing limitation, no proxy invented.
 - MD previews are explicitly temporary Markdown→HTML renders, not a
   browser-native Markdown reader.
-- Independent visual re-sight by Sol is still pending after this evidence refresh;
-  this folder does not self-approve visual criteria. Playwright-MCP remains
-  unavailable for `file://`/LAN in this environment.
+- Sticky table header on vertical page scroll is not supported in the
+  horizontal-scroll container (probe recorded); first column remains sticky.
+- Independent visual re-sight by Sol is still pending after this evidence
+  refresh; this folder does not self-approve visual criteria. Playwright-MCP
+  remains unavailable for `file://`/LAN in this environment.

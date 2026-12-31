@@ -12,8 +12,18 @@ METRICS_JS = r"""
   const se = document.documentElement;
   const tables = [...document.querySelectorAll('.tscroll')].map(el => ({
     cw: el.clientWidth, sw: el.scrollWidth, ov: el.scrollWidth - el.clientWidth,
-    cap: (el.querySelector('caption') || {}).textContent || ''
+    cap: ((el.querySelector('caption') || (el.closest('section') || {}).querySelector
+            ?.('.table-caption') || {}).textContent || '').trim()
   }));
+  const svg = document.querySelector('svg.b4-chart');
+  const tickEl = svg ? svg.querySelector('.tick') : null;
+  const tickUserPx = tickEl ? parseFloat(getComputedStyle(tickEl).fontSize) : null;
+  const chartScale = svg && svg.viewBox && svg.viewBox.baseVal.width
+    ? svg.getBoundingClientRect().width / svg.viewBox.baseVal.width : null;
+  const axisCap = document.querySelector('.axis-caption');
+  const overviewTable = document.querySelector('.b4-overview-table .tscroll');
+  const overviewCap = document.querySelector('.b4-overview-table .table-caption');
+  const thead = document.querySelector('.b4-overview-table thead');
   const top = sel => { const e = document.querySelector(sel);
     return e ? Math.round(e.getBoundingClientRect().top + window.scrollY) : null; };
   const bottom = sel => { const e = document.querySelector(sel);
@@ -41,6 +51,16 @@ METRICS_JS = r"""
     has_decision_context: !!document.querySelector('.decision-context'),
     has_conclusion: !!document.querySelector('.b4-conclusion') || texts.includes('Fazit:'),
     has_pflichtfeld_reasons: texts.includes('keine verifizierte Server-Telemetrie') && texts.includes('keine Server-KV-/Expert-Volumina'),
+    effective_tick_px: (tickUserPx !== null && chartScale) ? +(tickUserPx * chartScale).toFixed(2) : null,
+    chart_scale: chartScale ? +chartScale.toFixed(3) : null,
+    axis_caption_px: axisCap ? parseFloat(getComputedStyle(axisCap).fontSize) : null,
+    axis_caption_count: document.querySelectorAll('.axis-caption').length,
+    overview_table: overviewTable ? {
+      cw: overviewTable.clientWidth, sw: overviewTable.scrollWidth,
+      ov: overviewTable.scrollWidth - overviewTable.clientWidth,
+      caption_outside_scroll: !!overviewCap
+    } : null,
+    thead_css_top: thead ? getComputedStyle(thead.querySelector('th') || thead).top : null,
     overview_table_top: top('.b4-overview-table'),
     fonts: {body: fs('body'), td: fs('td'), th: fs('thead th'), tick: fs('.tick')},
     external_refs: ext, http_literal_findings: httpLiteral,

@@ -74,6 +74,35 @@
 - **Wattkurve GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b**: n=12, letzte Probe 80.0 W, Peak 80.0 W, Mittel 71.7 W
 - **Wattkurve GPU-780d3589-9811-40ec-db66-93a9146697f3**: n=12, letzte Probe 400.0 W, Peak 400.0 W, Mittel 362.5 W
 
+### Watt-Zeitreihe (1-Hz, t_rel_s / W)
+
+| Variante | GPU | t_rel_s | Leistung W |
+|---|---|---:|---:|
+| A1 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 0.0 | 40.0 |
+| A1 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 1.0 | 50.0 |
+| A1 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 2.0 | 60.0 |
+| A1 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 3.0 | 70.0 |
+| A1 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 4.0 | 80.0 |
+| A1 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 5.0 | 80.0 |
+| A1 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 6.0 | 80.0 |
+| A1 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 7.0 | 80.0 |
+| A1 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 8.0 | 80.0 |
+| A1 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 9.0 | 80.0 |
+| A1 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 10.0 | 80.0 |
+| A1 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 11.0 | 80.0 |
+| A1 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 0.0 | 220.0 |
+| A1 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 1.0 | 265.0 |
+| A1 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 2.0 | 310.0 |
+| A1 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 3.0 | 355.0 |
+| A1 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 4.0 | 400.0 |
+| A1 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 5.0 | 400.0 |
+| A1 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 6.0 | 400.0 |
+| A1 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 7.0 | 400.0 |
+| A1 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 8.0 | 400.0 |
+| A1 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 9.0 | 400.0 |
+| A1 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 10.0 | 400.0 |
+| A1 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 11.0 | 400.0 |
+
 | Stufe | Energie (J) | Tokens | Energie/Token (J) | Abdeckung (s) |
 |---|---:|---:|---:|---:|
 | stage: stage | 4,840.0 | 2000 | 2.4200 | 11.0 |

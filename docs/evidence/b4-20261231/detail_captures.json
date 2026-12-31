@@ -1,11 +1,33 @@
 {
+  "detail-wide-table-1600.png": {
+    "ok": true,
+    "anchor": "section.b4-overview-table .tscroll (scrollLeft=max)",
+    "scroll_left": 0,
+    "scroll_width": 1282,
+    "client_width": 1282,
+    "overflow": 0,
+    "caption_text": "Was wurde gemessen (Variante, Modell, GPU, Checkpoint/Engine/Patch, Quelle, Headline; Kurzform – vollständig im Pflichtfeldblock)",
+    "caption_in_viewport": true,
+    "window_scroll_y": 1198,
+    "first_col_sticky_visible": true,
+    "sample_num_texts": [
+      "4,200.0",
+      "199.5",
+      "2.4200",
+      "4,100.0",
+      "199.5",
+      "2.4200"
+    ]
+  },
   "detail-wide-table-end-1024.png": {
     "ok": true,
     "anchor": "section.b4-overview-table .tscroll (scrollLeft=max)",
-    "scroll_left": 65,
-    "scroll_width": 990,
+    "scroll_left": 0,
+    "scroll_width": 925,
     "client_width": 925,
-    "overflow": 65,
+    "overflow": 0,
+    "caption_text": "Was wurde gemessen (Variante, Modell, GPU, Checkpoint/Engine/Patch, Quelle, Headline; Kurzform – vollständig im Pflichtfeldblock)",
+    "caption_in_viewport": true,
     "window_scroll_y": 1171,
     "first_col_sticky_visible": true,
     "sample_num_texts": [
@@ -20,11 +42,13 @@
   "detail-wide-table-end-390.png": {
     "ok": true,
     "anchor": "section.b4-overview-table .tscroll (scrollLeft=max)",
-    "scroll_left": 612,
-    "scroll_width": 960,
+    "scroll_left": 472,
+    "scroll_width": 820,
     "client_width": 348,
-    "overflow": 612,
-    "window_scroll_y": 1076,
+    "overflow": 472,
+    "caption_text": "Was wurde gemessen (Variante, Modell, GPU, Checkpoint/Engine/Patch, Quelle, Headline; Kurzform – vollständig im Pflichtfeldblock)",
+    "caption_in_viewport": true,
+    "window_scroll_y": 1098,
     "first_col_sticky_visible": true,
     "sample_num_texts": [
       "4,200.0",
@@ -35,12 +59,36 @@
       "2.4200"
     ]
   },
+  "detail-table-vertical-scroll-1024.png": {
+    "ok": true,
+    "anchor": "window.scrollTo(overview table thead top + 140px)",
+    "window_scroll_y": 1421,
+    "thead_top_in_viewport": -140,
+    "thead_bottom_in_viewport": -95,
+    "sticky_thead_visible_at_top": false,
+    "row_in_viewport": false
+  },
+  "detail-abba-1600.png": {
+    "ok": true,
+    "window_scroll_y": 1574,
+    "heading": "Details: ABBA / Varianten-Diff"
+  },
+  "detail-pareto-static-1600.png": {
+    "ok": true,
+    "window_scroll_y": 2139,
+    "heading": "Details: Pareto (prefill tok/s × energy/token (J/tok))"
+  },
+  "detail-energie-stufe-1600.png": {
+    "ok": true,
+    "window_scroll_y": 7956,
+    "heading": "Details: Energie/Token je Stufe"
+  },
   "detail-pflichtfelder-1024.png": {
     "ok": true,
     "anchor": "window.scrollTo(row KV-/Expert-Hit-Rate top - 150px)",
     "hit_text": "not supplied (keine verifizierte Server-Telemetrie; ein Stock-Sample ist keine Demand-Hit-Rate)",
     "residency_text": "not supplied (keine Server-KV-/Expert-Volumina im Rohergebnis; kein Client-History-/VRAM-Proxy)",
-    "window_scroll_y": 2887,
+    "window_scroll_y": 2892,
     "hit_visible": true
   },
   "detail-pflichtfelder-390.png": {
@@ -48,7 +96,7 @@
     "anchor": "window.scrollTo(row KV-/Expert-Hit-Rate top - 150px)",
     "hit_text": "not supplied (keine verifizierte Server-Telemetrie; ein Stock-Sample ist keine Demand-Hit-Rate)",
     "residency_text": "not supplied (keine Server-KV-/Expert-Volumina im Rohergebnis; kein Client-History-/VRAM-Proxy)",
-    "window_scroll_y": 4332,
+    "window_scroll_y": 4348,
     "hit_visible": true
   },
   "detail-pflichtfelder-compare-1024.png": {
@@ -56,10 +104,15 @@
     "anchor": "window.scrollTo(row KV-/Expert-Hit-Rate top - 150px)",
     "hit_text": "not supplied (keine verifizierte Server-Telemetrie; ein Stock-Sample ist keine Demand-Hit-Rate)",
     "residency_text": "not supplied (keine Server-KV-/Expert-Volumina im Rohergebnis; kein Client-History-/VRAM-Proxy)",
-    "window_scroll_y": 10328,
+    "window_scroll_y": 8877,
     "hit_visible": true
   },
   "md-render-single-overview.png": {},
+  "md-render-single-watt-timeseries.png": {
+    "ok": true,
+    "window_scroll_y": 1912,
+    "heading": "Watt-Zeitreihe (1-Hz, t_rel_s / W)"
+  },
   "md-render-compare-watt-timeseries.png": {
     "ok": true,
     "window_scroll_y": 2450,
