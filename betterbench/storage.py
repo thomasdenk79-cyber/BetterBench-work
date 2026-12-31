@@ -41,6 +41,7 @@ from .atomic_io import atomic_create, fsync_dir
 from .client import MEASUREMENT_SCHEMA_VERSION
 from .env import redact_command
 from .machine import _local_gpus
+from .power import read_power_log
 from .runs import betterbench_home, slug
 
 RESULTS_SUBDIR = "results"
@@ -695,18 +696,53 @@ def _power_log_ref(run_dir: Path, source: str | Path | None) -> dict:
                 "reason": "no power log supplied (--power-log or --note power_log=/path)",
                 "copy": None, "source": None, "sha256": None, "bytes": None}
     src = Path(source)
-    try:
-        data = src.read_bytes()
-    except OSError as e:
-        return {"status": "unavailable",
-                "reason": f"power log unreadable: {e}",
-                "source": str(src), "copy": None, "sha256": None, "bytes": None}
+    # Fail closed: a supplied power log that cannot be read aborts the write
+    # instead of silently claiming "unavailable".
+    data = read_power_log(src)
     rel = Path("raw") / src.name
     target = run_dir / rel
     target.parent.mkdir(parents=True, exist_ok=True)
     atomic_create(target, data)
     return {"status": "copied", "source": str(src), "copy": str(rel),
             "sha256": sha256_bytes(data), "bytes": len(data), "reason": None}
+
+
+def _atomic_write_bytes(path: str | Path, data: bytes) -> None:
+    """Atomic byte write for --out sidecars (temp file + os.replace)."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(
+        f".{path.name}.{os.getpid()}.{secrets.token_hex(8)}.tmp")
+    try:
+        with open(tmp, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def write_power_log_sidecar(out_path: str | Path, source: str | Path) -> dict:
+    """Fail-closed power-log copy beside an explicit ``--out`` file.
+
+    Writes ``raw/<name>`` and ``power-log-ref.json`` into the output's parent
+    directory (same layout as the immutable run-dir) and returns the ref.
+    """
+    data = read_power_log(source)
+    src = Path(source)
+    base = Path(out_path).parent
+    rel = Path("raw") / src.name
+    _atomic_write_bytes(base / rel, data)
+    ref = {"status": "copied", "source": str(src), "copy": str(rel),
+           "sha256": sha256_bytes(data), "bytes": len(data), "reason": None}
+    _atomic_write_bytes(base / "power-log-ref.json",
+                        json.dumps(ref, indent=2).encode("utf-8"))
+    return ref
 
 
 def write_run_bundle(run_dir: str | Path, *, report: dict, markdown: str,
@@ -721,6 +757,10 @@ def write_run_bundle(run_dir: str | Path, *, report: dict, markdown: str,
     """
     run_dir = Path(run_dir)
     artifacts: dict[str, dict] = {}
+    # Fail closed before writing any artifact: a supplied power log that
+    # cannot be read must not leave a partial run bundle behind.
+    if power_log_ref is None and power_log_source:
+        read_power_log(power_log_source)
 
     def _put(name: str, text: str | bytes) -> None:
         target = run_dir / name

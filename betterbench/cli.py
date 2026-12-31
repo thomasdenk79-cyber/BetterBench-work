@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 from . import CORPUS_VERSION, RESULTS_SCHEMA, __version__
@@ -34,6 +35,8 @@ from .runs import allocate_run_dir, betterbench_home, RUNS_SUBDIR
 from .sysmetrics import SystemSampler
 from . import update
 from . import storage
+from . import power
+from .power import PowerLogError
 
 
 # `--quick` preset: a short smoke run, not a publishable measurement.
@@ -118,6 +121,90 @@ def _power_log_source(args) -> str | None:
     return dict(getattr(args, "note", None) or []).get("power_log")
 
 
+def _validate_power_log(args) -> None:
+    """Fail closed before measuring when a supplied --power-log is unreadable."""
+    source = _power_log_source(args)
+    if not source:
+        return
+    try:
+        power.read_power_log(source)
+    except PowerLogError as exc:
+        sys.exit(f"--power-log: {exc}")
+
+
+def _attach_power(report: dict, args, groups: dict | None = None) -> None:
+    """Parse the supplied 1-Hz power CSV into report[power_series/energy]."""
+    source = _power_log_source(args)
+    if not source:
+        report["power_series"] = {
+            "schema": power.POWER_SERIES_SCHEMA,
+            "available": False,
+            "reason": power.NO_POWER_REASON,
+            "unit": "W", "time_unit": "s", "n": 0, "interval_s": None,
+            "t0": None, "t0_epoch_s": None, "duration_s": None,
+            "mean_w": None, "min_w": None, "max_w": None,
+            "gpu_index": None, "gpu_uuid": None, "samples": [],
+            "rows_skipped": 0,
+        }
+        energy = {"unit": "J", "method": "trapezoid",
+                  "available": False, "reason": power.NO_POWER_REASON}
+        if groups:
+            empty_result = {
+                "start": None, "end": None, "duration_s": None,
+                "covered_s": None, "energy_j": None,
+                "energy_per_token_j": None, "tokens": None,
+                "token_basis": None, "reason": power.NO_POWER_REASON}
+            for group_name, value in groups.items():
+                if group_name == "total":
+                    spec = value if isinstance(value, dict) else {}
+                    energy["total"] = {
+                        **empty_result,
+                        "start": spec.get("start"), "end": spec.get("end"),
+                        "tokens": spec.get("tokens"),
+                        "token_basis": spec.get("token_basis")}
+                else:
+                    windows = value if isinstance(value, dict) else {}
+                    energy[group_name] = {
+                        name: {**empty_result,
+                               "start": spec.get("start"),
+                               "end": spec.get("end"),
+                               "tokens": spec.get("tokens"),
+                               "token_basis": spec.get("token_basis")}
+                        for name, spec in windows.items()}
+        report["power_energy"] = energy
+        return
+    try:
+        data = power.read_power_log(source)
+    except PowerLogError as exc:
+        sys.exit(f"--power-log: {exc}")
+    series = power.parse_power_csv(data.decode("utf-8", "replace"))
+    series["source_sha256"] = storage.sha256_bytes(data)
+    series["source_bytes"] = len(data)
+    report["power_series"] = series
+    energy: dict = {"unit": "J", "method": "trapezoid",
+                    "basis": "trapezoid integral of linear P(t) between 1-Hz samples",
+                    "available": bool(series.get("available")),
+                    "reason": series.get("reason")}
+    if groups:
+        for group_name, value in groups.items():
+            if group_name == "total":
+                spec = value if isinstance(value, dict) else {}
+                energy["total"] = power.energy_windows(
+                    series, {"total": spec}).get("total", {
+                        "energy_j": None, "energy_per_token_j": None,
+                        "reason": "total window not supplied"})
+            else:
+                windows = value if isinstance(value, dict) else {}
+                energy[group_name] = power.energy_windows(series, windows)
+    report["power_energy"] = energy
+
+
+def _write_out_power_log(out: str | Path, args) -> None:
+    source = _power_log_source(args)
+    if source:
+        storage.write_power_log_sidecar(out, source)
+
+
 def _apply_client_gpu_pin(args, cfg) -> None:
     pin = getattr(args, "client_gpu_index", None)
     if pin:
@@ -167,7 +254,9 @@ def _write_default_run(run_dir: Path, run_id: str, report: dict, *,
                        gpu_start: dict | None = None,
                        gpu_end: dict | None = None,
                        status: str = "complete",
-                       reason: str | None = None) -> dict:
+                       reason: str | None = None,
+                       power_groups: dict | None = None) -> dict:
+    _attach_power(report, args, power_groups)
     storage.apply_report_metadata(
         report, run_id=run_id, comment=getattr(args, "comment", None),
         baseline_ref=getattr(args, "baseline_ref", None))
@@ -395,6 +484,7 @@ def cmd_run(args):
                  "\nIf you installed with `pip install -e .`, this is a known "
                  "path issue — update to the latest version, or pass "
                  "--corpus /path/to/corpus/v1 explicitly.")
+    _validate_power_log(args)
     banner = f"BetterBench {__version__} · corpus v{CORPUS_VERSION}"
     if needs_corpus:
         banner += (f" · {sum(len(v) for v in corpus.values())} prompts "
@@ -487,34 +577,56 @@ def cmd_run(args):
     sampler.start()
     cold_samples: dict = {}
     measure_error: BaseException | None = None
+    phase_windows: dict[str, dict] = {}
+    run_started_wall = time.time()
+
+    def _record_phase_window(name: str, t0: float, t1: float) -> None:
+        tokens, basis = power.tokens_for_result_phase(name, results.get(name))
+        phase_windows[name] = {"start": t0, "end": t1,
+                               "tokens": tokens, "token_basis": basis}
+
     try:
         if cfg.run_single_stream:
             sampler.set_phase("single_stream")
+            t0 = time.time()
             results["single_stream"] = asyncio.run(
                 single_stream(args.endpoint, args.model, corpus, cfg,
                               api_key=api_key, cold=cold_samples))
+            _record_phase_window("single_stream", t0, time.time())
         if cfg.run_prefill:
             sampler.set_phase("prefill")
+            t0 = time.time()
             results["prefill"] = asyncio.run(
                 prefill_sweep(args.endpoint, args.model, cfg, max_ctx=max_ctx,
                               api_key=api_key))
+            _record_phase_window("prefill", t0, time.time())
         if cfg.run_concurrency:
             sampler.set_phase("concurrency")
+            t0 = time.time()
             results["concurrency"] = asyncio.run(
                 concurrency_sweep(args.endpoint, args.model, corpus, cfg,
                                   max_ctx=max_ctx, api_key=api_key))
+            _record_phase_window("concurrency", t0, time.time())
         # Last: unlike the nonce'd phases, this one deliberately warms the server's
         # prefix cache, and it must not leave that warmth on anyone else's numbers.
         if cfg.run_cache:
             sampler.set_phase("cache")
+            t0 = time.time()
             results["cache"] = asyncio.run(
                 cache_sweep(args.endpoint, args.model, cfg, max_ctx=max_ctx,
                             api_key=api_key))
+            _record_phase_window("cache", t0, time.time())
     except BaseException as exc:      # partial report is written below
         measure_error = exc
     finally:
         summary = sampler.stop()
+    run_finished_wall = time.time()
     results["system"] = summary
+    power_groups = {
+        "phases": phase_windows,
+        "total": {"start": run_started_wall, "end": run_finished_wall,
+                  "tokens": None, "token_basis": None},
+    }
     if measure_error is not None:
         if run_dir is not None:
             reason = f"{type(measure_error).__name__}: {measure_error}"
@@ -533,7 +645,8 @@ def cmd_run(args):
                     run_dir, run_id, results, args=args, model=args.model,
                     endpoint=args.endpoint, markdown=md, html_text=None,
                     server_meta=server_meta, gpu_start=gpu_start,
-                    gpu_end=gpu_end, status="partial", reason=reason)
+                    gpu_end=gpu_end, status="partial", reason=reason,
+                    power_groups=power_groups)
             except Exception as write_exc:
                 print(f"warning: partial report write failed: {write_exc}")
         raise measure_error
@@ -609,13 +722,18 @@ def cmd_run(args):
             run_dir, run_id, results, args=args, model=args.model,
             endpoint=args.endpoint, markdown=md, html_text=html_text,
             server_meta=server_meta, gpu_start=gpu_start, gpu_end=gpu_end,
-            status="complete")
+            status="complete", power_groups=power_groups)
         print(md)
         return
 
     storage.apply_report_metadata(
         results, run_id=None, comment=getattr(args, "comment", None),
         baseline_ref=getattr(args, "baseline_ref", None))
+    _attach_power(results, args, power_groups)
+    try:
+        _write_out_power_log(out, args)
+    except PowerLogError as exc:
+        sys.exit(f"--power-log: {exc}")
     _atomic_write(out, json.dumps(results, indent=2))
     print(f"\nwrote {out}")
     print(render_markdown(results, detail=cfg.report_detail,
@@ -655,6 +773,7 @@ def cmd_ab(args):
         "chat_template_kwargs": args.chat_template_kwargs,
     })
     _apply_client_gpu_pin(args, cfg)
+    _validate_power_log(args)
     corpus = order_corpus(load_corpus(args.corpus, args.categories), cfg.category_order)
     # An A/B result that doesn't record which box, which GPU or which day it ran
     # is not archivable — and A/B is this tool's headline claim. Built before the
@@ -678,6 +797,7 @@ def cmd_ab(args):
     update.settle()                      # see cmd_run
     ab: dict = {}
     measure_error: BaseException | None = None
+    ab_started_wall = time.time()
     try:
         if getattr(args, "abba", False):
             max_cycles = int(getattr(args, "abba_max_cycles", 1) or 1)
@@ -693,6 +813,13 @@ def cmd_ab(args):
                                        corpus, cfg, api_key_a=key_a, api_key_b=key_b))
     except BaseException as exc:
         measure_error = exc
+    ab_finished_wall = time.time()
+    ab_power_groups = {
+        "phases": {"ab": {"start": ab_started_wall, "end": ab_finished_wall,
+                          "tokens": None, "token_basis": None}},
+        "total": {"start": ab_started_wall, "end": ab_finished_wall,
+                  "tokens": None, "token_basis": None},
+    }
     if measure_error is not None:
         if run_dir is not None:
             reason = f"{type(measure_error).__name__}: {measure_error}"
@@ -715,7 +842,8 @@ def cmd_ab(args):
                     endpoint=[args.endpoint_a, args.endpoint_b], markdown=md,
                     server_meta=None, gpu_start=gpu_start,
                     gpu_end=storage.capture_client_gpu_snapshot(gpu_indices=_client_gpu_indices(args)),
-                    status="partial", reason=reason)
+                    status="partial", reason=reason,
+                    power_groups=ab_power_groups)
             except Exception as write_exc:
                 print(f"warning: partial report write failed: {write_exc}")
         raise measure_error
@@ -739,12 +867,18 @@ def cmd_ab(args):
             run_dir, run_id, ab, args=args, model=args.model,
             endpoint=[args.endpoint_a, args.endpoint_b], markdown=md,
             server_meta=None, gpu_start=gpu_start,
-            gpu_end=storage.capture_client_gpu_snapshot(gpu_indices=_client_gpu_indices(args)), status="complete")
+            gpu_end=storage.capture_client_gpu_snapshot(gpu_indices=_client_gpu_indices(args)), status="complete",
+            power_groups=ab_power_groups)
         print(md)
         return
     storage.apply_report_metadata(
         ab, run_id=None, comment=getattr(args, "comment", None),
         baseline_ref=getattr(args, "baseline_ref", None))
+    _attach_power(ab, args, ab_power_groups)
+    try:
+        _write_out_power_log(out, args)
+    except PowerLogError as exc:
+        sys.exit(f"--power-log: {exc}")
     _atomic_write(out, json.dumps(ab, indent=2))
     print(f"wrote {out}")
     print(render_ab_markdown(ab))
@@ -804,6 +938,45 @@ def _load_profile_arg(value):
     return profile_obj.name, profile_obj
 
 
+def _smart_power_groups(doc: dict, started: float, finished: float,
+                        wall_offset: float) -> dict:
+    """Group smart-run measurements into per-stage wall-clock windows."""
+    stages: dict[str, dict] = {}
+    for measurement in doc.get("measurements") or []:
+        if not isinstance(measurement, dict):
+            continue
+        stage = measurement.get("stage")
+        start_ms = measurement.get("start_monotonic_ms")
+        end_ms = measurement.get("end_monotonic_ms")
+        if (not isinstance(stage, str) or not stage
+                or not isinstance(start_ms, (int, float))
+                or isinstance(start_ms, bool)
+                or not isinstance(end_ms, (int, float))
+                or isinstance(end_ms, bool)):
+            continue
+        start_wall = wall_offset + float(start_ms) / 1000.0
+        end_wall = wall_offset + float(end_ms) / 1000.0
+        entry = stages.setdefault(stage, {
+            "start": start_wall, "end": max(start_wall, end_wall),
+            "tokens": 0, "token_basis": "completion_tokens",
+            "_has_tokens": False})
+        entry["start"] = min(entry["start"], start_wall)
+        entry["end"] = max(entry["end"], max(start_wall, end_wall))
+        ct = measurement.get("completion_tokens")
+        if isinstance(ct, int) and not isinstance(ct, bool) and ct > 0:
+            entry["tokens"] += ct
+            entry["_has_tokens"] = True
+    for entry in stages.values():
+        if not entry.pop("_has_tokens", False):
+            entry["tokens"] = None
+            entry["token_basis"] = None
+    return {
+        "stages": stages,
+        "total": {"start": started, "end": finished,
+                  "tokens": None, "token_basis": None},
+    }
+
+
 def cmd_smart_run(args):
     from .growing import (
         CATEGORY_TASKS, ResumeWarmupFailed, canonical_engine_instance_id,
@@ -818,6 +991,7 @@ def cmd_smart_run(args):
         args.engine_instance_id = canon
     cfg = Config.load(args.config)
     _apply_client_gpu_pin(args, cfg)
+    _validate_power_log(args)
     key = _api_key(args.api_key)
     stages = [parse_stage_tokens(s) for s in args.stages]
     cats = list(args.categories or CATEGORY_TASKS)
@@ -849,6 +1023,7 @@ def cmd_smart_run(args):
         except checkpoint_mod.ResumeRefused as e:
             sys.exit(str(e))
     update.settle()
+    cal_started_wall = time.time()
     cal = asyncio.run(calibrate.run_calibration(
         args.endpoint, args.model,
         plan_stages=stages, plan_output_tokens=args.output_tokens,
@@ -858,6 +1033,12 @@ def cmd_smart_run(args):
         extra_body=cfg.extra_body() or None,
         log=print,
     ))
+    cal_finished_wall = time.time()
+    cal_power_groups = {
+        "stages": {},
+        "total": {"start": cal_started_wall, "end": cal_finished_wall,
+                  "tokens": None, "token_basis": None},
+    }
     estimate = cal["estimate"]
     if args.calibrate_only:
         if run_dir is not None:
@@ -867,12 +1048,17 @@ def cmd_smart_run(args):
                 run_dir, run_id, cal, args=args, model=args.model,
                 endpoint=args.endpoint, markdown=md, server_meta=None,
                 gpu_start=gpu_start, gpu_end=storage.capture_client_gpu_snapshot(gpu_indices=_client_gpu_indices(args)),
-                status="complete")
+                status="complete", power_groups=cal_power_groups)
             print(md)
             return
         storage.apply_report_metadata(
             cal, run_id=None, comment=getattr(args, "comment", None),
             baseline_ref=getattr(args, "baseline_ref", None))
+        _attach_power(cal, args, cal_power_groups)
+        try:
+            _write_out_power_log(out, args)
+        except PowerLogError as exc:
+            sys.exit(f"--power-log: {exc}")
         _atomic_write(out, json.dumps(cal, indent=2))
         print(f"wrote {out}")
         return
@@ -900,6 +1086,8 @@ def cmd_smart_run(args):
                     reason="; ".join(budget_issues), gpu_start=gpu_start)
             sys.exit("; ".join(budget_issues))
     try:
+        smart_started_wall = time.time()
+        wall_offset = smart_started_wall - time.monotonic()
         doc = asyncio.run(smart_run(
             args.endpoint, args.model, stages, cats,
             replicates=args.replicates,
@@ -926,6 +1114,9 @@ def cmd_smart_run(args):
                 model=args.model, endpoint=args.endpoint, title="smart-run",
                 reason=str(e), gpu_start=gpu_start)
         sys.exit(str(e))
+    smart_finished_wall = time.time()
+    smart_power_groups = _smart_power_groups(
+        doc, smart_started_wall, smart_finished_wall, wall_offset)
     doc["run"]["calibration"] = cal
     for issue in validate_smart_run(doc):
         print(f"warning: schema — {issue}")
@@ -941,12 +1132,17 @@ def cmd_smart_run(args):
             run_dir, run_id, doc, args=args, model=args.model,
             endpoint=args.endpoint, markdown=md, server_meta=None,
             gpu_start=gpu_start, gpu_end=storage.capture_client_gpu_snapshot(gpu_indices=_client_gpu_indices(args)),
-            status="complete")
+            status="complete", power_groups=smart_power_groups)
         print(md)
         return
     storage.apply_report_metadata(
         doc, run_id=None, comment=getattr(args, "comment", None),
         baseline_ref=getattr(args, "baseline_ref", None))
+    _attach_power(doc, args, smart_power_groups)
+    try:
+        _write_out_power_log(out, args)
+    except PowerLogError as exc:
+        sys.exit(f"--power-log: {exc}")
     checkpoint_mod.write_document(out, doc)
     print(f"wrote {out}")
 
@@ -1004,6 +1200,7 @@ def cmd_peer_run(args):
     from .peer_load import normalize_targets, run_peer_load, validate_peer_load
     cfg = Config.load(args.config)
     _apply_client_gpu_pin(args, cfg)
+    _validate_power_log(args)
     key = _api_key(args.api_key)
     try:
         raw_targets = json.loads(Path(args.targets).read_text())
@@ -1022,6 +1219,7 @@ def cmd_peer_run(args):
             args, args.model if hasattr(args, "model") else "peer-run", targets)
         out = run_dir / "report.json"
     update.settle()
+    peer_started_wall = time.time()
     try:
         doc = asyncio.run(run_peer_load(
             targets,
@@ -1047,6 +1245,14 @@ def cmd_peer_run(args):
                 endpoint=args.targets, title="peer-run",
                 reason=str(e), gpu_start=gpu_start)
         sys.exit(f"peer-run: {e}")
+    peer_finished_wall = time.time()
+    peer_power_groups = {
+        "phases": {"peer_run": {"start": peer_started_wall,
+                                "end": peer_finished_wall,
+                                "tokens": None, "token_basis": None}},
+        "total": {"start": peer_started_wall, "end": peer_finished_wall,
+                  "tokens": None, "token_basis": None},
+    }
     for issue in validate_peer_load(doc):
         print(f"warning: peer-load — {issue}")
     if run_dir is not None:
@@ -1061,12 +1267,17 @@ def cmd_peer_run(args):
             run_dir, run_id, doc, args=args, model=str(args.arm),
             endpoint=args.targets, markdown=md, server_meta=None,
             gpu_start=gpu_start, gpu_end=storage.capture_client_gpu_snapshot(gpu_indices=_client_gpu_indices(args)),
-            status="complete")
+            status="complete", power_groups=peer_power_groups)
         print(md)
         return
     storage.apply_report_metadata(
         doc, run_id=None, comment=getattr(args, "comment", None),
         baseline_ref=getattr(args, "baseline_ref", None))
+    _attach_power(doc, args, peer_power_groups)
+    try:
+        _write_out_power_log(out, args)
+    except PowerLogError as exc:
+        sys.exit(f"--power-log: {exc}")
     _atomic_write(out, json.dumps(doc, indent=2))
     print(f"wrote {out}")
 
