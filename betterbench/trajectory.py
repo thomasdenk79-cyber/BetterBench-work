@@ -334,7 +334,12 @@ def _observe_telemetry(provider, recorder: _Recorder, max_age_s: float = 5.0) ->
                 "demand_hit_rate": None, "expert_resident_bytes": None}
     try:
         if hasattr(provider, "sample") and callable(provider.sample):
-            raw = provider.sample(recorder.abs_now_ns())
+            if getattr(provider, "accepts_clock_id", False):
+                raw = provider.sample(
+                    recorder.abs_now_ns(),
+                    clock_id=getattr(recorder, "clock_id", None))
+            else:
+                raw = provider.sample(recorder.abs_now_ns())
         elif callable(provider):
             raw = provider(recorder.abs_now_ns())
         else:
@@ -366,6 +371,17 @@ def _observe_telemetry(provider, recorder: _Recorder, max_age_s: float = 5.0) ->
     else:
         t_ns = None
     expert_b = _num(raw.get("expert_resident_bytes", raw.get("expert_resident")))
+    unavailable = raw.get("available") is False or raw.get("stale") is True
+    if unavailable:
+        fallback = ("stale telemetry sample" if raw.get("stale") is True
+                    else "telemetry unavailable")
+        return {"status": "unknown",
+                "reason": reason or fallback,
+                "value": used, "kv_used": used, "kv_capacity": cap,
+                "source": source, "unit": unit, "scope": scope,
+                "t_ns": t_ns, "expert_resident_bytes": expert_b,
+                "demand_hit_rate": None,
+                "stale": bool(raw.get("stale") is True), "raw": raw}
     if used is None or cap is None or not source or not unit or not scope or t_ns is None:
         missing = [name for name, val in (("value", used), ("capacity", cap),
                    ("source", source), ("unit", unit), ("scope", scope),

@@ -534,6 +534,13 @@ def build_provenance(run_id: str, *, model: str, endpoint: Any,
         server_gpu = note.get("gpu0") or note.get("server_gpu")
     binding = collect_clock_binding(results or {})
     flags = redact_command(list(argv)) if argv is not None else None
+    telemetry_ref = None
+    if isinstance(results, dict):
+        tel = results.get("telemetry")
+        if isinstance(tel, dict) and isinstance(tel.get("artifact"), dict):
+            telemetry_ref = dict(tel["artifact"])
+        elif isinstance(results.get("telemetry_artifact"), dict):
+            telemetry_ref = dict(results["telemetry_artifact"])
     return {
         "schema_version": MEASUREMENT_SCHEMA_VERSION,
         "run_id": run_id,
@@ -564,6 +571,7 @@ def build_provenance(run_id: str, *, model: str, endpoint: Any,
                               else "server GPU not supplied (--server-meta/--note)"),
         },
         "server": server_block(note, server_meta),
+        "telemetry": telemetry_ref,
         "endpoint_scope": _endpoint_scope(endpoint),
         "client_gpu_snapshot": {
             "start": gpu_snapshot_start,

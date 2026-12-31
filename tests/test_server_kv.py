@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import time
 
 import pytest
@@ -64,8 +66,8 @@ def _fake_stream(monkeypatch):
     return calls
 
 
-def _full_mock(server):
-    return server(
+def _full_mock(server, **extra):
+    kw = dict(
         ttft_ms=1.0, itl_ms=1.0, tokens=4, max_ctx=4096,
         kv_used_tokens=120, kv_capacity_tokens=200,
         kv_refused={"admit": 1, "grow": 2}, preempted=1, preemptions=3,
@@ -73,6 +75,8 @@ def _full_mock(server):
         expert_lookups={"vram": 10, "ram": 5}, expert_slots=8,
         vram_parts={"experts": 1048576, "kv": 2097152, "other": 524288},
         context_limited=True, elastic_kv_ceiling=200, health_200=True)
+    kw.update(extra)
+    return server(**kw)
 
 
 def test_collector_maps_full_fields_from_mock_and_seam(server):
@@ -283,3 +287,222 @@ def test_background_poller_start_stop_probes_and_series(server):
     assert doc["available"] is True
     times = [s["t_ns"] for s in doc["samples"]]
     assert all(isinstance(t, int) for t in times)
+
+
+
+def test_stale_sample_is_marked_unknown_and_not_recycled(server):
+    url = _full_mock(server)
+    t0 = 1_000_000_000_000
+    p = server_kv.BasaltTelemetryProvider(
+        url, model="mock", timeout_s=2.0, stale_after_s=3.0,
+        poll_interval_s=60.0, clock_ns=lambda: t0)
+    p.start(t0)
+    try:
+        fresh = p.sample(t0 + 2_000_000_000)
+        assert fresh["telemetry_status"] == "ok"
+        assert fresh["stale"] is False
+        stale = p.sample(t0 + 4_000_000_000)
+        assert stale["stale"] is True
+        assert stale["available"] is False
+        assert stale["telemetry_status"] == "unknown"
+        assert "stale" in stale["reason"] and "1-Hz" in stale["reason"]
+        assert stale["stale_age_s"] == pytest.approx(4.0)
+        # the trajectory seam marks the stale sample unknown too
+        rec = _Recorder(t0 + 4_000_000_000)
+        rec.clock_id = "monotonic_ns:seam"
+        tele = trajectory._observe_telemetry(p, rec)
+        assert tele["status"] == "unknown"
+        assert "stale" in tele["reason"] and tele["stale"] is True
+        export = p.export_document()
+        assert export["summary"]["stale_count"] >= 1
+        assert any(s.get("stale") is True and "stale" in s["reason"]
+                   for s in export["samples"])
+    finally:
+        p.stop(t0 + 4_000_000_000)
+
+
+def test_replica_pool_capacity_is_unknown_with_reason(server):
+    url = _full_mock(server, replica=True)
+    p = server_kv.BasaltTelemetryProvider(url, model="mock", timeout_s=2.0)
+    s = p.poll_once(now_ns=10_000_000_000)
+    assert s["replica"] is True
+    assert s["status"] == "unknown"
+    assert s["reason"] == server_kv.REPLICA_REASON
+    assert s["kv_capacity_tokens"] is None
+    assert s["elastic_kv_ceiling"] is None
+    assert s["kv_free_tokens"] is None and s["kv_free_derived"] is False
+    assert s["ratio"] is None
+    assert s["kv_used_tokens"] == 120  # measured used is kept; pool capacity is not
+    miss = {m["field"]: m["reason"] for m in s["missing"]}
+    assert miss["kv_capacity_tokens"] == server_kv.REPLICA_REASON
+    assert miss["elastic_kv_ceiling"] == server_kv.REPLICA_REASON
+
+
+@pytest.mark.parametrize("knob,state,word", [
+    ({"engine_asleep": True}, "asleep", "asleep"),
+    ({"engine_loading": True}, "loading", "loading"),
+    ({"engine_loaded": False}, "unloaded", "not loaded"),
+])
+def test_asleep_loading_unloaded_gates_values(server, knob, state, word):
+    url = _full_mock(server, **knob)
+    p = server_kv.BasaltTelemetryProvider(url, model="mock", timeout_s=2.0)
+    s = p.poll_once(now_ns=10_000_000_000)
+    assert s["engine_state"] == state
+    assert s["status"] == "unknown"
+    assert word in s["reason"]
+    assert s["kv_used_tokens"] is None
+    assert s["kv_capacity_tokens"] is None
+    assert s["kv_free_tokens"] is None and s["kv_free_derived"] is False
+    assert s["ratio"] is None
+    miss = {m["field"]: m["reason"] for m in s["missing"]}
+    assert word in miss["kv_used_tokens"]
+    assert word in miss["kv_capacity_tokens"]
+
+
+@pytest.mark.parametrize("capacity", [0, -1])
+def test_nonpositive_capacity_is_none_with_reason_no_free(server, capacity):
+    url = _full_mock(server, kv_capacity_tokens=capacity,
+                     elastic_kv_ceiling=capacity)
+    p = server_kv.BasaltTelemetryProvider(url, model="mock", timeout_s=2.0)
+    s = p.poll_once(now_ns=10_000_000_000)
+    assert s["status"] == "unknown"
+    assert s["kv_capacity_tokens"] is None
+    assert s["reported_kv_capacity_tokens"] == capacity
+    assert "non-positive" in s["reason"]
+    assert s["kv_free_tokens"] is None and s["kv_free_derived"] is False
+    assert s["ratio"] is None
+    miss = {m["field"]: m["reason"] for m in s["missing"]}
+    assert "non-positive" in miss["kv_capacity_tokens"]
+    assert s["elastic_kv_ceiling"] is None
+    assert s["reported_elastic_kv_ceiling"] == capacity
+
+
+def test_free_scope_and_unit_mismatch_and_seam_contract(server):
+    url = _full_mock(server)
+    p_scope = server_kv.BasaltTelemetryProvider(
+        url, model="mock", timeout_s=2.0, expected_scope="model:other")
+    s = p_scope.poll_once(now_ns=10_000_000_000)
+    assert s["scope"] == "model:mock"
+    assert s["status"] == "unknown"
+    assert "unit/scope mismatch" in s["reason"]
+    assert s["kv_free_tokens"] is None and s["kv_free_derived"] is False
+    miss = {m["field"]: m["reason"] for m in s["missing"]}
+    assert "unit/scope mismatch" in miss["kv_free_tokens"]
+    # real seam contract checks the configured expectation, not a mirror of
+    # the sample's own scope
+    payload = p_scope.sample(10_000_000_000)
+    assert payload["expected_scope"] == "model:other"
+    rec = _Recorder(10_000_000_000)
+    rec.clock_id = "monotonic_ns:test"
+    tele = trajectory._observe_telemetry(p_scope, rec)
+    assert tele["status"] == "unknown"
+    assert "unit/scope mismatch" in tele["reason"]
+
+    p_unit = server_kv.BasaltTelemetryProvider(
+        url, model="mock", timeout_s=2.0, expected_unit="bytes")
+    s2 = p_unit.poll_once(now_ns=10_000_000_000)
+    assert s2["status"] == "unknown"
+    assert "unit mismatch" in s2["reason"]
+    assert s2["kv_free_tokens"] is None and s2["kv_free_derived"] is False
+
+
+def test_http_500_and_timeout_are_unknown_with_reason(server):
+    url500 = server(ttft_ms=1.0, itl_ms=1.0, tokens=4,
+                    metrics_error_status=500)
+    p500 = server_kv.BasaltTelemetryProvider(url500, model="mock",
+                                             timeout_s=1.0)
+    s500 = p500.poll_once(now_ns=10_000_000_000)
+    assert s500["status"] == "unknown"
+    assert s500["kv_used_tokens"] is None
+    assert s500["kv_capacity_tokens"] is None
+    assert "HTTP 500" in s500["reason"]
+
+    url_slow = server(ttft_ms=1.0, itl_ms=1.0, tokens=4,
+                      metrics_delay_ms=250.0, health_200=True)
+    p_slow = server_kv.BasaltTelemetryProvider(url_slow, model="mock",
+                                               timeout_s=0.05)
+    t0 = time.monotonic()
+    s_slow = p_slow.poll_once(now_ns=10_000_000_000)
+    elapsed = time.monotonic() - t0
+    assert s_slow["status"] == "unknown"
+    assert s_slow["kv_used_tokens"] is None
+    assert s_slow["kv_capacity_tokens"] is None
+    assert "timed out" in s_slow["reason"].lower()
+    assert elapsed < 2.0
+
+
+def test_provenance_fields_clock_epoch_and_mock_time_spacing(
+        server, tmp_path):
+    url = _full_mock(server, server_id="mock-server-1",
+                     process_start=1700000000)
+    p = server_kv.BasaltTelemetryProvider(url, model="mock", timeout_s=2.0)
+    s1 = p.poll_once(now_ns=10**18, clock_id="monotonic_ns:test")
+    s2 = p.poll_once(now_ns=10**18 + 10**9, clock_id="monotonic_ns:test")
+    assert s1["clock_id"] == "monotonic_ns:test"
+    assert s1["server_id"] == "mock-server-1"
+    assert s1["server_id_source"] == "v1-status:/v1/status"
+    assert s1["epoch"] == 1700000000 and s1["process_start"] == 1700000000
+    assert s1["interval_ns"] == 1_000_000_000
+    assert s2["t_ns"] - s1["t_ns"] == 1_000_000_000
+    assert p.describe()["poll_interval_s"] == 1.0
+    assert p.describe()["stale_after_s"] == server_kv.DEFAULT_STALE_AFTER_S
+
+    # when /v1/status has no explicit server_id, it is derived from
+    # endpoint_base + started and marked as derived
+    url2 = _full_mock(server)
+    p2 = server_kv.BasaltTelemetryProvider(url2, model="mock", timeout_s=2.0)
+    s3 = p2.poll_once(now_ns=10**18)
+    assert s3["server_id"].startswith(p2.base_url + "#started=")
+    assert "derived" in s3["server_id_source"]
+    assert isinstance(s3["epoch"], int)
+
+    doc = p.export_document()
+    path = tmp_path / "telemetry.jsonl"
+    art = server_kv.append_telemetry_jsonl(path, doc)
+    lines = [json.loads(x) for x in path.read_text().splitlines()]
+    assert lines
+    assert all("epoch" in rec and "t_ns" in rec and "source" in rec
+               and "clock_id" in rec for rec in lines)
+    assert art["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+    assert art["bytes"] == path.stat().st_size
+    assert art["append_only"] is True
+    assert art["lines"] == len(lines)
+
+
+def test_cli_trajectory_writes_telemetry_jsonl_with_hash_ref(
+        server, tmp_path, monkeypatch):
+    from betterbench.cli import main
+    base = _full_mock(server)
+    profile = tmp_path / "traj.json"
+    profile.write_text(json.dumps({
+        **MINI, "profile": "trajectory-mini", "output_tokens": 4}))
+    meta = tmp_path / "meta.json"
+    meta.write_text(json.dumps({"max_running": 1}))
+    home = tmp_path / "bb"
+    monkeypatch.setenv("BETTERBENCH_HOME", str(home))
+    main(["smart-run", "--endpoint", base, "--model", "mock",
+          "--trajectory", str(profile), "--server-meta", str(meta),
+          "--no-update-check"])
+    runs = [x for x in (home / "results").iterdir() if x.is_dir()]
+    assert len(runs) == 1
+    d = runs[0]
+    tel_file = d / "telemetry.jsonl"
+    assert tel_file.is_file()
+    report = json.loads((d / "report.json").read_text())
+    prov = json.loads((d / "provenance.json").read_text())
+    art = report["telemetry"]["artifact"]
+    raw = tel_file.read_bytes()
+    assert art["file"] == "telemetry.jsonl"
+    assert art["sha256"] == hashlib.sha256(raw).hexdigest()
+    assert art["bytes"] == len(raw)
+    assert prov["telemetry"]["sha256"] == art["sha256"]
+    assert prov["telemetry"]["bytes"] == len(raw)
+    lines = [json.loads(x) for x in raw.decode().splitlines()]
+    assert lines
+    assert all("epoch" in rec and "t_ns" in rec and "source" in rec
+               and "clock_id" in rec for rec in lines)
+    assert report["telemetry"]["samples"]
+    assert report["telemetry"]["provider"]["clock_id"] == "monotonic_ns:seam"
+    meas = report["measurements"][0]["telemetry"]
+    assert meas["status"] == "ok"
+    assert meas["kv_used"] == 120 and meas["kv_capacity"] == 200

@@ -23,10 +23,12 @@ Honesty rules (contract P0-4):
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import threading
 import time
+from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit, urlunsplit
@@ -36,8 +38,11 @@ SCHEMA = "server-kv-telemetry/1"
 PROVIDER_VERSION = "basalt-telemetry/1"
 DEFAULT_POLL_INTERVAL_S = 1.0
 DEFAULT_TIMEOUT_S = 2.0
+DEFAULT_STALE_AFTER_S = 3.0
+DEFAULT_CLOCK_ID = "unix_epoch_ns:client"
 UNIT_TOKENS = "tokens"
 CAPACITY_MISSING_REASON = "engine does not implement kv_ceiling()"
+REPLICA_REASON = "replica cannot speak for whole pool"
 SOURCE_JSON = "metrics-json:/metrics"
 SOURCE_PROM = "prometheus:/metrics?format=prometheus"
 SOURCE_HEALTH = "health:/health"
@@ -66,6 +71,70 @@ def _int(value: Any) -> int | None:
     if isinstance(value, bool) or not isinstance(value, int):
         return None
     return value
+
+
+def _bool_or_none(value: Any) -> bool | None:
+    return value if isinstance(value, bool) else None
+
+
+def _replica_flag(doc: Any) -> bool:
+    """Explicit replica/pool markers only; never guessed from slot counts."""
+    if not isinstance(doc, dict):
+        return False
+    for key in ("replica", "replica_pool", "replica_service"):
+        if doc.get(key) is True:
+            return True
+    reps = doc.get("replicas")
+    if isinstance(reps, list) and len(reps) > 1:
+        return True
+    return False
+
+
+def _server_id_from(doc: Any) -> str | None:
+    if not isinstance(doc, dict):
+        return None
+    for key in ("server_id", "instance_id", "engine_instance_id"):
+        val = doc.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    return None
+
+
+def _engine_state(metrics: dict | None, health: dict | None,
+                  status: dict | None) -> str | None:
+    def b(doc, key):
+        return (doc.get(key) if isinstance(doc, dict)
+                and isinstance(doc.get(key), bool) else None)
+    loading = b(health, "loading")
+    asleep = b(health, "asleep")
+    loaded = b(health, "loaded")
+    for src in (status, metrics):
+        if loading is None:
+            loading = b(src, "loading")
+        if asleep is None:
+            asleep = b(src, "asleep")
+        if loaded is None:
+            loaded = b(src, "loaded")
+    mstate = (metrics.get("state") if isinstance(metrics, dict) else None)
+    if loading is True:
+        return "loading"
+    if asleep is True:
+        return "asleep"
+    if loaded is False:
+        return "unloaded"
+    if mstate in ("loading", "asleep", "unloaded"):
+        return mstate
+    if loaded is True:
+        return "ready"
+    return None
+
+
+def _state_gate_reason(state: str | None) -> str | None:
+    return {
+        "loading": "engine is loading: KV/expert telemetry not valid yet",
+        "asleep": "engine is asleep: KV/expert telemetry unavailable",
+        "unloaded": "engine is not loaded: KV/expert telemetry unavailable",
+    }.get(state)
 
 
 def resolve_base(endpoint: str) -> str:
@@ -244,6 +313,10 @@ def parse_metrics_json(doc: dict) -> dict:
     return {
         "source": SOURCE_JSON,
         "model": engine.get("model") or doc.get("model"),
+        "state": (live.get("state")
+                  if isinstance(live.get("state"), str) else None),
+        "replica": (_replica_flag(doc) or _replica_flag(live)
+                    or _replica_flag(engine)),
         "max_context": _first_number(engine.get("max_context"),
                                      doc.get("max_context")),
         "kv_used_tokens": used,
@@ -390,6 +463,8 @@ def parse_prometheus_text(text: str, *, model: str | None = None) -> dict:
     return {
         "source": SOURCE_PROM,
         "model": detected_model,
+        "state": None,
+        "replica": False,
         "max_context": None,
         "kv_used_tokens": used,
         "kv_capacity_tokens": capacity,
@@ -417,8 +492,11 @@ def parse_health(doc: dict) -> dict:
         "status": doc.get("status"),
         "model": doc.get("model"),
         "max_context": _num(doc.get("max_context")),
-        "loaded": doc.get("loaded"),
-        "loading": doc.get("loading"),
+        "loaded": _bool_or_none(doc.get("loaded")),
+        "loading": _bool_or_none(doc.get("loading")),
+        "asleep": _bool_or_none(doc.get("asleep")),
+        "replica": _replica_flag(doc),
+        "server_id": _server_id_from(doc),
         "context_limited": ctx if isinstance(ctx, bool) else None,
     }
 
@@ -429,11 +507,20 @@ def parse_v1_status(doc: dict) -> dict:
     context = doc.get("context") if isinstance(doc.get("context"), dict) else {}
     conc = (doc.get("concurrency")
             if isinstance(doc.get("concurrency"), dict) else {})
+    started = _num(doc.get("started"))
+    process_start = (int(started) if isinstance(started, (int, float))
+                     and not isinstance(started, bool) and started >= 0
+                     else None)
     return {
         "source": SOURCE_STATUS,
         "model": doc.get("model"),
-        "loaded": doc.get("loaded"),
-        "started": _num(doc.get("started")),
+        "loaded": _bool_or_none(doc.get("loaded")),
+        "loading": _bool_or_none(doc.get("loading")),
+        "asleep": _bool_or_none(doc.get("asleep")),
+        "replica": _replica_flag(doc),
+        "server_id": _server_id_from(doc),
+        "process_start": process_start,
+        "started": started,
         "context_native": _num(context.get("native")),
         "max_positions": _num(context.get("max_positions")),
         "elastic_kv_ceiling": _num(context.get("elastic_kv_ceiling")),
@@ -456,6 +543,49 @@ def _missing(missing: list[dict], field: str, reason: str) -> None:
         missing.append({"field": field, "reason": reason})
 
 
+def _identity_from_probes(base_url: str | None, status: dict | None,
+                          health: dict | None) -> dict:
+    """Server identity/epoch fields as far as /v1/status or /health prove."""
+    explicit = None
+    source = None
+    for doc, src in ((status, SOURCE_STATUS), (health, SOURCE_HEALTH)):
+        sid = _server_id_from(doc)
+        if sid:
+            explicit, source = sid, src
+            break
+    started = None
+    for doc in (status, health):
+        if not isinstance(doc, dict):
+            continue
+        ps = doc.get("process_start")
+        if ps is None:
+            ps = doc.get("started")
+        if isinstance(ps, (int, float)) and not isinstance(ps, bool) \
+                and ps >= 0:
+            started = int(ps)
+            break
+    if explicit:
+        server_id, server_id_source, server_id_reason = explicit, source, None
+    elif started is not None and base_url:
+        server_id = f"{base_url}#started={started}"
+        server_id_source = "derived: endpoint_base + v1-status.started"
+        server_id_reason = None
+    else:
+        server_id, server_id_source = None, None
+        server_id_reason = "server_id not reported by /v1/status or /health"
+    epoch = started
+    epoch_reason = (None if epoch is not None else
+                    "process_start not reported by /v1/status.started")
+    return {
+        "server_id": server_id,
+        "server_id_source": server_id_source,
+        "server_id_reason": server_id_reason,
+        "epoch": epoch,
+        "process_start": started,
+        "epoch_reason": epoch_reason,
+    }
+
+
 def normalize_sample(metrics: dict | None, *, t_ns: int, model: str | None = None,
                      health: dict | None = None, status: dict | None = None,
                      source: str | None = None, error: str | None = None,
@@ -463,16 +593,39 @@ def normalize_sample(metrics: dict | None, *, t_ns: int, model: str | None = Non
                      expected_unit: str = UNIT_TOKENS,
                      expected_scope: str | None = None,
                      interval_ns: int | None = None,
-                     capacity_missing_reason: str = CAPACITY_MISSING_REASON
-                     ) -> dict:
+                     capacity_missing_reason: str = CAPACITY_MISSING_REASON,
+                     clock_id: str = DEFAULT_CLOCK_ID,
+                     server_id: str | None = None,
+                     server_id_source: str | None = None,
+                     server_id_reason: str | None = None,
+                     epoch: int | None = None,
+                     epoch_reason: str | None = None,
+                     process_start: int | None = None) -> dict:
     """Normalize parsed metrics/probes into one honest provenance sample."""
     missing: list[dict] = []
     metrics = metrics or {}
-    source = (metrics.get("source") or source
-              or SOURCE_JSON)
-    model_name = metrics.get("model") or (health or {}).get("model") \
-        or (status or {}).get("model") or model
+    source = (metrics.get("source") or source or SOURCE_JSON)
+    model_name = (metrics.get("model") or (health or {}).get("model")
+                  or (status or {}).get("model") or model)
     scope = f"model:{model_name}" if model_name else "model:unknown"
+    if process_start is None and isinstance(epoch, int) and not isinstance(epoch, bool):
+        process_start = epoch
+    if epoch is None and process_start is not None:
+        epoch = process_start
+    if epoch is None and epoch_reason is None:
+        epoch_reason = "process_start not reported by /v1/status.started"
+    if server_id is None:
+        explicit = None
+        for doc, src in ((status, SOURCE_STATUS), (health, SOURCE_HEALTH)):
+            sid = _server_id_from(doc)
+            if sid:
+                explicit, server_id_source = sid, src
+                break
+        if explicit:
+            server_id = explicit
+            server_id_reason = None
+        elif server_id_reason is None:
+            server_id_reason = "server_id not reported by /v1/status or /health"
 
     if error:
         reason = error
@@ -481,9 +634,21 @@ def normalize_sample(metrics: dict | None, *, t_ns: int, model: str | None = Non
         return {
             "t_ns": int(t_ns), "source": source, "unit": unit, "scope": scope,
             "interval_ns": interval_ns, "provider_version": PROVIDER_VERSION,
+            "clock_id": clock_id,
+            "server_id": server_id,
+            "server_id_source": server_id_source,
+            "server_id_reason": server_id_reason,
+            "epoch": epoch, "process_start": process_start,
+            "epoch_reason": epoch_reason,
             "status": "unknown", "validity": "unknown", "reason": reason,
             "available": False, "endpoint_error": error,
+            "stale": False, "stale_age_s": None, "stale_reason": None,
+            "source_t_ns": None,
+            "engine_state": None, "engine_state_reason": None,
+            "replica": False,
             "kv_used_tokens": None, "kv_capacity_tokens": None,
+            "reported_kv_capacity_tokens": None,
+            "reported_elastic_kv_ceiling": None,
             "kv_free_tokens": None, "kv_free_derived": False,
             "kv_free_reason": error, "ratio": None,
             "kv_refused": None, "kv_refused_by_reason": None,
@@ -491,21 +656,27 @@ def normalize_sample(metrics: dict | None, *, t_ns: int, model: str | None = Non
             "expert_total": None, "experts_spilled": None,
             "expert_resident_bytes": None, "expert_lookups": None,
             "expert_counts": None, "vram_parts": None, "experts_map": None,
-            "context_limited": None, "elastic_kv_ceiling": None,
+            "context_limited": None, "context_limited_source": None,
+            "elastic_kv_ceiling": None,
+            "elastic_kv_ceiling_source": None,
             "max_context": None, "model": model_name,
             "missing": missing,
         }
 
-    used = _num(metrics.get("kv_used_tokens"))
-    capacity = _num(metrics.get("kv_capacity_tokens"))
-    elastic = _num(metrics.get("elastic_kv_ceiling"))
-    elastic_source = None
-    if elastic is None and isinstance(status, dict):
-        elastic = _num(status.get("elastic_kv_ceiling"))
-        if elastic is not None:
+    used_raw = _num(metrics.get("kv_used_tokens"))
+    raw_capacity = _num(metrics.get("kv_capacity_tokens"))
+    raw_elastic = _num(metrics.get("elastic_kv_ceiling"))
+    elastic_source = source if raw_elastic is not None else None
+    if raw_elastic is None and isinstance(status, dict):
+        raw_elastic = _num(status.get("elastic_kv_ceiling"))
+        if raw_elastic is not None:
             elastic_source = SOURCE_STATUS
-    elif elastic is not None:
-        elastic_source = source
+
+    replica = (bool(metrics.get("replica"))
+               or bool(isinstance(health, dict) and health.get("replica"))
+               or bool(isinstance(status, dict) and status.get("replica")))
+    engine_state = _engine_state(metrics, health, status)
+    gated_reason = _state_gate_reason(engine_state)
 
     context_limited = metrics.get("context_limited")
     ctx_source = None
@@ -516,26 +687,62 @@ def normalize_sample(metrics: dict | None, *, t_ns: int, model: str | None = Non
         ctx_source = SOURCE_HEALTH
     else:
         context_limited = None
+    if replica:
+        context_limited = None
+        ctx_source = None
 
     max_context = _num(metrics.get("max_context"))
     if max_context is None and isinstance(health, dict):
         max_context = _num(health.get("max_context"))
-
     scope_actual_ok = expected_scope is None or expected_scope == scope
     unit_ok = (unit == expected_unit)
 
-    if used is None:
-        _missing(missing, "kv_used_tokens",
-                 f"not emitted in {source} (no used-tokens series/counter)")
-    if capacity is None:
-        _missing(missing, "kv_capacity_tokens", capacity_missing_reason)
-    if elastic is None:
-        _missing(missing, "elastic_kv_ceiling",
-                 capacity_missing_reason if capacity is None else
-                 "not emitted by /v1/status.context or /metrics engine")
-    if context_limited is None:
-        _missing(missing, "context_limited",
-                 "not reported by /health (context_limited absent)")
+    reported_capacity = None
+    reported_elastic = None
+    if gated_reason:
+        used_eff, cap_eff, elastic_eff, ctx_eff = None, None, None, None
+        used_reason = cap_reason = elastic_reason = ctx_reason = gated_reason
+    elif replica:
+        used_eff = used_raw
+        cap_eff, elastic_eff, ctx_eff = None, None, None
+        used_reason = None
+        cap_reason = elastic_reason = ctx_reason = REPLICA_REASON
+    else:
+        used_eff = used_raw
+        used_reason = (None if used_eff is not None else
+                       f"not emitted in {source} (no used-tokens series/counter)")
+        cap_eff = raw_capacity
+        if cap_eff is not None and cap_eff <= 0:
+            reported_capacity = cap_eff
+            cap_eff = None
+            cap_reason = (f"non-positive KV capacity "
+                          f"(reported {reported_capacity})")
+        else:
+            cap_reason = (capacity_missing_reason if cap_eff is None else None)
+        elastic_eff = raw_elastic
+        if elastic_eff is not None and elastic_eff <= 0:
+            reported_elastic = elastic_eff
+            elastic_eff = None
+            elastic_reason = (f"non-positive elastic KV ceiling "
+                              f"(reported {reported_elastic})")
+        elif elastic_eff is None:
+            elastic_reason = (capacity_missing_reason
+                              if raw_capacity is None else
+                              "not emitted by /v1/status.context or /metrics engine")
+        else:
+            elastic_reason = None
+        ctx_eff = context_limited
+        ctx_reason = (None if ctx_eff is not None else
+                      "not reported by /health (context_limited absent)")
+
+    if used_eff is None:
+        _missing(missing, "kv_used_tokens", used_reason or "used tokens unknown")
+    if cap_eff is None:
+        _missing(missing, "kv_capacity_tokens", cap_reason or capacity_missing_reason)
+    if elastic_eff is None:
+        _missing(missing, "elastic_kv_ceiling", elastic_reason or capacity_missing_reason)
+    if ctx_eff is None:
+        _missing(missing, "context_limited", ctx_reason or "context_limited unknown")
     if metrics.get("kv_refused") is None:
         _missing(missing, "kv_refused",
                  f"not emitted in {source} (basalt_kv_refused_total / "
@@ -560,19 +767,17 @@ def normalize_sample(metrics: dict | None, *, t_ns: int, model: str | None = Non
     ratio = None
     free = None
     free_reason = None
-    if used is not None and capacity is not None and capacity > 0:
-        ratio = used / capacity  # anomalies (>1) preserved, never clamped
+    if (used_eff is not None and cap_eff is not None and cap_eff > 0):
+        ratio = used_eff / cap_eff  # anomalies (>1) preserved, never clamped
         if unit_ok and scope_actual_ok:
-            free = capacity - used
+            free = cap_eff - used_eff
         else:
             free_reason = ("unit/scope mismatch: free not derived "
                            f"(unit={unit}, scope={scope})")
-    elif capacity is not None and capacity <= 0:
-        free_reason = "non-positive KV capacity: free not derived"
-    elif capacity is None:
-        free_reason = capacity_missing_reason
-    elif used is None:
-        free_reason = f"kv_used_tokens missing in {source}"
+    elif cap_eff is None:
+        free_reason = cap_reason or capacity_missing_reason
+    elif used_eff is None:
+        free_reason = used_reason or f"kv_used_tokens missing in {source}"
 
     if free is not None:
         free_derived = True
@@ -593,16 +798,18 @@ def normalize_sample(metrics: dict | None, *, t_ns: int, model: str | None = Non
         status_label = "unknown"
         reason = f"unit mismatch: expected {expected_unit!r}, got {unit!r}"
         _missing(missing, "unit", reason)
-    elif used is None:
+    elif replica:
         status_label = "unknown"
-        reason = next(e["reason"] for e in missing
-                      if e["field"] == "kv_used_tokens")
-    elif capacity is None:
+        reason = REPLICA_REASON
+    elif gated_reason:
         status_label = "unknown"
-        reason = capacity_missing_reason
-    elif capacity <= 0:
+        reason = gated_reason
+    elif used_eff is None:
         status_label = "unknown"
-        reason = "non-positive KV capacity (capacity_tokens <= 0)"
+        reason = used_reason
+    elif cap_eff is None:
+        status_label = "unknown"
+        reason = cap_reason or capacity_missing_reason
     elif ratio is not None and ratio > 1:
         status_label = "anomaly"
         reason = ("kv_used_tokens > kv_capacity_tokens: anomaly preserved, "
@@ -611,10 +818,23 @@ def normalize_sample(metrics: dict | None, *, t_ns: int, model: str | None = Non
     sample = {
         "t_ns": int(t_ns), "source": source, "unit": unit, "scope": scope,
         "interval_ns": interval_ns, "provider_version": PROVIDER_VERSION,
+        "clock_id": clock_id,
+        "server_id": server_id,
+        "server_id_source": server_id_source,
+        "server_id_reason": server_id_reason,
+        "epoch": epoch, "process_start": process_start,
+        "epoch_reason": epoch_reason,
         "status": status_label, "validity": status_label, "reason": reason,
         "available": True,
-        "kv_used_tokens": used,
-        "kv_capacity_tokens": capacity,
+        "stale": False, "stale_age_s": None, "stale_reason": None,
+        "source_t_ns": None,
+        "engine_state": engine_state,
+        "engine_state_reason": gated_reason,
+        "replica": replica,
+        "kv_used_tokens": used_eff,
+        "kv_capacity_tokens": cap_eff,
+        "reported_kv_capacity_tokens": reported_capacity,
+        "reported_elastic_kv_ceiling": reported_elastic,
         "kv_free_tokens": free,
         "kv_free_derived": free_derived,
         "kv_free_reason": free_reason,
@@ -639,10 +859,11 @@ def normalize_sample(metrics: dict | None, *, t_ns: int, model: str | None = Non
             "expert_lookups")) else None),
         "vram_parts": metrics.get("vram_parts"),
         "experts_map": metrics.get("experts_map"),
-        "context_limited": context_limited,
-        "context_limited_source": ctx_source,
-        "elastic_kv_ceiling": elastic,
-        "elastic_kv_ceiling_source": elastic_source,
+        "context_limited": ctx_eff,
+        "context_limited_source": ctx_source if ctx_eff is not None else None,
+        "elastic_kv_ceiling": elastic_eff,
+        "elastic_kv_ceiling_source": (elastic_source
+                                      if elastic_eff is not None else None),
         "max_context": max_context,
         "model": model_name,
         "missing": missing,
@@ -656,28 +877,38 @@ def normalize_sample(metrics: dict | None, *, t_ns: int, model: str | None = Non
 class BasaltTelemetryProvider:
     """1-Hz engine telemetry sampler usable as ``trajectory.telemetry_provider``."""
 
+    accepts_clock_id = True
+
     def __init__(self, endpoint: str, model: str | None = None, *,
                  timeout_s: float = DEFAULT_TIMEOUT_S,
                  poll_interval_s: float = DEFAULT_POLL_INTERVAL_S,
-                 clock_ns=None, expected_unit: str = UNIT_TOKENS,
+                 clock_ns=None, clock_id: str | None = None,
+                 expected_unit: str = UNIT_TOKENS,
                  expected_scope: str | None = None,
                  api_key: str | None = None,
-                 capacity_missing_reason: str = CAPACITY_MISSING_REASON):
+                 capacity_missing_reason: str = CAPACITY_MISSING_REASON,
+                 stale_after_s: float = DEFAULT_STALE_AFTER_S):
         self.endpoint = endpoint
         self.base_url = resolve_base(endpoint)
         self.model = model
         self.timeout_s = max(0.05, float(timeout_s))
         self.poll_interval_s = max(0.01, float(poll_interval_s))
         self._clock_ns = clock_ns or time.time_ns
+        self.clock_id = clock_id or (
+            DEFAULT_CLOCK_ID if clock_ns is None else "custom_clock_ns:client")
         self.expected_unit = expected_unit
-        self.expected_scope = expected_scope
+        self.expected_scope = (expected_scope
+                               or (f"model:{model}" if model else None))
         self.api_key = api_key
         self.capacity_missing_reason = capacity_missing_reason
+        self.stale_after_s = max(0.0, float(stale_after_s))
         self._samples: list[dict] = []
         self._probes: list[dict] = []
         self._latest_health: dict | None = None
         self._latest_status: dict | None = None
         self._probe_signature = None
+        self._last_fresh: dict | None = None
+        self._stale_logged_for: int | None = None
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -692,10 +923,14 @@ class BasaltTelemetryProvider:
             "model": self.model,
             "timeout_s": self.timeout_s,
             "poll_interval_s": self.poll_interval_s,
+            "stale_after_s": self.stale_after_s,
+            "clock_id": self.clock_id,
+            "expected_unit": self.expected_unit,
+            "expected_scope": self.expected_scope,
             "metrics": "/metrics JSON first, /metrics?format=prometheus fallback",
             "probes": [SOURCE_HEALTH, SOURCE_STATUS],
             "probe_policy": ("/health + /v1/status at start/end and when "
-                             "model/max_context/elastic_kv_ceiling changes"),
+                             "model/max_context/elastic_kv_ceiling/state changes"),
             "units": "tokens / bytes / counters as reported by engine",
             "schema": SCHEMA,
         }
@@ -730,8 +965,12 @@ class BasaltTelemetryProvider:
                  f"Prometheus ({prom_err})")
         return None, error, SOURCE_JSON
 
-    def _probe_control(self, now_ns: int) -> dict:
+    def _identity(self, status: dict | None, health: dict | None) -> dict:
+        return _identity_from_probes(self.base_url, status, health)
+
+    def _probe_control(self, now_ns: int, clock_id: str | None = None) -> dict:
         """Read /health and /v1/status (start/end/change) without raising."""
+        cid = clock_id or self.clock_id
         health_entry: dict
         try:
             doc = _get_json(self._url("/health"), self.timeout_s,
@@ -740,12 +979,14 @@ class BasaltTelemetryProvider:
             health_entry["t_ns"] = int(now_ns)
             health_entry["available"] = True
             with self._lock:
-                self._latest_health = health_entry
+                self._latest_health = dict(health_entry)
         except (CollectorError, ValueError) as exc:
             health_entry = {"source": SOURCE_HEALTH, "t_ns": int(now_ns),
                             "available": False, "status": "unknown",
                             "reason": f"health probe failed: {exc}",
-                            "context_limited": None}
+                            "context_limited": None,
+                            "loaded": None, "loading": None, "asleep": None,
+                            "replica": False, "server_id": None}
             with self._lock:
                 self._latest_health = None
         status_entry: dict
@@ -756,61 +997,111 @@ class BasaltTelemetryProvider:
             status_entry["t_ns"] = int(now_ns)
             status_entry["available"] = True
             with self._lock:
-                self._latest_status = status_entry
+                self._latest_status = dict(status_entry)
         except (CollectorError, ValueError) as exc:
             status_entry = {"source": SOURCE_STATUS, "t_ns": int(now_ns),
                             "available": False, "status": "unknown",
                             "reason": f"v1-status probe failed: {exc}",
-                            "elastic_kv_ceiling": None}
+                            "elastic_kv_ceiling": None,
+                            "loaded": None, "loading": None, "asleep": None,
+                            "replica": False, "server_id": None,
+                            "process_start": None, "started": None}
             with self._lock:
                 self._latest_status = None
-        event = {"t_ns": int(now_ns), "health": health_entry,
-                 "status": status_entry}
+        identity = self._identity(
+            status_entry if status_entry.get("available") else None,
+            health_entry if health_entry.get("available") else None)
+        for entry in (health_entry, status_entry):
+            entry["clock_id"] = cid
+            entry.update({k: identity[k] for k in (
+                "server_id", "server_id_source", "server_id_reason",
+                "epoch", "process_start", "epoch_reason")})
+        event = {"t_ns": int(now_ns), "clock_id": cid,
+                 "epoch": identity["epoch"],
+                 "server_id": identity["server_id"],
+                 "health": health_entry, "status": status_entry}
         with self._lock:
             self._probes.append(event)
         return event
 
-    def probe_control(self, now_ns: int | None = None) -> dict:
+    def probe_control(self, now_ns: int | None = None,
+                      clock_id: str | None = None) -> dict:
         """Explicit start/end control probe (also updates change signature)."""
-        return self._probe_control(int(now_ns if now_ns is not None
-                                       else self._clock_ns()))
+        return self._probe_control(
+            int(now_ns if now_ns is not None else self._clock_ns()),
+            clock_id=clock_id)
 
     def _maybe_probe(self, metrics: dict | None, *, force: bool = False,
-                     now_ns: int) -> None:
+                     now_ns: int, clock_id: str | None = None) -> None:
         sig = None
         if isinstance(metrics, dict):
             sig = (metrics.get("model"), metrics.get("max_context"),
-                   metrics.get("elastic_kv_ceiling"))
+                   metrics.get("elastic_kv_ceiling"), metrics.get("state"))
         need = force or not self._probes
         if not need and sig is not None and sig != self._probe_signature:
             need = True
         if not need:
             return
-        self._probe_control(now_ns)
+        self._probe_control(now_ns, clock_id=clock_id)
         if sig is not None:
             self._probe_signature = sig
 
     # -- sampling ---------------------------------------------------------- #
-    def poll_once(self, now_ns: int | None = None) -> dict:
+    def poll_once(self, now_ns: int | None = None,
+                  clock_id: str | None = None) -> dict:
         t_ns = int(now_ns if now_ns is not None else self._clock_ns())
+        cid = clock_id or self.clock_id
         metrics, error, attempted_source = self._fetch_metrics()
-        self._maybe_probe(metrics, force=False, now_ns=t_ns)
+        self._maybe_probe(metrics, force=False, now_ns=t_ns, clock_id=cid)
         with self._lock:
             health = dict(self._latest_health) if self._latest_health else None
             status = dict(self._latest_status) if self._latest_status else None
+        identity = self._identity(status, health)
         sample = normalize_sample(
             metrics, t_ns=t_ns, model=self.model, health=health, status=status,
             source=attempted_source if metrics is None else None, error=error,
             unit=UNIT_TOKENS, expected_unit=self.expected_unit,
             expected_scope=self.expected_scope,
             interval_ns=int(self.poll_interval_s * 1e9),
-            capacity_missing_reason=self.capacity_missing_reason)
+            capacity_missing_reason=self.capacity_missing_reason,
+            clock_id=cid, **identity)
         sample["endpoint"] = self.base_url
         with self._lock:
             self._samples.append(sample)
+            self._last_fresh = sample
+            self._stale_logged_for = None
         return sample
 
+    def _stale_view(self, fresh: dict, t_ns: int,
+                    clock_id: str | None) -> dict | None:
+        age_s = max(0.0, (int(t_ns) - int(fresh.get("t_ns") or 0)) / 1e9)
+        if age_s <= self.stale_after_s:
+            return None
+        reason = (f"stale telemetry sample: age {age_s:.3f}s > "
+                  f"{self.stale_after_s:g}s without a fresh 1-Hz poll")
+        stale = dict(fresh)
+        stale.update({
+            "t_ns": int(t_ns),
+            "source_t_ns": fresh.get("t_ns"),
+            "stale": True,
+            "stale_age_s": round(age_s, 6),
+            "stale_reason": reason,
+            "status": "unknown",
+            "validity": "unknown",
+            "reason": reason,
+            "available": False,
+        })
+        if clock_id:
+            stale["clock_id"] = clock_id
+        missing = [dict(m) for m in (fresh.get("missing") or [])]
+        for field in ("kv_used_tokens", "kv_capacity_tokens",
+                      "kv_free_tokens"):
+            _missing(missing, field, reason)
+        stale["missing"] = missing
+        return stale
+
     def _provider_payload(self, sample: dict) -> dict:
+        stale = bool(sample.get("stale"))
         payload = {
             "kv_used_tokens": sample["kv_used_tokens"],
             "kv_capacity_tokens": sample["kv_capacity_tokens"],
@@ -820,12 +1111,16 @@ class BasaltTelemetryProvider:
             "unit": sample["unit"],
             "scope": sample["scope"],
             "t_ns": sample["t_ns"],
+            "clock_id": sample.get("clock_id"),
+            "server_id": sample.get("server_id"),
+            "epoch": sample.get("epoch"),
+            "process_start": sample.get("process_start"),
             "ratio": sample["ratio"],
             "expert_resident_bytes": sample["expert_resident_bytes"],
             "demand_hit_rate": None,
             "reason": sample["reason"],
-            "expected_unit": sample["unit"],
-            "expected_scope": sample["scope"],
+            "expected_unit": self.expected_unit,
+            "expected_scope": self.expected_scope,
             "kv_refused": sample["kv_refused"],
             "kv_refused_by_reason": sample["kv_refused_by_reason"],
             "preempted": sample["preempted"],
@@ -836,27 +1131,49 @@ class BasaltTelemetryProvider:
             "vram_parts": sample["vram_parts"],
             "context_limited": sample["context_limited"],
             "elastic_kv_ceiling": sample["elastic_kv_ceiling"],
+            "engine_state": sample.get("engine_state"),
+            "replica": sample.get("replica"),
+            "stale": stale,
+            "stale_reason": sample.get("stale_reason"),
+            "stale_age_s": sample.get("stale_age_s"),
+            "source_t_ns": sample.get("source_t_ns"),
             "missing": sample["missing"],
             "telemetry_status": sample["status"],
         }
-        if sample["status"] == "unknown":
+        if sample["status"] == "unknown" or stale:
             payload["available"] = False
         return payload
 
-    def sample(self, now_ns: int | None = None) -> dict:
+    def sample(self, now_ns: int | None = None,
+               clock_id: str | None = None) -> dict:
         """Return one telemetry_provider sample for the trajectory seam.
 
-        With a running 1-Hz background poller the latest sample is reused (no
-        extra request per turn); without one a synchronous poll is performed
-        so direct trajectory tests and single calls get a fresh sample.
+        With a running 1-Hz background poller the latest fresh sample is reused
+        only until ``stale_after_s``; older data is returned as ``unknown`` +
+        ``stale`` reason (never recycled indefinitely as fresh).  Without a
+        poller a synchronous poll gives a fresh sample.
         """
+        t_ns = int(now_ns if now_ns is not None else self._clock_ns())
+        cid = clock_id or self.clock_id
         if self._active:
             with self._lock:
-                latest = self._samples[-1] if self._samples else None
-            if latest is None:
-                latest = self.poll_once(now_ns)
+                fresh = self._last_fresh
+            if fresh is None:
+                latest = self.poll_once(t_ns, clock_id=cid)
+            else:
+                stale = self._stale_view(fresh, t_ns, cid)
+                if stale is not None:
+                    latest = stale
+                    with self._lock:
+                        if self._stale_logged_for != fresh.get("t_ns"):
+                            self._samples.append(dict(stale))
+                            self._stale_logged_for = fresh.get("t_ns")
+                else:
+                    latest = dict(fresh)
+                    if clock_id:
+                        latest["clock_id"] = clock_id
         else:
-            latest = self.poll_once(now_ns)
+            latest = self.poll_once(t_ns, clock_id=cid)
         return self._provider_payload(latest)
 
     # -- background 1-Hz poller ------------------------------------------- #
@@ -882,7 +1199,8 @@ class BasaltTelemetryProvider:
         self._thread.start()
         return self
 
-    def stop(self, now_ns: int | None = None) -> None:
+    def stop(self, now_ns: int | None = None,
+             clock_id: str | None = None) -> None:
         was_active = self._active
         self._stop.set()
         thread = self._thread
@@ -891,7 +1209,9 @@ class BasaltTelemetryProvider:
         self._thread = None
         self._active = False
         if was_active:
-            self.probe_control(now_ns)
+            self._probe_control(
+                int(now_ns if now_ns is not None else self._clock_ns()),
+                clock_id=clock_id)
 
     def export_document(self) -> dict:
         """Export the collected series (timestamp + source per sample/probe)."""
@@ -902,6 +1222,8 @@ class BasaltTelemetryProvider:
         sources: dict[str, int] = {}
         missing_counts: dict[str, int] = {}
         anomaly_samples: list[int] = []
+        stale_samples: list[int] = []
+        epochs = set()
         for sample in samples:
             st = sample.get("status") or "unknown"
             status_counts[st] = status_counts.get(st, 0) + 1
@@ -909,6 +1231,10 @@ class BasaltTelemetryProvider:
             sources[src] = sources.get(src, 0) + 1
             if st == "anomaly":
                 anomaly_samples.append(sample.get("t_ns"))
+            if sample.get("stale"):
+                stale_samples.append(sample.get("t_ns"))
+            if isinstance(sample.get("epoch"), int) and not isinstance(sample.get("epoch"), bool):
+                epochs.add(sample["epoch"])
             for entry in sample.get("missing") or []:
                 field = entry.get("field") or "unknown"
                 missing_counts[field] = missing_counts.get(field, 0) + 1
@@ -932,7 +1258,56 @@ class BasaltTelemetryProvider:
                 "sources": sources,
                 "missing_fields": missing_counts,
                 "anomaly_samples": anomaly_samples,
+                "stale_samples": stale_samples,
+                "stale_count": len(stale_samples),
+                "epochs": sorted(epochs),
                 "probe_count": len(probes),
                 "last_reason": last_reason,
             },
         }
+
+
+def append_telemetry_jsonl(path: str | Path, telemetry_doc: dict, *,
+                           file_label: str | None = None) -> dict:
+    """Append the collected series to a run-local JSONL file and hash it.
+
+    Every line is one JSON object with ``t_ns``, ``source``, ``clock_id``,
+    ``epoch`` and ``server_id`` (samples and /health, /v1/status probes).
+    The file is append-only; the returned reference carries SHA-256 and byte
+    size for ``report.json`` and ``provenance.json``.
+    """
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    records: list[dict] = []
+    for sample in telemetry_doc.get("samples") or []:
+        rec = dict(sample)
+        rec.setdefault("record", "sample")
+        records.append(rec)
+    for probe in telemetry_doc.get("probes") or []:
+        for side in ("health", "status"):
+            entry = probe.get(side)
+            if not isinstance(entry, dict):
+                continue
+            rec = dict(entry)
+            rec["record"] = f"probe:{side}"
+            rec.setdefault("t_ns", probe.get("t_ns"))
+            rec.setdefault("clock_id", probe.get("clock_id"))
+            rec.setdefault("epoch", probe.get("epoch"))
+            rec.setdefault("server_id", probe.get("server_id"))
+            records.append(rec)
+    with target.open("a", encoding="utf-8") as fh:
+        for rec in records:
+            fh.write(json.dumps(rec, ensure_ascii=False, sort_keys=True,
+                                default=str) + "\n")
+        fh.flush()
+    data = target.read_bytes()
+    return {
+        "file": file_label or target.name,
+        "format": "jsonl",
+        "schema": telemetry_doc.get("schema"),
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "bytes": len(data),
+        "lines": len(records),
+        "total_lines": len(data.splitlines()),
+        "append_only": True,
+    }

@@ -1158,10 +1158,12 @@ def _cmd_smart_trajectory(args, cfg, key) -> None:
         telemetry_provider = server_kv.BasaltTelemetryProvider(
             args.endpoint, model=args.model, timeout_s=2.0,
             api_key=key,
+            clock_ns=lambda: int(round(time.monotonic() * 1e9)),
+            clock_id="monotonic_ns:seam",
             expected_scope=(
                 getattr(args, "telemetry_scope", None)
                 or f"model:{args.model}"))
-        telemetry_provider.start(time.time_ns())
+        telemetry_provider.start(int(round(time.monotonic() * 1e9)))
     except Exception as exc:
         print(f"warning: server-kv collector unavailable: {exc}")
         telemetry_provider = None
@@ -1177,16 +1179,31 @@ def _cmd_smart_trajectory(args, cfg, key) -> None:
             telemetry_provider=telemetry_provider,
         ))
     finally:
+        doc_telemetry = None
         if telemetry_provider is not None:
             try:
-                telemetry_provider.stop(time.time_ns())
+                telemetry_provider.stop(int(round(time.monotonic() * 1e9)))
                 doc_telemetry = telemetry_provider.export_document()
             except Exception as exc:
                 doc_telemetry = {"schema": "server-kv-telemetry/1",
                                  "available": False,
                                  "reason": f"telemetry export error: {exc}",
                                  "samples": [], "probes": []}
-    if telemetry_provider is not None:
+    if telemetry_provider is not None and isinstance(doc, dict):
+        try:
+            if run_dir is not None:
+                tel_path = run_dir / "telemetry.jsonl"
+                tel_label = "telemetry.jsonl"
+            else:
+                tel_path = Path(out).with_suffix(".telemetry.jsonl")
+                tel_label = tel_path.name
+            artifact = server_kv.append_telemetry_jsonl(
+                tel_path, doc_telemetry, file_label=tel_label)
+            doc_telemetry["artifact"] = artifact
+            doc["telemetry_artifact"] = artifact
+        except Exception as exc:
+            doc_telemetry["artifact"] = {
+                "error": f"telemetry.jsonl write failed: {exc}"}
         doc["telemetry"] = doc_telemetry
     finished_wall = time.time()
     power_groups = _smart_power_groups(doc, started_wall, finished_wall,

@@ -59,7 +59,14 @@ def make_handler(ttft_ms: float, itl_ms: float, tokens: int, max_ctx: int = 0, *
                  context_limited: bool | None = None,
                  elastic_kv_ceiling: int | None = None,
                  metrics_json_unavailable: bool = False,
-                 metrics_error_status: int = 0):
+                 metrics_error_status: int = 0,
+                 metrics_delay_ms: float = 0.0,
+                 replica: bool = False,
+                 server_id: str | None = None,
+                 process_start: int | None = None,
+                 engine_loaded: bool | None = None,
+                 engine_loading: bool | None = None,
+                 engine_asleep: bool | None = None):
     """Build the request handler.
 
     Beyond the fixed-timing defaults (one token per chunk, which is what the
@@ -104,8 +111,23 @@ def make_handler(ttft_ms: float, itl_ms: float, tokens: int, max_ctx: int = 0, *
                           /metrics, /health and /v1/status
       metrics_json_unavailable  make GET /metrics (JSON) fail with 404 so a
                           collector exercises the ?format=prometheus fallback
+      metrics_delay_ms    delay /metrics responses (timeout tests)
+      replica/server_id/process_start  /v1/status identity markers; replica
+                          makes the collector reject pool capacity
+      engine_loaded/_loading/_asleep   /health + /v1/status + live.state
+                          state flags for asleep/loading/unloaded gating
     """
     seen: list[list[tuple[str, str]]] = []   # past requests, as (role, content)
+    created_start = int(time.time())
+
+    def _state() -> str:
+        if engine_loading is True:
+            return "loading"
+        if engine_asleep is True:
+            return "asleep"
+        if engine_loaded is False:
+            return "unloaded"
+        return "idle"
 
     class H(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -150,14 +172,26 @@ def make_handler(ttft_ms: float, itl_ms: float, tokens: int, max_ctx: int = 0, *
             route = parts.path.rstrip("/")
             query = parse_qs(parts.query)
             if route.endswith("/health") and (
-                    health_200 or context_limited is not None):
-                health = {"status": "ok"}
-                if health_200:
-                    pass
+                    health_200 or context_limited is not None
+                    or engine_loaded is not None or engine_loading is not None
+                    or engine_asleep is not None or replica
+                    or server_id is not None):
+                health = {
+                    "status": "ok",
+                    "model": "mock",
+                    "loaded": True if engine_loaded is None else bool(engine_loaded),
+                    "loading": bool(engine_loading) if engine_loading is not None else False,
+                    "asleep": bool(engine_asleep) if engine_asleep is not None else False,
+                }
                 if context_limited is not None:
                     health["context_limited"] = bool(context_limited)
                 if max_ctx:
                     health["max_context"] = max_ctx
+                if replica:
+                    health["replica"] = True
+                    health["replicas"] = [{"gpu": 0}, {"gpu": 1}]
+                if server_id is not None:
+                    health["server_id"] = server_id
                 body = json.dumps(health).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
@@ -166,7 +200,11 @@ def make_handler(ttft_ms: float, itl_ms: float, tokens: int, max_ctx: int = 0, *
                 self.wfile.write(body)
             elif route.endswith("/v1/status"):
                 status = {
-                    "service": "basalt", "model": "mock", "loaded": True,
+                    "service": "basalt", "model": "mock",
+                    "loaded": True if engine_loaded is None else bool(engine_loaded),
+                    "loading": bool(engine_loading) if engine_loading is not None else False,
+                    "asleep": bool(engine_asleep) if engine_asleep is not None else False,
+                    "started": int(process_start) if process_start is not None else created_start,
                     "context": {
                         "native": max_ctx or None,
                         "max_positions": max_ctx or None,
@@ -179,6 +217,11 @@ def make_handler(ttft_ms: float, itl_ms: float, tokens: int, max_ctx: int = 0, *
                         "preemptions": preemptions,
                     },
                 }
+                if replica:
+                    status["replica"] = True
+                    status["replicas"] = [{"gpu": 0}, {"gpu": 1}]
+                if server_id is not None:
+                    status["server_id"] = server_id
                 body = json.dumps(status).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
@@ -186,6 +229,8 @@ def make_handler(ttft_ms: float, itl_ms: float, tokens: int, max_ctx: int = 0, *
                 self.end_headers()
                 self.wfile.write(body)
             elif route.endswith("/metrics"):
+                if metrics_delay_ms:
+                    time.sleep(metrics_delay_ms / 1000.0)
                 if metrics_error_status:
                     self.send_error(metrics_error_status)
                 else:
@@ -260,7 +305,9 @@ def make_handler(ttft_ms: float, itl_ms: float, tokens: int, max_ctx: int = 0, *
                                     expert_resident_bytes // (1 << 20))
                             if preemptions is not None:
                                 engine["preemptions"] = preemptions
-                            live = {"state": "idle", "kv": {}}
+                            live = {"state": _state(), "kv": {}}
+                            if replica:
+                                live["replica"] = True
                             if preempted is not None:
                                 live["preempted"] = preempted
                             if kv_used_tokens is not None:
@@ -279,6 +326,9 @@ def make_handler(ttft_ms: float, itl_ms: float, tokens: int, max_ctx: int = 0, *
                                 gpus.append(g)
                             doc = {"service": "basalt", "engine": engine,
                                    "live": live, "hardware": {"gpus": gpus}}
+                            if replica:
+                                doc["replica"] = True
+                                doc["replicas"] = [{"gpu": 0}, {"gpu": 1}]
                             if expert_lookups is not None:
                                 doc["expert_lookups"] = expert_lookups
                             body = json.dumps(doc).encode()
@@ -577,6 +627,11 @@ def main():
     ap.add_argument("--kv-capacity", type=int, default=None)
     ap.add_argument("--context-limited", action="store_true", default=None)
     ap.add_argument("--elastic-kv-ceiling", type=int, default=None)
+    ap.add_argument("--replica", action="store_true")
+    ap.add_argument("--engine-loading", action="store_true", default=None)
+    ap.add_argument("--engine-asleep", action="store_true", default=None)
+    ap.add_argument("--server-id", default=None)
+    ap.add_argument("--process-start", type=int, default=None)
     a = ap.parse_args()
     srv = ThreadingHTTPServer(("127.0.0.1", a.port),
                               make_handler(a.ttft_ms, a.itl_ms, a.tokens,
@@ -598,7 +653,12 @@ def main():
                                            kv_used_tokens=a.kv_used,
                                            kv_capacity_tokens=a.kv_capacity,
                                            context_limited=a.context_limited,
-                                           elastic_kv_ceiling=a.elastic_kv_ceiling))
+                                           elastic_kv_ceiling=a.elastic_kv_ceiling,
+                                           replica=a.replica,
+                                           server_id=a.server_id,
+                                           process_start=a.process_start,
+                                           engine_loading=a.engine_loading,
+                                           engine_asleep=a.engine_asleep))
     print(f"mock server on http://127.0.0.1:{a.port}  ttft={a.ttft_ms}ms itl={a.itl_ms}ms")
     srv.serve_forever()
 
