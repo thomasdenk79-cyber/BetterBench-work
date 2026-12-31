@@ -481,6 +481,16 @@ def _valid_measurement(agent_id: str, session_id: str, ordinal: int, *,
                 missing.append(x)
     missing = sorted(set(missing))
     status = "ok" if _get(result, "ok") else "error"
+    # A turn with result.ok=True but empty assistant text must not stay a
+    # silent "ok": mark it unknown + empty_response instead of guessing.
+    raw_text = _get(result, "text")
+    empty_response = bool(_get(result, "ok")) and not (
+        isinstance(raw_text, str) and raw_text.strip())
+    empty_response_reason = (
+        "result.ok=true but assistant text is empty; marked unknown "
+        "(no placeholder text)" if empty_response else None)
+    if empty_response:
+        status = "unknown"
     m = {
         "session_id": session_id,
         "agent_id": agent_id,
@@ -513,6 +523,8 @@ def _valid_measurement(agent_id: str, session_id: str, ordinal: int, *,
         "prefix_state": prefix_state if prefix_state in ("cold", "incremental", "not_reused", "unknown") else "unknown",
         "storage_state": storage_state if storage_state in ("verified_warm", "unverified", "unknown") else "unknown",
         "status": status,
+        "empty_response": empty_response,
+        "empty_response_reason": empty_response_reason,
         "missing": missing,
         "active_decode_at_start": active_start,
         "peak_active_decode": peak_active,

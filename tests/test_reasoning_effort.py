@@ -33,9 +33,12 @@ def test_run_effort(server, tmp_path, chats, capsys, config, flags, expected):
         "prefill_depths": [200], "prefill_warmup": 1, "prefill_runs": 1,
         "concurrency_levels": [2], "concurrency_requests": 2, **config,
     }))
+    meta = tmp_path / "server-meta.json"
+    meta.write_text(json.dumps({"max_running": 2}))
     out = tmp_path / "results.json"
     main(["run", "--endpoint", server(tokens=4), "--model", "mock",
-          "--categories", "chat", "--config", str(cfg), "--out", str(out), *flags])
+          "--categories", "chat", "--config", str(cfg),
+          "--server-meta", str(meta), "--out", str(out), *flags])
 
     assert len(chats) == 6  # warmup + measured for decode and prefill, two concurrent
     assert json.loads(out.read_text())["config"]["reasoning_effort"] == expected
@@ -111,10 +114,13 @@ def test_multiturn_effort(server, tmp_path, chats):
         "cache_seed_tokens": 200, "cache_reply_max_tokens": 8,
         "concurrency_levels": [2], "concurrency_multiturn": True,
     }))
+    meta = tmp_path / "server-meta.json"
+    meta.write_text(json.dumps({"max_running": 2}))
     out = tmp_path / "results.json"
     main(["run", "--endpoint", server(tokens=4, prefix_cache=True), "--model", "mock",
-          "--config", str(cfg), "--out", str(out), "--no-html",
-          "--concurrency", "--cache", "--reasoning-effort", "none"])
+          "--config", str(cfg), "--server-meta", str(meta), "--out", str(out),
+          "--no-html", "--concurrency", "--cache",
+          "--reasoning-effort", "none"])
     assert [body["reasoning_effort"] for body in chats] == ["none"] * 6
 
 

@@ -18,9 +18,12 @@ SECTIONS = ("single_stream", "prefill", "concurrency")
 def _run(server, tmp_path, *flags, cfg=None):
     cfg_path = tmp_path / "cfg.json"
     cfg_path.write_text(json.dumps({**FAST, **(cfg or {})}))
+    meta_path = tmp_path / "server-meta.json"
+    meta_path.write_text(json.dumps({"max_running": 2}))
     out = tmp_path / "r.json"
     main(["run", "--endpoint", server(), "--model", "mock",
-          "--config", str(cfg_path), "--out", str(out), "--no-html", *flags])
+          "--config", str(cfg_path), "--server-meta", str(meta_path),
+          "--out", str(out), "--no-html", *flags])
     return json.loads(out.read_text())
 
 

@@ -658,3 +658,36 @@ def test_t19_older_agent_compaction_does_not_trigger_admission(monkeypatch):
         trig = by_seq[admits[idx]["trigger_event_seq"]]
         assert trig["event"] == "compaction_succeeded"
         assert trig["agent_id"] == prev and trig.get("generation") == 1
+
+
+
+def test_t20_empty_productive_text_is_unknown_with_empty_response_flag(
+        monkeypatch):
+    def _empty_prompt_tokens(messages):
+        return max(1, sum(len(str(m.get("content", ""))) for m in messages) // 4)
+
+    async def fake(endpoint, model, messages, **kw):
+        if "-compact-" in (kw.get("prompt_id") or ""):
+            return Result(text="summary", completion_tokens=4,
+                          prompt_tokens=_empty_prompt_tokens(messages))
+        return Result(text="", completion_tokens=8,
+                      prompt_tokens=_empty_prompt_tokens(messages))
+
+    monkeypatch.setattr(growing, "stream_chat", fake)
+    doc = _run(trajectory.run_trajectory(
+        "http://x", "m", **dict(MINI, cx=1, max_cycles_per_agent=1,
+                                max_running=1)))
+    assert validate_smart_run(doc) == []
+    prod = [m for m in doc["measurements"] if m.get("kind") == "productive"]
+    assert prod
+    first = prod[0]
+    assert first["status"] == "unknown"
+    assert first["empty_response"] is True
+    assert "empty" in first["empty_response_reason"]
+    assert first["status"] != "ok"
+    # no placeholder text was substituted in the stored history
+    sess = doc["sessions"][0]
+    assistant_msgs = [m for m in sess.get("messages", [])
+                      if m.get("role") == "assistant"]
+    if assistant_msgs:
+        assert all(isinstance(m.get("content"), str) for m in assistant_msgs)

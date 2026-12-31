@@ -102,6 +102,8 @@ def test_mock_e2e_chain_plan_calibration_compact_abort_resume_validate(
     # 3. Compact smart-run with a simulated interrupt after two sessions.
     out = tmp_path / "smart-run.json"
     cp = tmp_path / "measurements.jsonl"
+    meta = tmp_path / "server-meta.json"
+    meta.write_text(json.dumps({"max_running": 2}))
     argv = [
         "smart-run", "--endpoint", base, "--model", "mock",
         "--stages", "1k", "2k", "--categories", "prose", "conv",
@@ -109,6 +111,7 @@ def test_mock_e2e_chain_plan_calibration_compact_abort_resume_validate(
         "--profile", str(COMPACT_PROFILE),
         "--binary-sha256", BINARY_SHA, "--pack-sha256", PACK_SHA,
         "--checkpoint", str(cp), "--out", str(out), "--no-update-check",
+        "--server-meta", str(meta),
     ]
     real_stream = growing.stream_chat
     state = {"calls": 0, "interrupt_at": 5, "prompt_ids": []}
@@ -148,6 +151,8 @@ def test_mock_e2e_chain_plan_calibration_compact_abort_resume_validate(
     assert doc["run"]["resumed"] is True
     assert doc["run"]["profile"] == "smart-compact"
     assert doc["run"]["calibration"]["estimate"]["status"] == "ok"
+    assert doc["server_meta"]["status"] == "supplied"
+    assert doc["server_adapter"]["max_running"] == 2
     assert [s["session_id"] for s in doc["sessions"]] == [
         "r1-prose", "r1-conv", "r2-conv", "r2-prose"]
     assert len(doc["cells"]) == 4
@@ -202,6 +207,8 @@ def test_resume_warmup_failure_is_fail_closed(server, tmp_path, monkeypatch):
     base = _mock_base(server)
     out = tmp_path / "smart-run.json"
     cp = tmp_path / "measurements.jsonl"
+    meta = tmp_path / "server-meta.json"
+    meta.write_text(json.dumps({"max_running": 2}))
     argv = [
         "smart-run", "--endpoint", base, "--model", "mock",
         "--stages", "1k", "2k", "--categories", "prose", "conv",
@@ -209,6 +216,7 @@ def test_resume_warmup_failure_is_fail_closed(server, tmp_path, monkeypatch):
         "--profile", str(COMPACT_PROFILE),
         "--binary-sha256", BINARY_SHA, "--pack-sha256", PACK_SHA,
         "--checkpoint", str(cp), "--out", str(out), "--no-update-check",
+        "--server-meta", str(meta),
     ]
     real_stream = growing.stream_chat
     state = {"calls": 0}

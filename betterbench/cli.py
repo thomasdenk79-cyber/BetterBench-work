@@ -475,15 +475,53 @@ def _load_server_meta(path):
     return data
 
 
-def _capacity_gate(args, target_concurrency: int, label: str) -> None:
-    """Fail-closed max-running >= C gate for every command path (B3 P0-3)."""
+def _server_meta_field(meta: dict | None, *, missing_reason: str) -> dict:
+    """Honest provenance entry for server_meta in report JSON outputs."""
+    if isinstance(meta, dict):
+        return {
+            "status": "supplied",
+            "available": True,
+            "source": "--server-meta",
+            "meta_schema": meta.get("meta_schema") or meta.get("schema"),
+            "max_running": meta.get("max_running"),
+            "reason": None,
+        }
+    return {"status": "unknown", "available": False, "reason": missing_reason}
+
+
+def _resolve_server_meta(args, target_concurrency: int, label: str, *,
+                         require_meta: bool | None = None,
+                         missing_reason: str | None = None) -> dict | None:
+    """Load --server-meta once and run the fail-closed max_running >= C gate.
+
+    A missing metadata file aborts before any measurement whenever a
+    concurrency stage/C>1 is planned (``require_meta`` defaults to
+    ``target_concurrency > 1``).  C1-only runs without a concurrency stage may
+    proceed without metadata; ``missing_reason`` documents that exception for
+    the honest ``server_meta`` block persisted in the output.
+    """
     meta_path = getattr(args, "server_meta", None)
+    target = int(target_concurrency)
+    require = (target > 1) if require_meta is None else bool(require_meta)
     if not meta_path:
-        return
+        if require:
+            issues = concurrency_gate_issues(None, target)
+            sys.exit(f"{label}: " + "; ".join(issues))
+        return None
     meta = _load_server_meta(meta_path)
-    issues = concurrency_gate_issues(meta, int(target_concurrency))
+    issues = concurrency_gate_issues(meta, target)
     if issues:
         sys.exit(f"{label}: " + "; ".join(issues))
+    return meta
+
+
+def _capacity_gate(args, target_concurrency: int, label: str, *,
+                   require_meta: bool | None = None,
+                   missing_reason: str | None = None) -> dict | None:
+    """Backward-compatible wrapper around :func:`_resolve_server_meta`."""
+    return _resolve_server_meta(args, target_concurrency, label,
+                                require_meta=require_meta,
+                                missing_reason=missing_reason)
 
 
 def cmd_run(args):
@@ -548,21 +586,22 @@ def cmd_run(args):
         print(f"{cfg.warmup} warmup + {cfg.runs_per_category} measured passes per category"
               f"{'  (quick mode — smoke check, not a publishable result)' if args.quick else ''}")
 
-    server_meta = {}
-    if getattr(args, "server_meta", None):
-        server_meta = _load_server_meta(args.server_meta)
-        targets = []
-        if cfg.run_concurrency:
-            targets = [int(x) for x in (cfg.concurrency_levels or [])
-                       if isinstance(x, (int, float)) and not isinstance(x, bool)]
-            if getattr(cfg, "auto_concurrency_scale", False):
-                targets += [int(x) for x in (cfg.concurrency_scale_levels or [])
-                            if isinstance(x, (int, float))
-                            and not isinstance(x, bool)]
-        gate_issues = concurrency_gate_issues(
-            server_meta, max(targets) if targets else 1)
-        if gate_issues:
-            sys.exit("; ".join(gate_issues))
+    targets = []
+    if cfg.run_concurrency:
+        targets = [int(x) for x in (cfg.concurrency_levels or [])
+                   if isinstance(x, (int, float)) and not isinstance(x, bool)]
+        if getattr(cfg, "auto_concurrency_scale", False):
+            targets += [int(x) for x in (cfg.concurrency_scale_levels or [])
+                        if isinstance(x, (int, float))
+                        and not isinstance(x, bool)]
+    target_concurrency = max(targets) if targets else 1
+    server_meta = _resolve_server_meta(
+        args, target_concurrency, "run",
+        require_meta=bool(cfg.run_concurrency),
+        missing_reason=("server metadata not supplied (--server-meta "
+                        "missing); C1-only run without a concurrency stage "
+                        "allowed (gate at C=1 trivially satisfied)"))
+    server_meta_dict = server_meta if isinstance(server_meta, dict) else {}
 
     results = {
         "schema": RESULTS_SCHEMA,
@@ -574,7 +613,14 @@ def cmd_run(args):
                             "notes": dict(args.note or [])},
                            command=getattr(args, "_argv", None),
                            warm_cold=derive_warm_cold(cfg)),
+        "server_meta": _server_meta_field(
+            server_meta,
+            missing_reason=("server metadata not supplied (--server-meta "
+                            "missing); C1-only run without a concurrency "
+                            "stage allowed (gate at C=1 trivially satisfied)")),
     }
+    if server_meta is not None:
+        results["server_adapter"] = server_meta
     if needs_corpus:
         results["env"]["fixture_order"] = list(corpus)
     results["env"]["corpus_hash"] = corpus_content_hash(
@@ -622,7 +668,7 @@ def cmd_run(args):
         print(f"output: {out}")
     else:
         run_dir, run_id, gpu_start = _open_default_run(
-            args, args.model, args.endpoint, server_meta=server_meta)
+            args, args.model, args.endpoint, server_meta=server_meta_dict)
         out = run_dir / "report.json"
 
     # Pre-flight liveness: /models first, origin /health as fallback, so a
@@ -709,7 +755,7 @@ def cmd_run(args):
                 _write_default_run(
                     run_dir, run_id, results, args=args, model=args.model,
                     endpoint=args.endpoint, markdown=md, html_text=None,
-                    server_meta=server_meta, gpu_start=gpu_start,
+                    server_meta=server_meta_dict, gpu_start=gpu_start,
                     gpu_end=gpu_end, status="partial", reason=reason,
                     power_groups=power_groups)
             except Exception as write_exc:
@@ -729,15 +775,13 @@ def cmd_run(args):
         "version": __version__, "revision": results["env"].get("revision"),
     }
     machine["tools"]["basalt_bench"] = (
-        server_meta.get("basalt_bench")
+        server_meta_dict.get("basalt_bench")
         or dict(args.note or []).get("basalt_bench")
-        or server_meta.get("basalt_bench_version")
+        or server_meta_dict.get("basalt_bench_version")
         or dict(args.note or []).get("basalt_bench_version")
         or "not supplied"
     )
     results["machine"] = machine
-    if server_meta:
-        results["server_adapter"] = server_meta
     if getattr(args, "engine_log", None):
         from .engine_metrics import load_engine_log
         parsed = load_engine_log(args.engine_log)
@@ -785,7 +829,7 @@ def cmd_run(args):
         _write_default_run(
             run_dir, run_id, results, args=args, model=args.model,
             endpoint=args.endpoint, markdown=md, html_text=html_text,
-            server_meta=server_meta, gpu_start=gpu_start, gpu_end=gpu_end,
+            server_meta=server_meta_dict, gpu_start=gpu_start, gpu_end=gpu_end,
             status="complete", power_groups=power_groups)
         print(md)
         return
@@ -843,7 +887,14 @@ def cmd_ab(args):
         "chat_template_kwargs": args.chat_template_kwargs,
     })
     _apply_client_gpu_pin(args, cfg)
-    _capacity_gate(args, 1, "ab")
+    ab_meta_missing_reason = (
+        "server metadata not supplied (--server-meta missing); C1-only A/B "
+        "run allowed (gate at C=1 trivially satisfied)")
+    server_meta = _resolve_server_meta(
+        args, 1, "ab", require_meta=False,
+        missing_reason=ab_meta_missing_reason)
+    server_meta_field = _server_meta_field(
+        server_meta, missing_reason=ab_meta_missing_reason)
     _validate_power_log(args)
     corpus = order_corpus(load_corpus(args.corpus, args.categories), cfg.category_order)
     # An A/B result that doesn't record which box, which GPU or which day it ran
@@ -896,7 +947,9 @@ def cmd_ab(args):
             reason = f"{type(measure_error).__name__}: {measure_error}"
             ab = {"schema": RESULTS_SCHEMA, "betterbench_version": __version__,
                   "corpus_version": CORPUS_VERSION, "config": cfg.as_dict(),
-                  "env": env, **ab}
+                  "env": env, "server_meta": server_meta_field, **ab}
+            if server_meta is not None:
+                ab["server_adapter"] = server_meta
             storage.apply_report_metadata(
                 ab, run_id=run_id, comment=args.comment,
                 baseline_ref=args.baseline_ref)
@@ -911,7 +964,7 @@ def cmd_ab(args):
                 _write_default_run(
                     run_dir, run_id, ab, args=args, model=args.model,
                     endpoint=[args.endpoint_a, args.endpoint_b], markdown=md,
-                    server_meta=None, gpu_start=gpu_start,
+                    server_meta=server_meta, gpu_start=gpu_start,
                     gpu_end=storage.capture_client_gpu_snapshot(gpu_indices=_client_gpu_indices(args)),
                     status="partial", reason=reason,
                     power_groups=ab_power_groups)
@@ -920,7 +973,9 @@ def cmd_ab(args):
         raise measure_error
     ab = {"schema": RESULTS_SCHEMA, "betterbench_version": __version__,
           "corpus_version": CORPUS_VERSION, "config": cfg.as_dict(),
-          "env": env, **ab}
+          "env": env, "server_meta": server_meta_field, **ab}
+    if server_meta is not None:
+        ab["server_adapter"] = server_meta
     ab["env"]["fixture_order"] = list(corpus)
     ab["env"]["corpus_hash"] = corpus_content_hash(corpus)
     ab["env"]["corpus_sources"] = [f"corpus:{c}" for c in corpus]
@@ -938,7 +993,7 @@ def cmd_ab(args):
         _write_default_run(
             run_dir, run_id, ab, args=args, model=args.model,
             endpoint=[args.endpoint_a, args.endpoint_b], markdown=md,
-            server_meta=None, gpu_start=gpu_start,
+            server_meta=server_meta, gpu_start=gpu_start,
             gpu_end=storage.capture_client_gpu_snapshot(gpu_indices=_client_gpu_indices(args)), status="complete",
             power_groups=ab_power_groups)
         print(md)
@@ -972,7 +1027,9 @@ def _simple_run_markdown(title: str, model: str, comment: str | None,
 
 def _write_partial_simple(run_dir: Path, run_id: str, payload: dict, *,
                           args, model: str, endpoint, title: str,
-                          reason: str, gpu_start: dict | None) -> None:
+                          reason: str, gpu_start: dict | None,
+                          server_meta: dict | None = None,
+                          server_meta_field: dict | None = None) -> None:
     """Best-effort partial report for smart-run/peer-run aborts."""
     try:
         storage.apply_report_metadata(
@@ -980,11 +1037,15 @@ def _write_partial_simple(run_dir: Path, run_id: str, payload: dict, *,
             baseline_ref=getattr(args, "baseline_ref", None))
         payload["status"] = "partial"
         payload["partial_reason"] = reason
+        if server_meta_field is not None:
+            payload["server_meta"] = server_meta_field
+        if server_meta is not None:
+            payload["server_adapter"] = server_meta
         md = _simple_run_markdown(title, model, getattr(args, "comment", None),
                                   "partial", reason)
         _write_default_run(
             run_dir, run_id, payload, args=args, model=model, endpoint=endpoint,
-            markdown=md, server_meta=None, gpu_start=gpu_start,
+            markdown=md, server_meta=server_meta, gpu_start=gpu_start,
             gpu_end=storage.capture_client_gpu_snapshot(gpu_indices=_client_gpu_indices(args)), status="partial",
             reason=reason)
     except Exception as write_exc:
@@ -1066,6 +1127,8 @@ def _cmd_smart_trajectory(args, cfg, key) -> None:
     from . import checkpoint as checkpoint_mod, growing, storage, trajectory
     from .smart_schema import validate_smart_run
     profile_path = _trajectory_profile_path(getattr(args, "trajectory", None))
+    traj_missing_reason = ("server metadata missing (--server-meta missing); "
+                           "trajectory requires max_running >= CX")
     meta_path = getattr(args, "server_meta", None)
     if not meta_path:
         sys.exit("smart-run trajectory: --server-meta with verified max_running "
@@ -1076,6 +1139,7 @@ def _cmd_smart_trajectory(args, cfg, key) -> None:
     gate_issues = concurrency_gate_issues(meta, cx)
     if gate_issues:
         sys.exit(f"smart-run trajectory (CX={cx}): " + "; ".join(gate_issues))
+    meta_field = _server_meta_field(meta, missing_reason=traj_missing_reason)
     max_running = int(meta["max_running"])
     run_dir = run_id = gpu_start = None
     if args.out:
@@ -1127,6 +1191,8 @@ def _cmd_smart_trajectory(args, cfg, key) -> None:
     finished_wall = time.time()
     power_groups = _smart_power_groups(doc, started_wall, finished_wall,
                                        wall_offset)
+    doc["server_meta"] = meta_field
+    doc["server_adapter"] = meta
     for issue in validate_smart_run(doc):
         print(f"warning: schema — {issue}")
     status = doc.get("status") or "complete"
@@ -1180,8 +1246,19 @@ def cmd_smart_run(args):
     stages = [parse_stage_tokens(s) for s in args.stages]
     cats = list(args.categories or CATEGORY_TASKS)
     profile_label, profile_obj = _load_profile_arg(args.profile)
-    _capacity_gate(args, max(1, int(getattr(args, "replicates", 1) or 1)),
-                   "smart-run")
+    smart_target_c = max(1, int(getattr(args, "replicates", 1) or 1))
+    smart_missing_reason = (
+        "server metadata not supplied (--server-meta missing); C1-only "
+        "smart-run (replicates=1) allowed (gate at C=1 trivially satisfied)"
+        if smart_target_c == 1 else
+        "server metadata missing (--server-meta missing); concurrency gate "
+        f"requires max_running >= {smart_target_c}")
+    server_meta = _resolve_server_meta(
+        args, smart_target_c, "smart-run",
+        require_meta=smart_target_c > 1,
+        missing_reason=smart_missing_reason)
+    server_meta_field = _server_meta_field(
+        server_meta, missing_reason=smart_missing_reason)
     fname = "calibration.json" if args.calibrate_only else "smart-run.json"
     run_dir = run_id = gpu_start = None
     if args.out:
@@ -1230,9 +1307,12 @@ def cmd_smart_run(args):
         if run_dir is not None:
             md = _simple_run_markdown("smart-run calibration", args.model,
                                       args.comment, "complete", None)
+            cal["server_meta"] = server_meta_field
+            if server_meta is not None:
+                cal["server_adapter"] = server_meta
             _write_default_run(
                 run_dir, run_id, cal, args=args, model=args.model,
-                endpoint=args.endpoint, markdown=md, server_meta=None,
+                endpoint=args.endpoint, markdown=md, server_meta=server_meta,
                 gpu_start=gpu_start, gpu_end=storage.capture_client_gpu_snapshot(gpu_indices=_client_gpu_indices(args)),
                 status="complete", power_groups=cal_power_groups)
             print(md)
@@ -1240,6 +1320,9 @@ def cmd_smart_run(args):
         storage.apply_report_metadata(
             cal, run_id=None, comment=getattr(args, "comment", None),
             baseline_ref=getattr(args, "baseline_ref", None))
+        cal["server_meta"] = server_meta_field
+        if server_meta is not None:
+            cal["server_adapter"] = server_meta
         _attach_power(cal, args, cal_power_groups)
         try:
             _write_out_power_log(out, args)
@@ -1260,7 +1343,8 @@ def cmd_smart_run(args):
             _write_partial_simple(
                 run_dir, run_id, {"calibration": cal}, args=args,
                 model=args.model, endpoint=args.endpoint, title="smart-run",
-                reason="; ".join(timeout_issues), gpu_start=gpu_start)
+                reason="; ".join(timeout_issues), gpu_start=gpu_start,
+                server_meta=server_meta, server_meta_field=server_meta_field)
         sys.exit("; ".join(timeout_issues))
     if args.max_minutes is not None:
         budget_issues = calibrate.check_max_minutes(estimate, args.max_minutes)
@@ -1269,7 +1353,8 @@ def cmd_smart_run(args):
                 _write_partial_simple(
                     run_dir, run_id, {"calibration": cal}, args=args,
                     model=args.model, endpoint=args.endpoint, title="smart-run",
-                    reason="; ".join(budget_issues), gpu_start=gpu_start)
+                    reason="; ".join(budget_issues), gpu_start=gpu_start,
+                    server_meta=server_meta, server_meta_field=server_meta_field)
             sys.exit("; ".join(budget_issues))
     try:
         smart_started_wall = time.time()
@@ -1298,12 +1383,16 @@ def cmd_smart_run(args):
             _write_partial_simple(
                 run_dir, run_id, {"calibration": cal}, args=args,
                 model=args.model, endpoint=args.endpoint, title="smart-run",
-                reason=str(e), gpu_start=gpu_start)
+                reason=str(e), gpu_start=gpu_start,
+                server_meta=server_meta, server_meta_field=server_meta_field)
         sys.exit(str(e))
     smart_finished_wall = time.time()
     smart_power_groups = _smart_power_groups(
         doc, smart_started_wall, smart_finished_wall, wall_offset)
     doc["run"]["calibration"] = cal
+    doc["server_meta"] = server_meta_field
+    if server_meta is not None:
+        doc["server_adapter"] = server_meta
     for issue in validate_smart_run(doc):
         print(f"warning: schema — {issue}")
     if run_dir is not None:
@@ -1316,7 +1405,7 @@ def cmd_smart_run(args):
         doc["partial_reason"] = None
         _write_default_run(
             run_dir, run_id, doc, args=args, model=args.model,
-            endpoint=args.endpoint, markdown=md, server_meta=None,
+            endpoint=args.endpoint, markdown=md, server_meta=server_meta,
             gpu_start=gpu_start, gpu_end=storage.capture_client_gpu_snapshot(gpu_indices=_client_gpu_indices(args)),
             status="complete", power_groups=smart_power_groups)
         print(md)
@@ -1411,7 +1500,19 @@ def cmd_peer_run(args):
     from .peer_load import normalize_targets, run_peer_load, validate_peer_load
     cfg = Config.load(args.config)
     _apply_client_gpu_pin(args, cfg)
-    _capacity_gate(args, int(args.client_count), "peer-run")
+    peer_target_c = int(args.client_count)
+    peer_missing_reason = (
+        "server metadata not supplied (--server-meta missing); C1-only peer "
+        "run (client_count=1) allowed (gate at C=1 trivially satisfied)"
+        if peer_target_c == 1 else
+        "server metadata missing (--server-meta missing); concurrency gate "
+        f"requires max_running >= {peer_target_c}")
+    server_meta = _resolve_server_meta(
+        args, peer_target_c, "peer-run",
+        require_meta=peer_target_c > 1,
+        missing_reason=peer_missing_reason)
+    server_meta_field = _server_meta_field(
+        server_meta, missing_reason=peer_missing_reason)
     _validate_power_log(args)
     key = _api_key(args.api_key)
     try:
@@ -1455,7 +1556,8 @@ def cmd_peer_run(args):
             _write_partial_simple(
                 run_dir, run_id, {}, args=args, model="peer-run",
                 endpoint=args.targets, title="peer-run",
-                reason=str(e), gpu_start=gpu_start)
+                reason=str(e), gpu_start=gpu_start,
+                server_meta=server_meta, server_meta_field=server_meta_field)
         sys.exit(f"peer-run: {e}")
     peer_finished_wall = time.time()
     peer_power_groups = {
@@ -1467,6 +1569,9 @@ def cmd_peer_run(args):
     }
     for issue in validate_peer_load(doc):
         print(f"warning: peer-load — {issue}")
+    doc["server_meta"] = server_meta_field
+    if server_meta is not None:
+        doc["server_adapter"] = server_meta
     if run_dir is not None:
         md = _simple_run_markdown("peer-run", str(args.arm), args.comment,
                                   "complete", None)
@@ -1477,7 +1582,7 @@ def cmd_peer_run(args):
         doc["partial_reason"] = None
         _write_default_run(
             run_dir, run_id, doc, args=args, model=str(args.arm),
-            endpoint=args.targets, markdown=md, server_meta=None,
+            endpoint=args.targets, markdown=md, server_meta=server_meta,
             gpu_start=gpu_start, gpu_end=storage.capture_client_gpu_snapshot(gpu_indices=_client_gpu_indices(args)),
             status="complete", power_groups=peer_power_groups)
         print(md)

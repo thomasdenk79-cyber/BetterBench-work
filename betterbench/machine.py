@@ -375,9 +375,25 @@ def server_block(notes: dict | None = None,
 
     # Convenience flat map for report/formatter consumers.
     server_flat = {k: v["value"] for k, v in server_values.items()}
+    meta_supplied = bool(server_meta)
+    if meta_supplied:
+        meta_status = "supplied"
+        meta_reason = None
+    elif synthetic_rejected:
+        meta_status = "unknown"
+        meta_reason = ("server metadata rejected: synthetic fixture metadata "
+                       "(--server-meta)")
+    else:
+        meta_status = "unknown"
+        meta_reason = ("server metadata not supplied (--server-meta missing); "
+                       "only C1-only runs without a concurrency stage may "
+                       "proceed without it, with all server fields honestly "
+                       "not supplied")
     return {
         "source": "server_adapter",
-        "meta_supplied": bool(server_meta),
+        "meta_supplied": meta_supplied,
+        "meta_status": meta_status,
+        "meta_reason": meta_reason,
         "synthetic_rejected": synthetic_rejected,
         "meta_schema": (server_meta.get("meta_schema")
                         or server_meta.get("schema")),
@@ -395,12 +411,14 @@ def concurrency_gate_issues(server_meta: dict | None,
 
     ``Concurrency`` needs an explicit verified capacity: a missing/None
     ``max_running`` (or missing metadata object) is fail-closed with a reason.
-    The CLI only invokes the gate when metadata was explicitly supplied, so
-    legacy runs without ``--server-meta`` are unchanged.
+    Every CLI path invokes this gate; C1-only runs without a concurrency stage
+    are the only documented exception and persist an honest unknown metadata
+    block instead of silently omitting it.
     """
     if not isinstance(server_meta, dict) or target_concurrency is None:
-        return ["config gate: server metadata missing; refusing to assume "
-                f"capacity for target concurrency {target_concurrency}"]
+        return ["config gate: server metadata missing (--server-meta missing); "
+                f"refusing to assume capacity for target concurrency "
+                f"{target_concurrency}"]
     if "max_running" not in server_meta or server_meta.get("max_running") is None:
         return ["config gate: max_running not supplied; refusing to assume "
                 f"capacity for target concurrency {int(target_concurrency)}"]
