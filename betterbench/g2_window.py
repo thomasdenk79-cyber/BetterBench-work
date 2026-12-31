@@ -168,11 +168,13 @@ start_power_logger() {
   mkdir -p "$OUT_ROOT/$cell" || return 1
   POWER_LOG_LOCAL="$OUT_ROOT/$cell/$POWER_LOG_NAME"
   : > "$POWER_LOG_LOCAL" || return 1
+  # Capture all guest GPUs (no single-GPU -i filter) so the parser keeps one
+  # 1-Hz power series per GPU-UUID instead of only the pinned target GPU.
   if [ "$G2_LOCAL_GUEST" = "1" ] || [ -z "$TARGET_HOST" ]; then
-    setsid nvidia-smi -i "$GPU_INDEX" --query-gpu=timestamp,index,uuid,utilization.gpu,clocks.sm,power.draw,temperature.gpu,memory.used --format=csv,noheader,nounits -l 1 >> "$POWER_LOG_LOCAL" 2>&1 &
+    setsid nvidia-smi --query-gpu=timestamp,index,uuid,utilization.gpu,clocks.sm,power.draw,temperature.gpu,memory.used --format=csv,noheader,nounits -l 1 >> "$POWER_LOG_LOCAL" 2>&1 &
   else
     setsid ssh -o BatchMode=yes -o ConnectTimeout=8 "$TARGET_HOST" \
-      "nvidia-smi -i $GPU_INDEX --query-gpu=timestamp,index,uuid,utilization.gpu,clocks.sm,power.draw,temperature.gpu,memory.used --format=csv,noheader,nounits -l 1" \
+      "nvidia-smi --query-gpu=timestamp,index,uuid,utilization.gpu,clocks.sm,power.draw,temperature.gpu,memory.used --format=csv,noheader,nounits -l 1" \
       >> "$POWER_LOG_LOCAL" 2>&1 &
   fi
   POWER_PID_LOCAL=$!

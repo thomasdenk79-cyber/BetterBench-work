@@ -268,3 +268,97 @@ def test_pack_guard_ok_on_ext4_with_matching_sha(tmp_path):
     calls = log.read_text()
     assert "findmnt" in calls and "sha256sum" in calls
     assert "systemctl stop" not in calls and "systemctl start" not in calls
+
+
+def test_power_logger_dual_gpu_capture_keeps_series_and_480j_report(tmp_path):
+    """Synthetic dual-GPU capture (400 W UUID-A + 80 W UUID-B x 1 s).
+
+    Runs the real generated window logger function against a fake nvidia-smi
+    that emits both GPUs per timestamp (and fails if a single-GPU -i filter
+    is passed), then feeds the captured file through the production parser
+    and report attachment path.
+    """
+    from types import SimpleNamespace
+
+    from betterbench import cli, power
+
+    _, script = _emit(tmp_path)
+    text = script.read_text()
+    logger_lines = [ln for ln in text.splitlines()
+                    if "nvidia-smi --query-gpu=timestamp,index,uuid" in ln]
+    assert logger_lines
+    assert all(" -i " not in ln for ln in logger_lines)
+
+    prefix = text.split('if [ "${1:-}" = "--dry-run" ]; then')[0]
+    prefix_path = tmp_path / "window-prefix.sh"
+    prefix_path.write_text(prefix)
+
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    nvidia = fake_bin / "nvidia-smi"
+    nvidia.write_text('''#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$FAKE_NVIDIA_LOG"
+case " $* " in
+  *" -i "*) echo "unexpected single-GPU -i filter: $*" >&2; exit 9 ;;
+esac
+cat <<'ROWS'
+2026-12-31T12:00:00Z, 0, GPU-AAAAAAAA-0000-0000-0000-000000000001, 95, 1800, 400.0, 60, 9000
+2026-12-31T12:00:00Z, 1, GPU-BBBBBBBB-0000-0000-0000-000000000002, 40, 900, 80.0, 55, 4000
+2026-12-31T12:00:01Z, 0, GPU-AAAAAAAA-0000-0000-0000-000000000001, 95, 1800, 400.0, 60, 9000
+2026-12-31T12:00:01Z, 1, GPU-BBBBBBBB-0000-0000-0000-000000000002, 40, 900, 80.0, 55, 4000
+ROWS
+sleep 30
+''')
+    nvidia.chmod(0o755)
+
+    out_root = tmp_path / "out"
+    nvidia_log = tmp_path / "nvidia-args.log"
+    env = os.environ.copy()
+    env.update({
+        "PATH": f"{fake_bin}:{env['PATH']}",
+        "G2_LOCAL_GUEST": "1",
+        "G2_OUT_ROOT": str(out_root),
+        "FAKE_NVIDIA_LOG": str(nvidia_log),
+    })
+    proc = subprocess.run(
+        ["bash", "-c", '. "$1"; start_power_logger dual-cell && '
+                      'stop_power_logger', "bash", str(prefix_path)],
+        cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    args_called = nvidia_log.read_text()
+    assert " -i " not in f" {args_called} "
+    assert "timestamp,index,uuid" in args_called
+
+    captured = [p for p in (out_root / "dual-cell").iterdir()
+                if p.is_file()]
+    assert len(captured) == 1
+    csv_text = captured[0].read_text()
+    assert len(csv_text.strip().splitlines()) == 4
+
+    series = power.parse_power_csv(csv_text)
+    assert series["available"] is True
+    assert series["gpu_count"] == 2
+    uuid_a = "GPU-AAAAAAAA-0000-0000-0000-000000000001"
+    uuid_b = "GPU-BBBBBBBB-0000-0000-0000-000000000002"
+    assert set(series["gpus"]) == {uuid_a, uuid_b}
+    assert series["gpus"][uuid_a]["n"] == 2
+    assert series["gpus"][uuid_b]["n"] == 2
+    assert series["gpus"][uuid_a]["mean_w"] == 400.0
+    assert series["gpus"][uuid_b]["mean_w"] == 80.0
+    assert [s["power_w"] for s in series["gpus"][uuid_a]["samples"]] == [
+        400.0, 400.0]
+    assert [s["power_w"] for s in series["gpus"][uuid_b]["samples"]] == [
+        80.0, 80.0]
+
+    report: dict = {}
+    args = SimpleNamespace(power_log=str(captured[0]), note=None)
+    t0 = series["t0_epoch_s"]
+    cli._attach_power(report, args, {
+        "total": {"start": t0, "end": t0 + 1.0,
+                  "tokens": None, "token_basis": None},
+    })
+    total = report["power_energy"]["total"]
+    assert total["per_gpu"][uuid_a]["energy_j"] == 400.0
+    assert total["per_gpu"][uuid_b]["energy_j"] == 80.0
+    assert total["energy_j"] == 480.0
+    assert total["all_gpus_covered"] is True
