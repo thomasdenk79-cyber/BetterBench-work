@@ -648,6 +648,13 @@ def _finalize(res: RunResult, tl: _Timeline, t0: float, t_end: float,
         res.ok = True
         res.terminal_status = ("length"
                                if res.finish_reason == "length" else "ok")
+    if issues:
+        # Validation issues are run-gate failures, not advisory warnings:
+        # invalid evidence must not enter the successful population.
+        res.ok = False
+        if res.terminal_status in ("ok", "length"):
+            res.terminal_status = "protocol_error"
+        res.error = res.error or ("validation issue(s): " + ", ".join(issues))
     res.completed = res.terminal_status == "ok"
     res.partial = (res.terminal_status not in ("ok", "length")
                    and (bool(chunk_times) or res.completion_tokens is not None))

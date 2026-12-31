@@ -66,7 +66,9 @@ def test_finalize_invalid_or_missing_counts_never_promote_chunks():
         tl = _timeline(5)
         res = _finalize(RunResult(ok=False), tl, tl.times[0], tl.times[-1],
                         {"completion_tokens": bad})
-        assert res.ok
+        assert not res.ok
+        assert res.terminal_status == "protocol_error"
+        assert "completion_tokens_invalid" in (res.error or "")
         assert res.completion_tokens is None
         assert res.decode_tps is None
         assert res.total_tps is None
@@ -108,6 +110,7 @@ def test_first_bundle_incremental_rate_and_unknown_bundle():
     for bad in (True, -1, 0):
         r = _finalize(RunResult(ok=False), tl, tl.times[0], tl.times[-1],
                       {"completion_tokens": 10}, first_bundle_tokens=bad)
+        assert not r.ok and r.terminal_status == "protocol_error"
         assert r.first_bundle_tokens is None
         assert r.incremental_decode_tps is None
         assert "first_bundle_tokens_invalid" in r.validation_issues
@@ -118,11 +121,13 @@ def test_channel_token_counts_validated_and_contradictions_flagged():
     bad = _finalize(RunResult(ok=False), tl, tl.times[0], tl.times[-1], {
         "completion_tokens": 10,
         "completion_tokens_details": {"reasoning_tokens": 12}})
+    assert not bad.ok and bad.terminal_status == "protocol_error"
     assert bad.reasoning_tokens is None and bad.answer_tokens is None
     assert "reasoning_tokens_invalid" in bad.validation_issues
     good = _finalize(RunResult(ok=False), tl, tl.times[0], tl.times[-1], {
         "completion_tokens": 10,
         "completion_tokens_details": {"reasoning_tokens": 4}})
+    assert good.ok and good.validation_issues == []
     assert good.reasoning_tokens == 4 and good.answer_tokens == 6
     assert good.channel_counts["reasoning_tokens"] == 4
     assert good.channel_counts["answer_tokens"] == 6
