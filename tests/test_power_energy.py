@@ -54,6 +54,23 @@ def test_parse_power_csv_unparseable_is_honest_unavailable():
     assert "no parseable" in series["reason"]
 
 
+def test_energy_windows_unavailable_gap_fields_are_zero_and_none():
+    """eea9672 unavailable semantics: no samples => zero gap overlap, no note."""
+    series = power.parse_power_csv("W,12.3\nW,14.5\n")
+    assert series["available"] is False
+    assert series["samples"] == []
+    result = power.energy_windows(series, {
+        "prefill": {"start": 1.0, "end": 2.0, "tokens": 10},
+    })
+    phase = result["prefill"]
+    assert phase["gap_s"] == 0.0
+    assert phase["gap_detected"] is False
+    assert phase["gap_coverage_note"] is None
+    assert phase["energy_j"] is None
+    assert phase["all_gpus_covered"] is None
+    assert phase["reason"] == series["reason"]
+
+
 def test_rectangular_curve_energy_exact_and_per_token():
     samples = [(1000.0, 200.0), (1010.0, 200.0)]
     energy = power.integrate_energy_j(samples, 1000.0, 1010.0)
