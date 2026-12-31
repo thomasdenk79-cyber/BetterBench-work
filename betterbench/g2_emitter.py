@@ -176,6 +176,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--binary-sha256", default=None)
     p.add_argument("--pack-sha256", default=None)
     p.add_argument("--binary-path", default=None)
+    p.add_argument("--pack-path", default=DEFAULT_PACK_PATH)
     p.add_argument("--owner-decision", default="OPEN", choices=("OPEN", "A", "B"))
     p.add_argument("--engine-flag", action="append", default=None,
                    help="engine flag token (defaults to planned flags)")
@@ -196,7 +197,8 @@ def main(argv: list[str] | None = None) -> int:
         client_gpu_index=args.client_gpu_index,
         prod_binary_path=args.prod_binary_path,
         prod_binary_sha256=args.prod_binary_sha256,
-        window_script_path=args.window_script_path)
+        window_script_path=args.window_script_path,
+        pack_path=args.pack_path)
     print(json.dumps({"out": args.out, "p7": manifest["p7"],
                       "cells": [c["cell"] for c in manifest["cells"]]},
                      indent=2, ensure_ascii=False))

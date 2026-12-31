@@ -1,12 +1,13 @@
 """G2 M0 emitter: cells, configs, comments, P7 parameters and pins."""
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
-from betterbench.g2_emitter import build_manifest, write_emission
+from betterbench.g2_emitter import build_manifest, main, write_emission
 from betterbench.g2_spec import (
-    DECODE_CATEGORIES, P7Selection, PASS_RUNS, PREFILL_DEPTHS,
+    DECODE_CATEGORIES, DEFAULT_PACK_PATH, P7Selection, PASS_RUNS, PREFILL_DEPTHS,
     REQUIRED_TIMING_KEYS, SERVER_COLD_MESSAGE, build_comment,
     build_pass_config, build_zero_run_config,
 )
@@ -113,3 +114,46 @@ def test_write_emission_creates_configs_comments_and_manifest(tmp_path):
     assert pins["gpu_uuid"].startswith("GPU-")
     assert pins["health_url"].endswith(":8082/health")
     assert pins["preflight_script"].endswith("window-preflight.sh")
+
+
+def test_cli_pack_path_matches_api_ext4_emission(tmp_path):
+    ext4_pack = "/srv/pack-ext4/qwen4-test/model.basalt"
+    binary_sha = "d087ee01b82e7401c2395cd1df32add66d5318daa4a641138d519d1e9958a4af"
+    pack_sha = "e8b3afdd3494e4b6230fe15e627bda6fdac972787de7110701f55f3fce307052"
+    binary_path = "/srv/llm-tools/basalt-qwen4-ada/bin/basalt"
+    cli_out, api_out = tmp_path / "cli", tmp_path / "api"
+    rc = main([
+        "--out", str(cli_out), "--owner-decision", "A",
+        "--binary-sha256", binary_sha, "--pack-sha256", pack_sha,
+        "--binary-path", binary_path,
+        "--prod-binary-path", binary_path,
+        "--prod-binary-sha256", binary_sha,
+        "--pack-path", ext4_pack, "--commit", "4a5f7b6",
+    ])
+    assert rc == 0
+    p7 = P7Selection(
+        owner_decision="A", binary_sha256=binary_sha, pack_sha256=pack_sha,
+        binary_path=binary_path)
+    write_emission(
+        api_out, p7=p7, commit="4a5f7b6", pack_path=ext4_pack,
+        prod_binary_path=binary_path, prod_binary_sha256=binary_sha)
+    for name in ("g2-m0-window.sh", "g2-plan-manifest.json",
+                 "m0-g2-evidence.json", "m0-g2-evidence-zero.json",
+                 "comments.txt"):
+        assert (cli_out / name).read_bytes() == (api_out / name).read_bytes(), name
+    script_sha = hashlib.sha256(
+        (cli_out / "g2-m0-window.sh").read_bytes()).hexdigest()
+    manifest_sha = hashlib.sha256(
+        (cli_out / "g2-plan-manifest.json").read_bytes()).hexdigest()
+    assert script_sha == (
+        "c456570d172ddabe9d80bd79528ae29c794189e706d4d98d3b00dad7962642b8")
+    assert manifest_sha == (
+        "76e36e16e41eb834fc0efd2bc4c7f1a607b2f32dd408162c05b33e6679895510")
+    assert json.loads((cli_out / "g2-plan-manifest.json").read_text())[
+        "pins"]["pack_path"] == ext4_pack
+
+
+def test_cli_pack_path_default_is_unchanged(tmp_path):
+    assert main(["--out", str(tmp_path)]) == 0
+    manifest = json.loads((tmp_path / "g2-plan-manifest.json").read_text())
+    assert manifest["pins"]["pack_path"] == DEFAULT_PACK_PATH
