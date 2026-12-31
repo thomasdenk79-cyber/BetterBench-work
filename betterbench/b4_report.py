@@ -727,7 +727,7 @@ def render_run_overview_html(model: dict) -> str:
     if len(conc) > 1:
         chart = render_concurrency_svg(
             [{"label": str(ov.get("model") or "Lauf"), "concurrency": conc}],
-            height=190)
+            height=172, ytick_count=3)
         c1_rows = "".join(
             f"<tr><td>C{_esc(lv)}</td><td class=\"num\">"
             f"{_esc(_fmt_num(val, 1))}</td></tr>"
@@ -1547,7 +1547,8 @@ def _concurrency_points(rec: dict) -> list[tuple[float, float]]:
 
 
 def render_concurrency_svg(records: list[dict], *,
-                           width: int = 860, height: int = 250) -> str:
+                           width: int = 860, height: int = 250,
+                           ytick_count: int = 4) -> str:
     series = []
     all_x = []
     all_y = []
@@ -1569,7 +1570,7 @@ def render_concurrency_svg(records: list[dict], *,
     parts, sx, sy = _svg_axes(width, height, pad, xr, yr,
                               "Parallelität Cx (C1..CX)", "Aggregat tok/s",
                               xtick_values=level_vals, xtick_labels=level_labels,
-                              ytick_count=4)
+                              ytick_count=ytick_count)
     legend = []
     for idx, (name, pts) in enumerate(series):
         color = _COLORS[idx % len(_COLORS)]
