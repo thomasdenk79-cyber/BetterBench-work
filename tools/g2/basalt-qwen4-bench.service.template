@@ -1,0 +1,39 @@
+# G2 M0 Bench-Serve systemd unit template - NOT installed/deployed by this repo.
+# Installation is a separate owner-approved window step (see report); render
+# the @PLACEHOLDER@ values from the P7 binary/pack decision and V6 manifest.
+# One blocking ExecStartPost emits the fresh server-adapter/1 meta; there is
+# no separate meta service (Amendment A1).
+[Unit]
+Description=BetterBench G2 M0 Qwen4 bench serve on Ada GPU1 (port 8082)
+After=network-online.target basalt-hy41.service
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=z000g9hu
+Group=z000g9hu
+RuntimeDirectory=basalt-qwen4-bench
+RuntimeDirectoryMode=0755
+WorkingDirectory=/srv/llm-tools/basalt-qwen4-ada
+Environment=CUDA_DEVICE_ORDER=PCI_BUS_ID
+Environment=LD_LIBRARY_PATH=/opt/cuda/lib64:/usr/lib/x86_64-linux-gnu
+Environment=QWEN_GPU_INDEX=1
+EnvironmentFile=-/run/basalt-qwen4-bench/env
+ExecStartPre=+/bin/sh -c 'sync; echo 3 > /proc/sys/vm/drop_caches'
+ExecStartPre=/usr/local/sbin/p16-qwen4-vm-preflight
+ExecStartPre=@ENGINE_BIN@ doctor @PACK_PATH@ --json --gpu 1 --max-context 1048576 --max-running 1 --max-queue 2 --ple-io ram --host 192.168.250.100 --port 8082 --python /srv/llm-tools/basalt-qwen4-ada/.venv/bin/python
+ExecStartPre=/bin/rm -f /run/basalt-qwen4-bench/server-meta.json
+ExecStart=/srv/llm-tools/basalt-qwen4-ada/.venv/bin/python -m serve.server --engine-bin @ENGINE_BIN@ --model @PACK_PATH@ --alias qwen4-bench --host 192.168.250.100 --port 8082 --gpu ${QWEN_GPU_INDEX} --kv int8 --kv-pool on --max-context 1048576 --max-running 1 --max-queue 2 --expert-cache auto --ple-io ram --spec 8 --pool-workers 8 --prompt-cache 0 --prompt-cache-root 0 --conversation-cache-mib 0 --conversation-cache-disk-mib 0 --vram-reserve-mib 0
+ExecStartPost=/srv/llm-tools/betterbench-benchserve/emit_server_meta.py --unit basalt-qwen4-bench.service --log /var/log/basalt/qwen4-bench.log --endpoint http://192.168.250.100:8082 --alias qwen4-bench --out /run/basalt-qwen4-bench/server-meta.json --max-wait 900 --binary-path @ENGINE_BIN@ --binary-sha256 @BINARY_SHA256@ --binary-version @BINARY_VERSION@ --build-commit @BUILD_COMMIT@ --pack-path @PACK_PATH@ --pack-sha256 @PACK_SHA256@ --quant NVFP4 --kv int8 --gpu-index 1 --cell-id @CELL_ID@ --arm @ARM@
+TimeoutStartSec=1200
+TimeoutStopSec=180
+Restart=no
+OOMPolicy=stop
+StandardOutput=append:/var/log/basalt/qwen4-bench.log
+StandardError=append:/var/log/basalt/qwen4-bench.log
+LimitNOFILE=1048576
+LimitMEMLOCK=infinity
+
+[Install]
+WantedBy=multi-user.target
