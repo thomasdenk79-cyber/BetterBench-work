@@ -69,6 +69,8 @@ class P7Selection:
     binary_sha256: str | None = None
     pack_sha256: str | None = None
     binary_path: str | None = None
+    binary_version: str | None = None
+    build_commit: str | None = None
     engine_flags: tuple[str, ...] = DEFAULT_ENGINE_FLAGS
     owner_decision: str = "OPEN"       # OPEN | A | B
 
@@ -88,6 +90,8 @@ class P7Selection:
                      "Konfigurationsparameter."),
             "binary_sha256": self.binary_sha256,
             "binary_path": self.binary_path,
+            "binary_version": self.binary_version,
+            "build_commit": self.build_commit,
             "pack_sha256": self.pack_sha256,
             "engine_flags": list(self.engine_flags),
         }

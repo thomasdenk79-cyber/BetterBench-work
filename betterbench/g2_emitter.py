@@ -128,6 +128,8 @@ def build_manifest(*, p7: P7Selection | None = None,
             "bench_port": bench_port,
             "binary_path": p7.binary_path,
             "binary_sha256": p7.binary_sha256,
+            "binary_version": p7.binary_version,
+            "build_commit": p7.build_commit,
             "pack_sha256": p7.pack_sha256,
             "prod_binary_path": prod_binary_path,
             "prod_binary_sha256": prod_binary_sha256,
@@ -176,6 +178,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--binary-sha256", default=None)
     p.add_argument("--pack-sha256", default=None)
     p.add_argument("--binary-path", default=None)
+    p.add_argument("--binary-version", default=None)
+    p.add_argument("--build-commit", default=None)
     p.add_argument("--pack-path", default=DEFAULT_PACK_PATH)
     p.add_argument("--owner-decision", default="OPEN", choices=("OPEN", "A", "B"))
     p.add_argument("--engine-flag", action="append", default=None,
@@ -190,7 +194,8 @@ def main(argv: list[str] | None = None) -> int:
     flags = tuple(args.engine_flag) if args.engine_flag else DEFAULT_ENGINE_FLAGS
     p7 = P7Selection(
         binary_sha256=args.binary_sha256, pack_sha256=args.pack_sha256,
-        binary_path=args.binary_path, engine_flags=flags,
+        binary_path=args.binary_path, binary_version=args.binary_version,
+        build_commit=args.build_commit, engine_flags=flags,
         owner_decision=args.owner_decision)
     manifest = write_emission(
         args.out, p7=p7, endpoint=args.endpoint, commit=args.commit,

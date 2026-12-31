@@ -148,7 +148,7 @@ def test_cli_pack_path_matches_api_ext4_emission(tmp_path):
     assert script_sha == (
         "95b1419354ee05e5e7318082f37ec8e2c6f3d8ef1d3148d5f17c81d66a11e674")
     assert manifest_sha == (
-        "76e36e16e41eb834fc0efd2bc4c7f1a607b2f32dd408162c05b33e6679895510")
+        "465dbca5e54ed80e24963633b3e2ecc67b13bdb0891f8b2c02167b463a62b3d1")
     assert json.loads((cli_out / "g2-plan-manifest.json").read_text())[
         "pins"]["pack_path"] == ext4_pack
 

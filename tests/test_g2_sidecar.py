@@ -324,7 +324,15 @@ def test_render_sidecar_unit_quotes_version_and_removes_all_placeholders(tmp_pat
         "PACK_PATH": "/srv/pack-ext4/qwen4-test/model.basalt",
         "PACK_SHA256": PACK_SHA,
     }
-    text = render_sidecar_unit(values)
+    pins = {
+        "binary_path": values["ENGINE_BIN"],
+        "binary_sha256": values["BINARY_SHA256"],
+        "binary_version": values["BINARY_VERSION"],
+        "build_commit": values["BUILD_COMMIT"],
+        "pack_path": values["PACK_PATH"],
+        "pack_sha256": values["PACK_SHA256"],
+    }
+    text = render_sidecar_unit(values, pins=pins)
     assert not re.search(r"@[A-Z0-9_]+@", text)
     line = next(l for l in text.splitlines() if l.startswith("ExecStartPost="))
     assert "--binary-version 'v0.10.0 (728e697488-dirty)'" in line
@@ -346,8 +354,49 @@ def test_render_sidecar_unit_quotes_version_and_removes_all_placeholders(tmp_pat
     bad = tmp_path / "bad.service"
     bad.write_text(UNIT_TEMPLATE.read_text() + "\nX=@UNKNOWN@\n", encoding="utf-8")
     try:
-        render_sidecar_unit(values, template_path=bad)
+        render_sidecar_unit(values, pins=pins, template_path=bad)
     except ValueError as exc:
         assert "@UNKNOWN@" in str(exc)
     else:
         raise AssertionError("unrendered placeholder was not rejected")
+
+
+def test_render_sidecar_unit_fails_closed_on_missing_or_mismatched_manifest_pin():
+    from betterbench.g2_emitter import build_manifest
+    from betterbench.g2_spec import P7Selection
+
+    p7 = P7Selection(
+        owner_decision="A", binary_sha256=BIN_SHA, pack_sha256=PACK_SHA,
+        binary_path="/srv/llm-tools/basalt-qwen4-ada/bin/basalt",
+        binary_version="v0.10.0 (728e697488-dirty)",
+        build_commit="728e697488")
+    pins = build_manifest(p7=p7)["pins"]
+    assert pins["binary_version"] == "v0.10.0 (728e697488-dirty)"
+    assert pins["build_commit"] == "728e697488"
+    values = {
+        "ENGINE_BIN": pins["binary_path"],
+        "BINARY_SHA256": pins["binary_sha256"],
+        "BINARY_VERSION": pins["binary_version"],
+        "BUILD_COMMIT": pins["build_commit"],
+        "PACK_PATH": pins["pack_path"],
+        "PACK_SHA256": pins["pack_sha256"],
+    }
+    text = render_sidecar_unit(values, pins=pins)
+    assert "--binary-version 'v0.10.0 (728e697488-dirty)'" in text
+    for key, bad in (("BINARY_VERSION", "v0.11.0 (deadbeef-dirty)"),
+                     ("BUILD_COMMIT", "deadbeef")):
+        try:
+            render_sidecar_unit({**values, key: bad}, pins=pins)
+        except ValueError as exc:
+            assert key in str(exc)
+        else:
+            raise AssertionError(f"mismatching {key} was not rejected")
+    for pin_key in ("binary_version", "build_commit"):
+        open_pins = dict(pins)
+        open_pins[pin_key] = None
+        try:
+            render_sidecar_unit(values, pins=open_pins)
+        except ValueError as exc:
+            assert pin_key in str(exc)
+        else:
+            raise AssertionError(f"missing pin {pin_key} was not rejected")

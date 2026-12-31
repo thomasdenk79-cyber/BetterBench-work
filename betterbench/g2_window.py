@@ -497,15 +497,39 @@ _COMMIT_RE = re.compile(r"[0-9a-fA-F]{7,40}")
 _SHA256_RE = re.compile(r"[0-9a-f]{64}")
 
 
-def render_sidecar_unit(values: dict[str, str], *,
+def render_sidecar_unit(values: dict[str, str], *, pins: dict[str, Any],
                         template_path: Path | str | None = None) -> str:
     """Render the G2 sidecar unit template with shell-safe quoting.
 
     Every substituted value is passed through ``shlex.quote`` so values with
     spaces or parentheses (e.g. ``v0.10.0 (728e697488-dirty)``) stay one
-    systemd/shell argument.  Fails closed if any required value is missing or
-    any ``@PLACEHOLDER@`` remains in the rendered text.
+    systemd/shell argument.  Fails closed if the P7 manifest pins are missing
+    or differ from the render values (no ``basalt --version`` fallback), if
+    any required value is missing, or if any ``@PLACEHOLDER@`` remains in the
+    rendered text.
     """
+    if not isinstance(pins, dict):
+        raise ValueError("manifest pins required; refusing basalt --version fallback")
+    pin_keys = ("binary_path", "binary_sha256", "binary_version",
+                "build_commit", "pack_path", "pack_sha256")
+    missing_pins = [key for key in pin_keys
+                    if not str(pins.get(key) or "").strip()]
+    if missing_pins:
+        raise ValueError(
+            "missing manifest pins for sidecar render "
+            f"(no basalt --version fallback): {missing_pins}")
+    pin_map = {
+        "ENGINE_BIN": "binary_path",
+        "BINARY_SHA256": "binary_sha256",
+        "BINARY_VERSION": "binary_version",
+        "BUILD_COMMIT": "build_commit",
+        "PACK_PATH": "pack_path",
+        "PACK_SHA256": "pack_sha256",
+    }
+    for value_key, pin_key in pin_map.items():
+        if str(values.get(value_key) or "") != str(pins[pin_key]):
+            raise ValueError(
+                f"sidecar {value_key} does not match manifest pin {pin_key}")
     required = ("ENGINE_BIN", "BINARY_SHA256", "BINARY_VERSION",
                 "BUILD_COMMIT", "PACK_PATH", "PACK_SHA256")
     missing = [key for key in required
