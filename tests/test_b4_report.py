@@ -1,0 +1,215 @@
+"""B4 report rendering: owner fields, ABBA/Pareto and per-GPU watt curves."""
+from __future__ import annotations
+
+import base64
+import json
+import re
+from datetime import datetime, timezone
+from pathlib import Path
+
+from betterbench import b4_report, machine, power
+from betterbench.html_report import render_html
+from betterbench.report import render_markdown
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURE = ROOT / "tests" / "data" / "guest_server_meta_fixture.json"
+
+
+def _meta_with_all_fields() -> dict:
+    meta = json.loads(FIXTURE.read_text())
+    meta.update({
+        "cpu_load": "loadavg_1m=0.42, loadavg_5m=0.35, logical_cpus=32",
+        "storage_medium": "ext4 on ssd (/dev/nvme0n1p2)",
+        "tested_patches": "PR-5134 kernel scheduling; PR-5328 parser",
+    })
+    return meta
+
+
+def _simple_results() -> dict:
+    return {
+        "schema": 4, "schema_version": 4, "corpus_version": "1.0",
+        "env": {"model": "m", "endpoint": "http://127.0.0.1:1/v1",
+                "timestamp": "2026-12-31T13:00:00Z", "revision": "b8f8682",
+                "corpus_hash": "a" * 64},
+        "config": {"unique_nonce": True, "warmup": 2, "prefill_warmup": 2,
+                   "greedy": True},
+        "single_stream": {"prose": [{
+            "ok": True, "category": "prose", "ttft_ms": 40.0,
+            "decode_tps": 85.0, "pp_tps": 200.0, "decode_wall_ms": 1000.0,
+            "completion_tokens": 85, "n_chunks": 85,
+            "update_gaps_ms": [10.0] * 84, "finish_reason": "length"}]},
+        "prefill": [{"target_depth": 16000, "skipped": False,
+                     "prompt_tokens": [16000], "ttft_ms": [1000.0],
+                     "pp_tps": [4200.0], "cached_share": [0.0],
+                     "cached_tokens": [0]}],
+        "status": "complete",
+    }
+
+
+def test_required_fields_render_from_provenance_server(tmp_path):
+    meta = _meta_with_all_fields()
+    prov = {"server": machine.server_block({}, meta),
+            "comment_keys": {"patch": "PR-5134"}}
+    results = _simple_results()
+    (tmp_path / "report.json").write_text(json.dumps(results))
+    (tmp_path / "provenance.json").write_text(json.dumps(prov))
+
+    html = render_html(results, source_path=str(tmp_path / "report.json"))
+    md = render_markdown(results, source_path=str(tmp_path / "report.json"))
+
+    for needle in ("NVIDIA RTX PRO 6000", "450", "21,234", "97,887",
+                   "Intel(R) Xeon(R)", "loadavg_1m=0.42",
+                   "ext4 on ssd", "/srv/pack-ext4/qwen4-test/model.basalt",
+                   "34,359,738,368", "e8b3afdd3494e4b6", "v0.12.0",
+                   "d087ee01b82e7401", "PR-5134", "PR-5328"):
+        assert needle in html, f"{needle!r} missing from HTML"
+        assert needle in md, f"{needle!r} missing from Markdown"
+    assert "Überblick: was wurde gemessen" in html
+    assert "Headline" in html and "Energie / Token" in html
+
+
+def test_missing_meta_is_honestly_not_supplied():
+    results = _simple_results()
+    prov = {"server": {"fields": {}, "values": {}, "missing_fields": [
+        "gpu_inventory", "cpu_model", "pack_path", "pack_sha256",
+        "binary_version", "binary_sha256"],
+        "placeholder": "not supplied"}}
+    html = render_html(results, source_path=None)
+    # keep provenance explicit via the public section renderer as well
+    section = b4_report.render_run_b4_html(results, prov)
+    for label in ("GPU-Modell", "GPU-Wattlimit", "GPU-VRAM belegt / gesamt",
+                  "CPU-Modell", "CPU-Last", "SSD-Typ / Größe",
+                  "Checkpoint-Pfad", "Checkpoint-SHA-256",
+                  "Engine-Version / Pfad", "Engine-SHA-256",
+                  "Getestete PR-Patches"):
+        assert label in section
+    assert section.count("not supplied") >= 10
+    assert "NVIDIA RTX" not in section   # no invented hardware
+    assert "Traceback" not in html
+
+
+def test_abba_diff_table_from_2x2_fake_raw_data():
+    def rec(label, pref, dec, energy):
+        return {"label": label, "headline_prefill_tps": pref,
+                "headline_decode_tps": dec,
+                "energy_per_token_j": {"1k": energy}}
+    records = [
+        b4_report.extract_run(rec("A1", 100.0, 50.0, 2.0)),
+        b4_report.extract_run(rec("A2", 110.0, 52.0, 2.2)),
+        b4_report.extract_run(rec("B1", 120.0, 60.0, 1.8)),
+        b4_report.extract_run(rec("B2", 130.0, 58.0, 2.0)),
+    ]
+    diff = b4_report.build_abba_diff(records)
+    assert diff["mode"] == "abba"
+    rows = {r["metric"]: r for r in diff["rows"]}
+    pre = rows["prefill_tps"]
+    assert pre["mean_a"] == 105.0 and pre["mean_b"] == 125.0
+    assert pre["delta_abs"] == 20.0
+    assert abs(pre["delta_pct"] - 20.0 / 105.0 * 100.0) < 1e-9
+    dec = rows["decode_tps"]
+    assert dec["mean_a"] == 51.0 and dec["mean_b"] == 59.0
+    assert abs(dec["delta_pct"] - 8.0 / 51.0 * 100.0) < 1e-9
+    energy = rows["energy_per_token:1k"]
+    assert abs(energy["mean_a"] - 2.1) < 1e-9
+    assert abs(energy["mean_b"] - 1.9) < 1e-9
+    assert abs(energy["delta_abs"] + 0.2) < 1e-9
+    assert abs(energy["delta_pct"] + 0.2 / 2.1 * 100.0) < 1e-9
+    assert energy["higher_is_better"] is False
+
+    md = b4_report.render_comparison_markdown(
+        b4_report.build_comparison(records))
+    html = b4_report.render_comparison_html(
+        b4_report.build_comparison(records))
+    assert "| A | B | Prefill tok/s (headline)" in md
+    assert "ABBA / Varianten-Diff" in html and "Prefill tok/s (Headline)" in html
+
+
+def _dual_gpu_csv():
+    base = 1767261000
+    rows = []
+    for i in range(8):
+        ts = datetime.fromtimestamp(base + i, timezone.utc).strftime(
+            "%Y-%m-%dT%H:%M:%SZ")
+        rows.append(f"{ts}, 0, GPU-A, 95, 1800, 400.0, 60, 9000")
+        rows.append(f"{ts}, 1, GPU-B, 10, 1200, 80.0, 34, 100")
+    return "\n".join(rows) + "\n", base
+
+
+def test_watt_curve_and_gif_keep_dual_gpu_400_80w_separate():
+    csv_text, base = _dual_gpu_csv()
+    series = power.parse_power_csv(csv_text)
+    energy = power.energy_windows(series, {
+        "1k": {"start": base, "end": base + 7, "tokens": 100,
+               "token_basis": "completion_tokens"}})
+    results = _simple_results()
+    results["power_series"] = series
+    results["power_energy"] = {"available": True, "stages": energy,
+                               "total": energy["1k"]}
+    pm = b4_report.power_model(results)
+    assert set(pm["gpus"]) == {"GPU-A", "GPU-B"}
+    assert pm["gpus"]["GPU-A"]["last_w"] == 400.0
+    assert pm["gpus"]["GPU-B"]["last_w"] == 80.0
+    assert pm["gpus"]["GPU-A"]["mean_w"] == 400.0
+    assert pm["gpus"]["GPU-B"]["mean_w"] == 80.0
+
+    svg = b4_report.render_watt_svg([{"label": "Lauf", "power": pm}])
+    assert "GPU-A" in svg and "GPU-B" in svg
+    gif = b4_report.animated_watt_gif([{"label": "Lauf", "power": pm}])
+    assert gif and gif[:6] == b"GIF89a"
+    assert b"NETSCAPE2.0" in gif
+    assert gif.count(b"\x21\xf9\x04") >= 2
+    html = b4_report.render_run_b4_html(results, None)
+    assert "data:image/gif;base64," in html
+    assert html.count("<img") == 1
+    # single-file rule: no external references anywhere in the rendered page
+    full = render_html(results)
+    assert not re.search(r'(?:src|href)="https?://|url\(https?://', full)
+    md = render_markdown(results)
+    assert "GPU-A" in md and "GPU-B" in md
+    assert "400.0 W" in md and "80.0 W" in md
+    assert "Energie/Token" in md or "Energie / Token" in md
+
+
+def test_comparison_html_md_parity_and_single_file(tmp_path):
+    meta = _meta_with_all_fields()
+    prov = {"server": machine.server_block({}, meta)}
+    docs = {}
+    for idx, (label, pref) in enumerate((("A1", 4200.0), ("A2", 4100.0),
+                                         ("B1", 5200.0), ("B2", 5100.0))):
+        doc = _simple_results()
+        doc["env"]["model"] = label
+        doc["prefill"][0]["pp_tps"] = [pref]
+        doc["concurrency"] = [
+            {"level": 1, "aggregate_tps": 80.0 + idx},
+            {"level": 2, "aggregate_tps": 150.0 + idx},
+            {"level": 4, "aggregate_tps": 250.0 + idx},
+        ]
+        csv_text, base = _dual_gpu_csv()
+        doc["power_series"] = power.parse_power_csv(csv_text)
+        doc["power_energy"] = {
+            "available": True,
+            "stages": power.energy_windows(doc["power_series"], {
+                "1k": {"start": base, "end": base + 7, "tokens": 100,
+                       "token_basis": "completion_tokens"}}),
+        }
+        d = tmp_path / label
+        d.mkdir()
+        (d / "report.json").write_text(json.dumps(doc))
+        (d / "provenance.json").write_text(json.dumps(prov))
+        docs[label] = str(d)
+    model = b4_report.build_comparison([docs[l] for l in ("A1", "A2", "B1", "B2")])
+    html = b4_report.render_comparison_html(model)
+    md = b4_report.render_comparison_markdown(model)
+    assert "Überblick: was wurde gemessen" in html
+    assert "Überblick: was wurde gemessen" in md
+    assert html.index("Überblick") < html.index("ABBA / Varianten-Diff")
+    assert html.index("ABBA / Varianten-Diff") < html.index("Pareto")
+    assert md.index("Überblick") < md.index("ABBA / Varianten-Diff")
+    assert "data:image/gif;base64," in html
+    assert not re.search(r'(?:src|href)="https?://|url\(https?://', html)
+    # animation frames really differ (first frame full, later playhead)
+    gifs = re.findall(r'data:image/gif;base64,([^"]+)', html)
+    assert gifs
+    assert len(base64.b64decode(gifs[0])) < 1_000_000
+    assert "C1..CX" in html and "C1..CX" in md
+    assert "Pareto" in html and "Pareto" in md

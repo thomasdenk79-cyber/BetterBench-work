@@ -1164,6 +1164,27 @@ def cmd_smart_run(args):
     print(f"wrote {out}")
 
 
+def cmd_report_multi(args):
+    from . import b4_report
+    model = b4_report.build_comparison(list(args.runs))
+    if args.html:
+        out_path = (Path(args.html_out) if getattr(args, "html_out", None)
+                    else (Path(args.out) if args.out else None))
+        html_text = b4_report.render_comparison_html(model)
+        if out_path:
+            _atomic_write(out_path, html_text)
+            print(f"wrote {out_path}")
+        else:
+            print(html_text)
+        return
+    md = b4_report.render_comparison_markdown(model)
+    if args.out:
+        _atomic_write(args.out, md)
+        print(f"wrote {args.out}")
+    else:
+        print(md)
+
+
 def cmd_compare(args):
     """Offline paired compare of two results.json (per-category decode-tps).
     Note: only valid if both were collected on the same warm box / interleaved —
@@ -1460,6 +1481,20 @@ def main(argv=None):
     rep.add_argument("--html", action="store_true",
                      help="render the standalone HTML report instead of markdown")
     rep.set_defaults(func=cmd_report)
+
+    repm = sub.add_parser("report-multi",
+                          help="render an ABBA/Pareto/watt comparison report "
+                               "from stored run JSON/CSV files",
+                          parents=[common])
+    repm.add_argument("runs", nargs="+",
+                      help="run directories or report.json/results.json paths")
+    repm.add_argument("--out", default=None,
+                      help="output path (Markdown, or HTML with --html)")
+    repm.add_argument("--html", action="store_true",
+                      help="render the single-file HTML comparison report")
+    repm.add_argument("--html-out", default=None,
+                      help="output path for --html (overrides --out)")
+    repm.set_defaults(func=cmd_report_multi)
 
     ab = sub.add_parser("ab", help="interleaved paired A/B between two endpoints", parents=[common])
     ab.add_argument("--endpoint-a", required=True); ab.add_argument("--endpoint-b", required=True)

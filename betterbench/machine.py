@@ -46,6 +46,8 @@ SERVER_FIELDS = (
     # Honestly open/not-derivable from guest metadata alone (added later when
     # real engine/IO measurements exist; never guessed here):
     "ssd_read_gbps", "tier_hits",
+    # Optional patch/PR provenance supplied in server metadata.
+    "tested_patches",
 )
 
 NOTE_ALIASES = {
@@ -95,6 +97,8 @@ NOTE_ALIASES = {
     "kv": ("kv", "kv_format"),
     "ple_io": ("ple_io", "ple-io"),
     "row_cache": ("row_cache", "row-cache"),
+    "tested_patches": ("tested_patches", "patches", "tested_prs", "pr_list",
+                       "prs", "patches_tested", "patch_list"),
 }
 
 

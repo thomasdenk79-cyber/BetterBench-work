@@ -16,6 +16,7 @@ import statistics
 from datetime import datetime
 
 from . import __version__
+from . import b4_report
 from .report import (cache_hits_by_phase, comment_header_lines,
                      prefill_hot_note, validate_envelope_schema,
                      temperature_overrides,
@@ -537,7 +538,8 @@ def _tables(rows, conc, pre, env, batched=False, rrows=(), passes=None,
 # --------------------------------------------------------------------------- #
 # Entry point
 # --------------------------------------------------------------------------- #
-def render_sections(results: dict, detail: str | None = None) -> dict:
+def render_sections(results: dict, detail: str | None = None,
+                    provenance: dict | None = None) -> dict:
     """Every section of the page, plus the chart data dict.
 
     `render_html` is exactly `render_document(render_sections(results))`; the
@@ -720,14 +722,21 @@ def render_sections(results: dict, detail: str | None = None) -> dict:
     if figs:
         figures = '  <section class="charts">\n' + "\n".join(figs) + "\n  </section>"
 
+    tiles_html = _tiles(comb, conc, data)
+    tables_html = _tables(rows, conc, pre, env, batched, rrows, passes, mtrows,
+                          results.get("cache") or None, cfg, detail=detail,
+                          results=results)
+    if b4_report.needs_run_b4_section(results, provenance):
+        b4_model = b4_report.build_run_b4(results, provenance)
+        tiles_html = tiles_html + "\n" + b4_report.render_run_overview_html(b4_model)
+        tables_html = b4_report.render_run_b4_html(results, provenance) + "\n" + tables_html
+
     return {
         "title": _esc(f'BetterBench — {env.get("model", "run")}'),
         "header": _header(results, cfg, env, data),
-        "tiles": _tiles(comb, conc, data),
+        "tiles": tiles_html,
         "figures": figures,
-        "tables": _tables(rows, conc, pre, env, batched, rrows, passes, mtrows,
-                          results.get("cache") or None, cfg, detail=detail,
-                          results=results),
+        "tables": tables_html,
         "footer": _footer(results, env, cfg),
         "data": data,
     }
@@ -752,9 +761,12 @@ def render_html(results: dict, detail: str | None = None,
                             render_hardening_markdown)
     from .report import resolve_detail
     resolved = resolve_detail(results, detail)
+    prov = b4_report.load_provenance(source_path)
     if resolved != "full":
         md = render_hardening_markdown(results, resolved,
                                        source_path=source_path)
+        if b4_report.needs_run_b4_section(results, prov):
+            md = b4_report.render_run_b4_markdown(results, prov) + "\n\n" + md
         title = _esc(f'BetterBench — {results.get("env", {}).get("model", "run")}'
                      f' ({resolved})')
         return ("<!doctype html><html><head><meta charset=\"utf-8\">"
@@ -763,15 +775,15 @@ def render_html(results: dict, detail: str | None = None,
                 "pre{white-space:pre-wrap;font:13px/1.45 ui-monospace,"
                 "monospace}</style></head><body>"
                 f"<h1>{title}</h1><pre>{html.escape(md)}</pre></body></html>")
-    sections = render_sections(results)
+    sections = render_sections(results, provenance=prov)
     if hardening_present(results):
         hard_md = render_hardening_markdown(results, "full")
-        sections["header"] = sections["header"] + (
-            '<section class="hardening">'
-            '<pre style="white-space:pre-wrap;font:12px/1.4 ui-monospace,monospace;'
-            'background:var(--surface);border:1px solid var(--border);'
-            'border-radius:12px;padding:12px;overflow-x:auto">'
-            + html.escape(hard_md) + "</pre></section>")
+        sections["tables"] = sections["tables"] + (
+            '\n  <details class="hardening"><summary>Detaillierte '
+            'Hardening-Abschnitte</summary>'
+            '<div class="tscroll"><pre style="white-space:pre-wrap;'
+            'font:12px/1.4 ui-monospace,monospace;background:var(--surface);'
+            'padding:12px">' + html.escape(hard_md) + "</pre></div></details>")
     return render_document(sections)
 
 
@@ -852,9 +864,11 @@ PAGE_CSS = r"""  :root {
     }
   }
   * { box-sizing:border-box; }
+  code { overflow-wrap:anywhere; }
   body { background:var(--page); color:var(--ink); font:14px/1.5 var(--sans);
          margin:0; padding:22px 3vw 56px; -webkit-font-smoothing:antialiased; }
   .wrap { max-width:1320px; margin:auto; display:flex; flex-direction:column; gap:14px; }
+  .wrap > * { min-width:0; }
   header { overflow-wrap:anywhere; }
   .identity, .brand, .origin, .runbar {
     display:flex; align-items:center; flex-wrap:wrap; }
@@ -937,8 +951,8 @@ PAGE_CSS = r"""  :root {
   .note:empty { margin:0; }
 
   text { font-family:var(--mono); }
-  .tick { font-size:10.5px; fill:var(--muted); font-variant-numeric:tabular-nums; }
-  .axtitle { font-size:10px; fill:var(--muted); letter-spacing:.08em; }
+  .tick { font-size:11px; fill:var(--muted); font-variant-numeric:tabular-nums; }
+  .axtitle { font-size:11px; fill:var(--muted); letter-spacing:.06em; }
   .lab { font-family:var(--sans); font-size:13px; fill:var(--ink-2); }
   .val { font-size:12px; fill:var(--ink); font-variant-numeric:tabular-nums; }
   .val.dim { fill:var(--ink-2); }
@@ -970,22 +984,26 @@ PAGE_CSS = r"""  :root {
   .tip .sep { height:1px; background:var(--border); margin:5px 0; }
 
   details { background:var(--surface); border:1px solid var(--border);
-            border-radius:12px; padding:0 20px; box-shadow:var(--shadow); }
+            border-radius:12px; padding:0 20px; box-shadow:var(--shadow); min-width:0; }
   summary { cursor:pointer; padding:16px 0; font-size:14.5px; font-weight:600;
             list-style:none; display:flex; align-items:center; gap:9px; }
   summary::-webkit-details-marker { display:none; }
   summary::before { content:"\25B8"; color:var(--muted); font-family:var(--mono); }
   details[open] summary::before { content:"\25BE"; }
   summary:focus-visible { outline:2px solid var(--s1); outline-offset:3px; border-radius:4px; }
-  .tscroll { overflow-x:auto; padding-bottom:14px; }
-  table { border-collapse:collapse; width:100%; font-size:12.5px; font-family:var(--mono);
+  .tscroll { overflow-x:auto; max-width:100%; padding-bottom:14px;
+             scrollbar-width:auto; scrollbar-color:var(--axis) var(--grid); }
+  table { border-collapse:collapse; width:100%; table-layout:auto;
+          font-size:12.5px; font-family:var(--mono);
           font-variant-numeric:tabular-nums; margin-bottom:14px; }
   caption { text-align:left; font-family:var(--sans); font-size:13px; font-weight:600;
             color:var(--ink); padding:12px 0 8px; }
-  th, td { padding:7px 12px 7px 0; text-align:right; white-space:nowrap; vertical-align:middle; }
+  th, td { padding:7px 12px 7px 0; text-align:right; white-space:normal;
+           overflow-wrap:anywhere; vertical-align:middle; }
   th:first-child, td:first-child { text-align:left; }
-  thead th { color:var(--muted); font-weight:500; font-size:10.5px; letter-spacing:.07em;
-             text-transform:uppercase; border-bottom:1px solid var(--axis); }
+  thead th { color:var(--muted); font-weight:500; font-size:11px; letter-spacing:.05em;
+             text-transform:uppercase; border-bottom:1px solid var(--axis);
+             position:sticky; top:0; z-index:2; background:var(--surface); }
   tbody tr + tr td { border-top:1px solid var(--grid); }
   tbody tr:hover td { background:var(--hover); }
   tbody td:first-child { color:var(--ink-2); }
@@ -996,9 +1014,39 @@ PAGE_CSS = r"""  :root {
   .sp-med { stroke:var(--s1); stroke-width:2; stroke-linecap:round; }
 
   footer { font-size:12.5px; color:var(--muted); border-top:1px solid var(--border);
-           padding-top:16px; }
+           padding-top:16px; overflow-wrap:anywhere; }
   footer code { font-family:var(--mono); font-size:12px; color:var(--ink-2); }
   noscript p { font-size:13px; color:var(--ink-2); }
+  @media (max-width: 899px) {
+    th, td { white-space:nowrap; }
+    td:first-child, th:first-child { position:sticky; left:0; z-index:1;
+                                     background:var(--surface); }
+    .tscroll::before { content:"\2194 Tabelle horizontal scrollbar";
+                       display:block; font-size:11px; color:var(--muted);
+                       padding:2px 0 6px; }
+  }
+  .b4 { background:var(--surface); border:1px solid var(--border);
+        border-radius:12px; padding:16px 20px; box-shadow:var(--shadow);
+        min-width:0; }
+  .b4 h2 { font:600 19px/1.3 var(--display); margin:0 0 8px; }
+  .b4 h3 { font:600 15px/1.3 var(--sans); margin:12px 0 6px; }
+  .b4 .finding { margin:6px 0 10px; }
+  .b4-kpis { display:flex; flex-wrap:wrap; gap:10px; margin:10px 0 12px; }
+  .b4-kpi { flex:1 1 190px; min-width:0; border:1px solid var(--border);
+            border-radius:10px; padding:11px 13px; background:var(--surface-2); }
+  .b4-kpi .k { display:block; font-size:12px; color:var(--muted); }
+  .b4-kpi strong { display:block; font-size:20px; line-height:1.25;
+                   overflow-wrap:anywhere; }
+  .b4-kpi small { display:block; font-size:12px; color:var(--muted); }
+  .b4 .missing { color:var(--s1); }
+  .b4 .src { color:var(--muted); font-size:11px; }
+  .b4 .tscroll { margin-top:4px; }
+  .b4-chart-card { background:var(--surface); border:1px solid var(--border);
+                   border-radius:10px; padding:14px 16px; margin:10px 0 12px;
+                   min-width:0; }
+  .b4-chart-card figcaption .t { font:600 15px/1.3 var(--display); }
+  .b4-gif { display:block; max-width:100%; height:auto; border-radius:6px; }
+  .b4-chart { display:block; max-width:100%; height:auto; }
   @media (min-width: 661px) and (max-width: 1066px) {
     .tile { flex-basis:28%; }
   }

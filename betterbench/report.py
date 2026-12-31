@@ -1214,8 +1214,10 @@ def render_markdown(results: dict, detail: str | None = None,
     rows plus the full-report pointer.
     """
     from .hardening import hardening_present, render_hardening_markdown
+    from . import b4_report
     validate_envelope_schema(results)
     resolved = resolve_detail(results, detail)
+    prov = b4_report.load_provenance(source_path)
     if resolved == "full" and not hardening_present(results):
         out = _render_native_markdown(results)
     else:
@@ -1226,6 +1228,18 @@ def render_markdown(results: dict, detail: str | None = None,
             out = _render_native_markdown(results) + "\n\n---\n\n" + hard
         else:
             out = hard
+    if b4_report.needs_run_b4_section(results, prov):
+        b4_md = b4_report.render_run_b4_markdown(results, prov)
+        # Keep the compact run header at the very top (existing parsers/tests
+        # read line 3), then the B4 decision overview, then all detail sections.
+        lines = out.splitlines()
+        idx = next((i for i, line in enumerate(lines)
+                    if line.startswith("## ")), len(lines))
+        head = "\n".join(lines[:idx]).rstrip()
+        tail = "\n".join(lines[idx:]).lstrip("\n")
+        out = ((head + "\n\n") if head else "") + b4_md
+        if tail:
+            out += "\n---\n\n" + tail
     if results.get("status") == "partial":
         reason = results.get("partial_reason") or "reason not recorded"
         banner = f"> **⚠️ PARTIAL REPORT** — {reason}\n\n"
