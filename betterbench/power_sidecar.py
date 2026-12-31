@@ -26,6 +26,20 @@ Honesty rules:
 * Output is written to a temp file and renamed only after a clean finish; an
   error leaves no half CSV behind.
 * SIGTERM/SIGINT trigger a graceful stop with one final sample line.
+
+Guest deployment (standalone, stdlib only): this file is self-contained and
+imports no ``betterbench`` package module, so it can be copied as one file
+into the guest ``$DEST_DIR`` and run with the guest Python::
+
+    $DEST_DIR/.venv/bin/python $DEST_DIR/power_sidecar.py \
+        --uuids GPU-780d3589-... GPU-0b9d76fe-... \
+        --interval 1.0 --out "$DEST_DIR/power.csv" \
+        --until-file "$DEST_DIR/stop"
+
+The host harness passes ``$DEST_DIR/power.csv`` to ``betterbench peer-run
+--power-log`` after the transfer.  The 8-column CSV/UTC-Z/``INVALID_POWER_GAP``
+and strict UUID error contract is identical for the module and standalone
+entry points.
 """
 from __future__ import annotations
 

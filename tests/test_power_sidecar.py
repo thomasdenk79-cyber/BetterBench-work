@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -10,6 +11,12 @@ import time
 import pytest
 
 from betterbench import power, power_sidecar
+
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+GUEST_GPU0 = "GPU-780d3589-9811-40ec-db66-93a9146697f3"
+GUEST_GPU1 = "GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b"
 
 
 def _fake_smi(tmp_path):
@@ -187,3 +194,108 @@ def test_sidecar_targets_derives_uuids_and_cli_subcommand(tmp_path):
     series = power.parse_power_csv(out.read_text(encoding="utf-8"))
     assert set(series["gpus"]) == {"GPU-A", "GPU-B"}
     assert series["available"] is True
+
+
+def _guest_stub(tmp_path, *, missing: bool = False):
+    script = tmp_path / "nvidia-smi-guest"
+    body = [
+        "#!" + sys.executable,
+        "import sys",
+        "if %r:" % missing,
+        "    print('1, %s, 0, 210, 7.19, 44.55, 38')" % GUEST_GPU1,
+        "else:",
+        "    print('0, %s, 98, 2872, 112.99, 53.56, 96006')" % GUEST_GPU0,
+        "    print('1, %s, 0, 210, 7.19, 44.55, 38')" % GUEST_GPU1,
+    ]
+    script.write_text("\n".join(body) + "\n", encoding="utf-8")
+    script.chmod(0o755)
+    return script
+
+
+def _standalone_copy(tmp_path):
+    dest = tmp_path / "DEST_DIR"
+    dest.mkdir()
+    target = dest / "power_sidecar.py"
+    shutil.copyfile(ROOT / "betterbench" / "power_sidecar.py", target)
+    return dest, target
+
+
+def _standalone_env(tmp_path):
+    # env -i-like: no PYTHONPATH, no wt-bba checkout, foreign HOME.
+    return {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "PYTHONPATH": "",
+        "PYTHONNOUSERSITE": "1",
+        "HOME": str(tmp_path / "foreign-home"),
+        "LANG": "C.UTF-8",
+    }
+
+
+def _standalone_python():
+    # Prefer the guest-like Python 3.14 when present; otherwise current venv.
+    return shutil.which("python3.14") or sys.executable
+
+
+def test_sidecar_standalone_copy_runs_from_foreign_cwd_without_pythonpath(
+        tmp_path):
+    dest, script = _standalone_copy(tmp_path)
+    foreign = tmp_path / "foreign-cwd"
+    foreign.mkdir()
+    stub = _guest_stub(tmp_path)
+    out = dest / "power.csv"
+    python = _standalone_python()
+    proc = subprocess.run(
+        [python, str(script),
+         "--uuids", GUEST_GPU0, GUEST_GPU1,
+         "--interval", "0.05", "--duration", "0.12",
+         "--out", str(out), "--nvidia-smi", str(stub)],
+        cwd=str(foreign), env=_standalone_env(tmp_path),
+        capture_output=True, text=True, timeout=20)
+    assert proc.returncode == 0, proc.stderr
+    assert out.is_file()
+    assert not out.with_name(out.name + ".tmp").exists()
+    text = out.read_text(encoding="utf-8")
+    rows = _parse_rows(text)
+    assert rows and all(len(row) == 8 for row in rows)
+    assert all(row[0].endswith("Z") for row in rows)
+    assert {row[2] for row in rows} == {GUEST_GPU0, GUEST_GPU1}
+    assert "INVALID_POWER_GAP" not in text
+    # Same parser + energy contract as the module/peer-run path (9e75744).
+    series = power.parse_power_csv(text)
+    assert series["available"] is True
+    assert series["gpu_count"] == 2
+    assert series["rows_skipped"] == 0
+    assert series["gpus"][GUEST_GPU0]["mean_w"] == pytest.approx(112.99)
+    assert series["gpus"][GUEST_GPU1]["mean_w"] == pytest.approx(7.19)
+    span = series["duration_s"]
+    t0 = series["t0_epoch_s"]
+    result = power.energy_windows(series, {
+        "arm": {"start": t0, "end": t0 + span, "tokens": 10,
+                "token_basis": "completion_tokens"}})
+    arm = result["arm"]
+    assert arm["per_gpu"][GUEST_GPU0]["energy_j"] == pytest.approx(
+        112.99 * span, abs=1e-2)
+    assert arm["per_gpu"][GUEST_GPU1]["energy_j"] == pytest.approx(
+        7.19 * span, abs=1e-2)
+    assert arm["energy_j"] == pytest.approx((112.99 + 7.19) * span, abs=1e-2)
+    assert arm["coverage_fraction"] == pytest.approx(1.0, abs=1e-3)
+
+
+def test_sidecar_standalone_missing_uuid_exits_nonzero_without_csv(tmp_path):
+    dest, script = _standalone_copy(tmp_path)
+    foreign = tmp_path / "foreign-cwd-missing"
+    foreign.mkdir()
+    stub = _guest_stub(tmp_path, missing=True)
+    out = dest / "power-missing.csv"
+    proc = subprocess.run(
+        [_standalone_python(), str(script),
+         "--uuids", GUEST_GPU0, GUEST_GPU1,
+         "--out", str(out), "--duration", "0.1",
+         "--nvidia-smi", str(stub)],
+        cwd=str(foreign), env=_standalone_env(tmp_path),
+        capture_output=True, text=True, timeout=20)
+    assert proc.returncode != 0
+    assert "missing requested UUID" in proc.stderr
+    assert GUEST_GPU0 in proc.stderr
+    assert not out.exists()
+    assert not out.with_name(out.name + ".tmp").exists()
