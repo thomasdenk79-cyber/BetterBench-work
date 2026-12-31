@@ -481,6 +481,8 @@ async def run_growing(endpoint: str, model: str, stages: list[int],
         doc["run"]["client_overhead"] = {
             "sampler_overhead": sampler_overhead,
             "render_ms": None,
+            "render_ms_reason": ("growing rendert keinen Report; "
+                                 "report_meta.render_ms misst den Report-Render"),
         }
     prev_end_mono: float | None = None
 
@@ -766,6 +768,9 @@ async def run_growing(endpoint: str, model: str, stages: list[int],
                         session["client_overhead"] = {
                             "persist_ms": persist_ms,
                             "render_ms": None,
+                            "render_ms_reason": ("growing rendert keinen Report; "
+                                                 "report_meta.render_ms misst "
+                                                 "den Report-Render"),
                         }
                     else:
                         checkpoint_mod.append_session(

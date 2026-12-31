@@ -623,3 +623,48 @@ def test_sol_compare_table_scan_compact_caption_and_word_breaks(tmp_path):
     md = b4_report.render_comparison_markdown(model)
     assert hint in html
     assert hint in md
+
+
+def test_render_metadata_measures_total_and_gif_ms_honestly():
+    from betterbench import cli, power
+    from betterbench.report import build_measurement
+
+    csv_text, base = _dual_gpu_csv()
+    results = _simple_results()
+    results["power_series"] = power.parse_power_csv(csv_text)
+    results["power_energy"] = {
+        "available": True,
+        "stages": power.energy_windows(results["power_series"], {
+            "1k": {"start": base, "end": base + 7, "tokens": 100,
+                   "token_basis": "completion_tokens"}})}
+    results["measurement"] = build_measurement(results)
+    md, html_text = cli._render_reports_timed(
+        results, detail="full", markdown=True, html=True)
+    assert md and html_text
+    meta = results["report_meta"]
+    assert isinstance(meta["render_ms"], float) and meta["render_ms"] > 0.0
+    assert isinstance(meta["render_gif_ms"], float) and meta["render_gif_ms"] > 0.0
+    assert meta["render_gif_reason"] is None
+    assert meta["render_gif_calls"] >= 1
+    assert meta["render_channels"] == ["markdown", "html"]
+    assert meta["render_timing"] == "time.perf_counter"
+    assert "Markdown+HTML" in meta["render_scope"]
+    assert "kein Per-Frame-Timer" in meta["render_scope"]
+    # mirrored into the measurement block when present
+    assert results["measurement"]["render_ms"] == meta["render_ms"]
+    assert results["measurement"]["render_gif_ms"] == meta["render_gif_ms"]
+    assert results["measurement"]["render_gif_reason"] is None
+
+    # Markdown-only render has no GIF phase: None + explicit reason, never 0.
+    results2 = _simple_results()
+    results2["measurement"] = build_measurement(results2)
+    md2, html2 = cli._render_reports_timed(
+        results2, detail="full", markdown=True, html=False)
+    assert md2 and html2 is None
+    meta2 = results2["report_meta"]
+    assert isinstance(meta2["render_ms"], float) and meta2["render_ms"] > 0.0
+    assert meta2["render_gif_ms"] is None
+    assert "nur Markdown" in meta2["render_gif_reason"]
+    assert results2["measurement"]["render_gif_ms"] is None
+    assert results2["measurement"]["render_gif_reason"] == meta2["render_gif_reason"]
+

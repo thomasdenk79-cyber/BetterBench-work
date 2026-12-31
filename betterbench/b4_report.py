@@ -11,17 +11,95 @@ HTML and the Markdown renderers so the two views cannot drift apart.
 from __future__ import annotations
 
 import base64
+import contextvars
 import html
 import json
 import math
 import re
 import statistics
+import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 from .engine_fields import MISSING
 from .machine import is_synthetic_server_meta
 from .power import parse_power_csv
+
+# Report render timing collector (context-local; no per-frame timers).
+_GIF_TIMING: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
+    "bb_gif_timing", default=None)
+
+
+@contextmanager
+def capture_render_gif_timing():
+    """Collect perf_counter timing of GIF generation for the current render."""
+    acc: dict = {"gif_ms": 0.0, "gif_calls": 0, "gif_missing_reasons": []}
+    token = _GIF_TIMING.set(acc)
+    try:
+        yield acc
+    finally:
+        _GIF_TIMING.reset(token)
+
+
+def _gif_timer_start() -> float | None:
+    return time.perf_counter() if _GIF_TIMING.get() is not None else None
+
+
+def _gif_timer_record(t0: float | None, *, rendered: bool,
+                      reason: str | None = None) -> None:
+    if t0 is None:
+        return
+    acc = _GIF_TIMING.get()
+    if acc is None:
+        return
+    if rendered:
+        acc["gif_ms"] += max(0.0, (time.perf_counter() - t0) * 1000.0)
+        acc["gif_calls"] += 1
+    elif reason:
+        acc["gif_missing_reasons"].append(reason)
+
+
+def attach_render_metadata(results: dict, *, render_ms: float,
+                           gif_acc: dict, channels: list[str]) -> dict:
+    """Write measured report-render timings into results metadata.
+
+    None is used with an explicit reason where a phase was not measured
+    (e.g. no HTML/GIF in a Markdown-only render); never 0 as a placeholder.
+    """
+    render_ms = max(0.0, float(render_ms))
+    gif_ms = None
+    gif_reason = None
+    if gif_acc.get("gif_calls"):
+        gif_ms = round(max(0.0, float(gif_acc["gif_ms"])), 3)
+    else:
+        reasons = sorted(set(gif_acc.get("gif_missing_reasons") or []))
+        if "html" not in channels:
+            gif_reason = "kein HTML-Render (nur Markdown)"
+        elif reasons:
+            gif_reason = "; ".join(reasons)
+        else:
+            gif_reason = "kein GIF im HTML-Render erzeugt"
+    meta = {
+        "render_ms": round(render_ms, 3),
+        "render_gif_ms": gif_ms,
+        "render_gif_reason": gif_reason,
+        "render_gif_calls": int(gif_acc.get("gif_calls") or 0),
+        "render_channels": list(channels),
+        "render_timing": "time.perf_counter",
+        "render_scope": ("Report-Render gesamt (Markdown+HTML im Aufruf) und "
+                         "GIF-Pfad animated_watt_gif/animated_pareto_gif "
+                         "inkl. Frames + encode_gif (ein Timer je Aufruf, "
+                         "kein Per-Frame-Timer)"),
+    }
+    results["report_meta"] = meta
+    meas = results.get("measurement")
+    if isinstance(meas, dict):
+        meas["render_ms"] = meta["render_ms"]
+        meas["render_gif_ms"] = meta["render_gif_ms"]
+        meas["render_gif_reason"] = meta["render_gif_reason"]
+    return meta
+
 
 # Server-meta keys that may carry tested patch/PR evidence.  Only values
 # actually present in the supplied metadata are rendered.
@@ -1907,6 +1985,7 @@ def _gif_plot_frames(series, width=560, height=190, frames_n=8):
 
 
 def animated_watt_gif(records: list[dict], *, frames_n: int = 8) -> bytes | None:
+    t_gif = _gif_timer_start()
     series = []
     for rec in records:
         label = str(rec.get("label") or "Lauf")
@@ -1922,9 +2001,13 @@ def animated_watt_gif(records: list[dict], *, frames_n: int = 8) -> bytes | None
             pts = [(float(s["t_rel_s"]), float(s["power_w"])) for s in samples]
             series.append((name, pts))
     if not series:
+        _gif_timer_record(t_gif, rendered=False,
+                          reason="watt_gif: keine Leistungsreihe")
         return None
     frames, w, h = _gif_plot_frames(series, frames_n=frames_n)
-    return encode_gif(frames, w, h, delay_cs=40)
+    gif = encode_gif(frames, w, h, delay_cs=40)
+    _gif_timer_record(t_gif, rendered=True)
+    return gif
 
 
 def _pareto_gif_labels(usable: list[dict]) -> tuple[str, str]:
@@ -1949,9 +2032,12 @@ def _pareto_gif_labels(usable: list[dict]) -> tuple[str, str]:
 
 
 def animated_pareto_gif(points: list[dict], *, frames_n: int = 6) -> bytes | None:
+    t_gif = _gif_timer_start()
     usable = [p for p in points
               if _num(p.get("x")) is not None and _num(p.get("y")) is not None]
     if len(usable) < 2:
+        _gif_timer_record(t_gif, rendered=False,
+                          reason="pareto_gif: weniger als 2 Punkte")
         return None
     width, height = 560, 190
     pad_l, pad_r, pad_t, pad_b = 52, 18, 36, 36
@@ -2012,7 +2098,9 @@ def animated_pareto_gif(points: list[dict], *, frames_n: int = 6) -> bytes | Non
             cx, cy = sx(float(p["x"])), sy(float(p["y"]))
             c.circle(cx, cy, 5 if p.get("on_front") else 4, color)
         frames.append(bytes(c.px))
-    return encode_gif(frames, width, height, delay_cs=55)
+    gif = encode_gif(frames, width, height, delay_cs=55)
+    _gif_timer_record(t_gif, rendered=True)
+    return gif
 
 
 # --------------------------------------------------------------------------- #

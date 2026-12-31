@@ -325,13 +325,49 @@ def _add_storage_flags(parser, *, has_hash_flags: bool = True) -> None:
                             help="model pack SHA-256 for provenance (never guessed)")
 
 
+def _render_timed(results: dict, render_fn, *, channels: list[str]):
+    """Run one report renderer and record perf_counter render metadata."""
+    from . import b4_report
+    t0 = time.perf_counter()
+    with b4_report.capture_render_gif_timing() as gif_acc:
+        out = render_fn()
+    b4_report.attach_render_metadata(
+        results, render_ms=max(0.0, (time.perf_counter() - t0) * 1000.0),
+        gif_acc=gif_acc, channels=list(channels))
+    return out
+
+
+def _render_reports_timed(results: dict, *, detail: str | None = None,
+                          source_path: str | None = None,
+                          markdown: bool = True, html: bool = False):
+    """Render Markdown/HTML in one timed window; returns (md, html_text)."""
+    from . import b4_report
+    t0 = time.perf_counter()
+    md = None
+    html_text = None
+    channels: list[str] = []
+    with b4_report.capture_render_gif_timing() as gif_acc:
+        if markdown:
+            md = render_markdown(results, detail=detail, source_path=source_path)
+            channels.append("markdown")
+        if html:
+            html_text = render_html(results, detail=detail, source_path=source_path)
+            channels.append("html")
+    b4_report.attach_render_metadata(
+        results, render_ms=max(0.0, (time.perf_counter() - t0) * 1000.0),
+        gif_acc=gif_acc, channels=channels)
+    return md, html_text
+
+
 def _emit_html(results: dict, out: str, html_out: str | None, disabled: bool,
-               detail: str | None = None) -> None:
+               detail: str | None = None, html_text: str | None = None) -> None:
     """Write the standalone HTML report beside the results JSON."""
     if disabled:
         return
     path = _html_path(out, html_out)
-    _atomic_write(path, render_html(results, detail=detail))
+    if html_text is None:
+        html_text = render_html(results, detail=detail)
+    _atomic_write(path, html_text)
     print(f"\nwrote {path}  —  open it in a browser for the charted report:")
     print(f"    file://{path.resolve()}")
 
@@ -741,11 +777,10 @@ def cmd_run(args):
             baseline_ref=args.baseline_ref)
         results["status"] = "complete"
         results["partial_reason"] = None
-        md = render_markdown(results, detail=cfg.report_detail,
-                             source_path=str(run_dir / "report.json"))
-        html_text = (None if args.no_html else
-                     render_html(results, detail=cfg.report_detail,
-                                 source_path=str(run_dir / "report.json")))
+        md, html_text = _render_reports_timed(
+            results, detail=cfg.report_detail,
+            source_path=str(run_dir / "report.json"),
+            markdown=True, html=not args.no_html)
         gpu_end = storage.capture_client_gpu_snapshot(gpu_indices=_client_gpu_indices(args))
         _write_default_run(
             run_dir, run_id, results, args=args, model=args.model,
@@ -763,12 +798,14 @@ def cmd_run(args):
         _write_out_power_log(out, args)
     except PowerLogError as exc:
         sys.exit(f"--power-log: {exc}")
+    md, html_text = _render_reports_timed(
+        results, detail=cfg.report_detail, source_path=str(out),
+        markdown=True, html=not args.no_html)
     _atomic_write(out, json.dumps(results, indent=2))
     print(f"\nwrote {out}")
-    print(render_markdown(results, detail=cfg.report_detail,
-                          source_path=str(out)))
+    print(md)
     _emit_html(results, str(out), args.html_out, args.no_html,
-               detail=cfg.report_detail)
+               detail=cfg.report_detail, html_text=html_text)
 
 
 def cmd_report(args):
@@ -778,12 +815,16 @@ def cmd_report(args):
     detail = normalize_detail(detail)
     if args.html:
         path = _html_path(args.results, args.out)
-        _atomic_write(path, render_html(results, detail=detail,
-                                        source_path=args.results))
+        _, html_text = _render_reports_timed(
+            results, detail=detail, source_path=args.results,
+            markdown=False, html=True)
+        _atomic_write(path, html_text)
         print(f"wrote {path}")
         print(f"    file://{path.resolve()}")
         return
-    md = render_markdown(results, detail=detail, source_path=args.results)
+    md, _ = _render_reports_timed(
+        results, detail=detail, source_path=args.results,
+        markdown=True, html=False)
     if args.out:
         _atomic_write(args.out, md)
         print(f"wrote {args.out}")
@@ -892,7 +933,8 @@ def cmd_ab(args):
             baseline_ref=args.baseline_ref)
         ab["status"] = "complete"
         ab["partial_reason"] = None
-        md = render_ab_markdown(ab)
+        md = _render_timed(ab, lambda: render_ab_markdown(ab),
+                           channels=["markdown"])
         _write_default_run(
             run_dir, run_id, ab, args=args, model=args.model,
             endpoint=[args.endpoint_a, args.endpoint_b], markdown=md,
@@ -909,9 +951,11 @@ def cmd_ab(args):
         _write_out_power_log(out, args)
     except PowerLogError as exc:
         sys.exit(f"--power-log: {exc}")
+    md = _render_timed(ab, lambda: render_ab_markdown(ab),
+                       channels=["markdown"])
     _atomic_write(out, json.dumps(ab, indent=2))
     print(f"wrote {out}")
-    print(render_ab_markdown(ab))
+    print(md)
 
 
 def _simple_run_markdown(title: str, model: str, comment: str | None,
@@ -1268,14 +1312,18 @@ def cmd_report_multi(args):
     if args.html:
         out_path = (Path(args.html_out) if getattr(args, "html_out", None)
                     else (Path(args.out) if args.out else None))
-        html_text = b4_report.render_comparison_html(model)
+        html_text = _render_timed(
+            model, lambda: b4_report.render_comparison_html(model),
+            channels=["html"])
         if out_path:
             _atomic_write(out_path, html_text)
             print(f"wrote {out_path}")
         else:
             print(html_text)
         return
-    md = b4_report.render_comparison_markdown(model)
+    md = _render_timed(
+        model, lambda: b4_report.render_comparison_markdown(model),
+        channels=["markdown"])
     if args.out:
         _atomic_write(args.out, md)
         print(f"wrote {args.out}")
@@ -1694,7 +1742,10 @@ def main(argv=None):
                          "response_headers_ms = time to HTTP headers (network + "
                          "parsing + server wait before first chunk); never an "
                          "engine-time sum and never subtracted from TTFT; "
-                         "render_ms stays null; persist_ms only with checkpoint")
+                         "render_ms is measured around report rendering "
+                         "(report_meta/measurement); growing per-request "
+                         "render_ms stays null with reason; persist_ms only "
+                         "with checkpoint")
     sr.add_argument("--calibrate-only", action="store_true",
                     help="run calibration probes and write the estimate only; "
                          "exits before timeout/budget gates and before any "
