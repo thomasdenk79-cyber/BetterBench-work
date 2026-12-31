@@ -192,7 +192,7 @@ def _sample_row_text(uuid: str, row: dict, wall_iso: str) -> str:
 def run_sidecar(*, uuids=None, targets=None, out, interval: float = 1.0,
                 duration: float | None = None, until_file: str | None = None,
                 nvidia_smi: str | None = None, stop_event=None,
-                timeout_s: float | None = None) -> dict:
+                timeout_s: float | None = None, wall_clock=None) -> dict:
     """Sample GPU power at 1 Hz into the headerless 8-column power CSV.
 
     Returns a small summary dict; raises :class:`SidecarError` on any hard
@@ -230,6 +230,7 @@ def run_sidecar(*, uuids=None, targets=None, out, interval: float = 1.0,
     timeout = (timeout_s if timeout_s is not None
                else max(2.0, min(10.0, interval_s * 2.0)))
     stop = stop_event if stop_event is not None else threading.Event()
+    wall_now = wall_clock if wall_clock is not None else time.time
 
     # First sample and UUID validation happen before creating any output file.
     start_wall = time.time()
@@ -251,7 +252,7 @@ def run_sidecar(*, uuids=None, targets=None, out, interval: float = 1.0,
 
         def emit(rows_now: dict[str, dict]) -> None:
             nonlocal last_wall_epoch, last_emit_mono, samples, gaps
-            wall_epoch = time.time()
+            wall_epoch = float(wall_now())
             if last_wall_epoch is not None and wall_epoch <= last_wall_epoch:
                 wall_epoch = last_wall_epoch + 0.001
             last_wall_epoch = wall_epoch

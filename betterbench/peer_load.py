@@ -885,10 +885,35 @@ def _peer_gpu_vram_rows(doc: dict) -> list[dict]:
     return rows
 
 
+_GPU_NOT_SUPPLIED = "not supplied"
+_GPU_MISS_REASON = ("Feld fehlt in server_meta/server_adapter; nicht aus "
+                    "targets oder Power-CSV abgeleitet")
+
+
 def _peer_gpu_cell(value: Any) -> str:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return NOT_SUPPLIED if value is None else str(value)
+        return _GPU_NOT_SUPPLIED if value in (None, "") else str(value)
     return f"{float(value):,.0f}"
+
+
+def _peer_gpu_missing_note(rows: list[dict]) -> str:
+    """Reason text under the peer GPU/VRAM table (same wording as Haupt-B4)."""
+    fields: list[str] = []
+    if not rows:
+        fields.append("GPU-Modell, GPU-VRAM belegt / gesamt, GPU-Wattlimit")
+    else:
+        if any(g.get("name") in (None, "") for g in rows):
+            fields.append("GPU-Modell")
+        if any(g.get("vram_used_mib") in (None, "")
+               or g.get("vram_total_mib") in (None, "") for g in rows):
+            fields.append("GPU-VRAM belegt / gesamt")
+        if any(g.get("power_limit_w") in (None, "") for g in rows):
+            fields.append("GPU-Wattlimit")
+    if fields:
+        return (f"Fehlende Metadaten bleiben `{_GPU_NOT_SUPPLIED}`: "
+                + ", ".join(fields) + f" ({_GPU_MISS_REASON}).")
+    return ("Quelle: server_meta/server_adapter; fehlende Metadaten bleiben "
+            f"`{_GPU_NOT_SUPPLIED}` ({_GPU_MISS_REASON}).")
 
 
 def render_peer_load_markdown(doc: dict) -> str:
@@ -997,13 +1022,48 @@ def render_peer_load_markdown(doc: dict) -> str:
     if gpu_rows:
         for g in gpu_rows:
             md.append(
-                f"| GPU{g.get('index')} | {g.get('name') or NOT_SUPPLIED} | "
+                f"| GPU{g.get('index')} | {g.get('name') or _GPU_NOT_SUPPLIED} | "
                 f"{_peer_gpu_cell(g.get('vram_used_mib'))} | "
                 f"{_peer_gpu_cell(g.get('vram_total_mib'))} | "
-                f"{_peer_fmt_num(g.get('power_limit_w'), 0)} |")
+                f"{_peer_gpu_cell(g.get('power_limit_w'))} |")
     else:
-        md.append(f"| GPU0 | {NOT_SUPPLIED} | {NOT_SUPPLIED} | {NOT_SUPPLIED} | {NOT_SUPPLIED} |")
-    md.append(f"- Fields from server_meta/server_adapter only; missing values stay `{NOT_SUPPLIED}` (never derived from targets or power CSV).")
+        md.append(f"| GPU0 | {_GPU_NOT_SUPPLIED} | {_GPU_NOT_SUPPLIED} | {_GPU_NOT_SUPPLIED} | {_GPU_NOT_SUPPLIED} |")
+    md.append(f"- {_peer_gpu_missing_note(gpu_rows)}")
+    md.append("")
+    ps = doc.get("power_series") if isinstance(doc.get("power_series"), dict) else {}
+    pe = doc.get("power_energy") if isinstance(doc.get("power_energy"), dict) else {}
+    md += ["## Power / Energie", "",
+           f"- **power_series**: available={ps.get('available', NOT_SUPPLIED)} · "
+           f"gpu_count={ps.get('gpu_count', NOT_SUPPLIED)} · "
+           f"n={ps.get('n', NOT_SUPPLIED)} · "
+           f"rows_skipped={ps.get('rows_skipped', NOT_SUPPLIED)} · "
+           f"invalid_power_gap_count={ps.get('invalid_power_gap_count', NOT_SUPPLIED)} · "
+           f"duplicate_rows={ps.get('duplicate_rows', NOT_SUPPLIED)}"]
+    if ps.get("reason"):
+        md.append(f"- **power_series reason**: {ps.get('reason')}")
+    if isinstance(ps.get("gpus"), dict) and ps.get("gpus"):
+        md += ["", "| GPU-UUID | mean_w | min_w | max_w | n | missing_samples | sample_coverage |",
+               "|---|---:|---:|---:|---:|---:|---:|"]
+        for uuid, g in ps["gpus"].items():
+            if not isinstance(g, dict):
+                continue
+            md.append(
+                f"| {uuid} | {_peer_fmt_num(g.get('mean_w'), 3)} | "
+                f"{_peer_fmt_num(g.get('min_w'), 3)} | "
+                f"{_peer_fmt_num(g.get('max_w'), 3)} | {g.get('n')} | "
+                f"{g.get('missing_samples')} | {_peer_fmt_num(g.get('sample_coverage'), 4)} |")
+    if isinstance(pe.get("phases"), dict):
+        md += ["", "| Phase | energy_j | covered_s | coverage_fraction | gap_detected | gap_s |",
+               "|---|---:|---:|---:|---|---:|"]
+        for phase, e in pe["phases"].items():
+            if not isinstance(e, dict):
+                continue
+            md.append(
+                f"| {phase} | {_peer_fmt_num(e.get('energy_j'), 4)} | "
+                f"{_peer_fmt_num(e.get('covered_s'), 3)} | "
+                f"{_peer_fmt_num(e.get('coverage_fraction'), 4)} | "
+                f"{e.get('gap_detected', NOT_SUPPLIED)} | "
+                f"{_peer_fmt_num(e.get('gap_s'), 3)} |")
     md.append("")
     tel = doc.get("telemetry") if isinstance(doc.get("telemetry"), dict) else {}
     art = doc.get("telemetry_artifact") if isinstance(
@@ -1158,22 +1218,59 @@ def render_peer_load_html(doc: dict) -> str:
     if gpu_rows:
         gbody = "".join(
             "<tr>"
-            f"<td>GPU{esc(g.get('index'))}</td><td>{esc(g.get('name') or NOT_SUPPLIED)}</td>"
+            f"<td>GPU{esc(g.get('index'))}</td><td>{esc(g.get('name') or _GPU_NOT_SUPPLIED)}</td>"
             f"<td>{esc(_peer_gpu_cell(g.get('vram_used_mib')))}</td>"
             f"<td>{esc(_peer_gpu_cell(g.get('vram_total_mib')))}</td>"
-            f"<td>{esc(_peer_fmt_num(g.get('power_limit_w'), 0))}</td></tr>"
+            f"<td>{esc(_peer_gpu_cell(g.get('power_limit_w')))}</td></tr>"
             for g in gpu_rows)
     else:
-        gbody = (f"<tr><td>GPU0</td><td>{NOT_SUPPLIED}</td><td>{NOT_SUPPLIED}</td>"
-                 f"<td>{NOT_SUPPLIED}</td><td>{NOT_SUPPLIED}</td></tr>")
+        gbody = (f"<tr><td>GPU0</td><td>{_GPU_NOT_SUPPLIED}</td><td>{_GPU_NOT_SUPPLIED}</td>"
+                 f"<td>{_GPU_NOT_SUPPLIED}</td><td>{_GPU_NOT_SUPPLIED}</td></tr>")
     parts.append(
         "<section><h2>Server GPU / VRAM (from server_meta/server_adapter)</h2>"
         "<table><thead><tr><th>GPU</th><th>Modell</th><th>VRAM belegt (MiB)</th>"
         "<th>VRAM gesamt (MiB)</th><th>Wattlimit (W)</th></tr></thead><tbody>"
         + gbody + "</tbody></table>"
-        f'<p class="note">Fields from server_meta/server_adapter only; missing '
-        f'values stay <code>{NOT_SUPPLIED}</code> (never derived from targets or power CSV).</p>'
+        f'<p class="note">{esc(_peer_gpu_missing_note(gpu_rows))}</p>'
         "</section>")
+    ps = doc.get("power_series") if isinstance(doc.get("power_series"), dict) else {}
+    pe = doc.get("power_energy") if isinstance(doc.get("power_energy"), dict) else {}
+    p_html = (
+        "<section><h2>Power / Energie</h2>"
+        f"<p>power_series: available={esc(ps.get('available', NOT_SUPPLIED))} · "
+        f"gpu_count={esc(ps.get('gpu_count', NOT_SUPPLIED))} · "
+        f"n={esc(ps.get('n', NOT_SUPPLIED))} · "
+        f"rows_skipped={esc(ps.get('rows_skipped', NOT_SUPPLIED))} · "
+        f"invalid_power_gap_count={esc(ps.get('invalid_power_gap_count', NOT_SUPPLIED))} · "
+        f"duplicate_rows={esc(ps.get('duplicate_rows', NOT_SUPPLIED))}</p>")
+    if isinstance(ps.get("gpus"), dict) and ps.get("gpus"):
+        gbody = "".join(
+            "<tr>"
+            f"<td>{esc(uuid)}</td><td>{esc(_peer_fmt_num(g.get('mean_w'), 3))}</td>"
+            f"<td>{esc(_peer_fmt_num(g.get('min_w'), 3))}</td>"
+            f"<td>{esc(_peer_fmt_num(g.get('max_w'), 3))}</td>"
+            f"<td>{esc(g.get('n'))}</td><td>{esc(g.get('missing_samples'))}</td>"
+            f"<td>{esc(_peer_fmt_num(g.get('sample_coverage'), 4))}</td></tr>"
+            for uuid, g in ps["gpus"].items() if isinstance(g, dict))
+        p_html += (
+            "<table><thead><tr><th>GPU-UUID</th><th>mean_w</th><th>min_w</th>"
+            "<th>max_w</th><th>n</th><th>missing_samples</th>"
+            "<th>sample_coverage</th></tr></thead><tbody>"
+            + gbody + "</tbody></table>")
+    if isinstance(pe.get("phases"), dict):
+        ebody = "".join(
+            "<tr>"
+            f"<td>{esc(phase)}</td><td>{esc(_peer_fmt_num(e.get('energy_j'), 4))}</td>"
+            f"<td>{esc(_peer_fmt_num(e.get('covered_s'), 3))}</td>"
+            f"<td>{esc(_peer_fmt_num(e.get('coverage_fraction'), 4))}</td>"
+            f"<td>{esc(e.get('gap_detected', NOT_SUPPLIED))}</td>"
+            f"<td>{esc(_peer_fmt_num(e.get('gap_s'), 3))}</td></tr>"
+            for phase, e in pe["phases"].items() if isinstance(e, dict))
+        p_html += (
+            "<table><thead><tr><th>Phase</th><th>energy_j</th><th>covered_s</th>"
+            "<th>coverage_fraction</th><th>gap_detected</th><th>gap_s</th>"
+            "</tr></thead><tbody>" + ebody + "</tbody></table>")
+    parts.append(p_html + "</section>")
     tel = doc.get("telemetry") if isinstance(doc.get("telemetry"), dict) else {}
     art = doc.get("telemetry_artifact") if isinstance(
         doc.get("telemetry_artifact"), dict) else (tel.get("artifact") or {})

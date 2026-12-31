@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sys
+import time
 
 import pytest
 
@@ -228,3 +230,292 @@ def test_peer_run_partial_writes_full_artifacts_with_partial_reason(
     low = html.lower()
     assert "<link" not in low and "<script" not in low
     assert "src=\"http" not in low and "href=\"http" not in low
+
+
+GPU0 = "GPU-780d3589-9811-40ec-db66-93a9146697f3"
+GPU1 = "GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b"
+
+
+def _sidecar_smi_stub(tmp_path, *, sleep_s: float | None = None):
+    script = tmp_path / "nvidia-smi"
+    body = [
+        "#!" + sys.executable,
+        "import os, sys, time",
+        f"sleep_s = {sleep_s!r} if {sleep_s!r} is not None else float(os.environ.get('FAKE_SMI_SLEEP', '0') or 0)",
+        "if sleep_s:",
+        "    time.sleep(sleep_s)",
+        "print('0, %s, 98, 2872, 112.99, 53.56, 96006')" % GPU0,
+        "print('1, %s, 0, 210, 7.19, 44.55, 38')" % GPU1,
+    ]
+    script.write_text("\n".join(body) + "\n", encoding="utf-8")
+    script.chmod(0o755)
+    return script
+
+
+def _sidecar_csv_with_cover(tmp_path, *, sleep_s: float | None = None,
+                            gap_cover: bool = False):
+    """Produce a real sidecar CSV whose wall timestamps cover the actual
+    peer-run window that follows immediately afterwards."""
+    from betterbench import power_sidecar
+    stub = _sidecar_smi_stub(tmp_path, sleep_s=sleep_s)
+    now = time.time()
+    counter = {"n": 0}
+
+    def wall_clock():
+        n = counter["n"]
+        counter["n"] += 1
+        if gap_cover:
+            # Second sample gets a future +0.5s wall stamp; with sleep_s=0.7
+            # the sidecar gap interval surrounds the peer-run window that
+            # starts right after the sidecar returns.
+            return time.time() + (0.5 if n >= 1 else 0.0)
+        return now + n * 60.0
+
+    out = tmp_path / "power-sidecar.csv"
+    summary = power_sidecar.run_sidecar(
+        uuids=[GPU0, GPU1], out=out, interval=0.05, duration=0.01,
+        nvidia_smi=str(stub), wall_clock=wall_clock)
+    return out, summary
+
+
+def _peer_meta(tmp_path, *, with_vram: bool = True):
+    meta = {"max_running": 4, "max_queue": 0, "gpu_mode": "peer",
+            "gpu_devices": "0,1"}
+    if with_vram:
+        meta["gpu_inventory"] = [
+            {"index": 0, "name": "RTX PRO 6000", "uuid": GPU0,
+             "vram_used_mib": 96006.0, "vram_total_mib": 97887.0,
+             "power_limit_w": 450.0},
+            {"index": 1, "name": "RTX 3500 Ada", "uuid": GPU1,
+             "vram_used_mib": 38.0, "vram_total_mib": 12282.0,
+             "power_limit_w": None},
+        ]
+    return _write_json(tmp_path / f"meta-{with_vram}.json", meta)
+
+
+def test_peer_run_sidecar_to_report_e2e_energy_power_vram_scope(
+        server, tmp_path, monkeypatch):
+    from betterbench.cli import main
+    base = _sb_metrics_mock(server)
+    targets = _write_json(tmp_path / "targets.json", [{
+        "id": "hy41-peer", "endpoint": base, "model": "mock",
+        "gpu_uuids": [GPU0, GPU1], "slots": 4, "queue_slots": 0,
+        "weight": 1.0,
+    }])
+    meta = _peer_meta(tmp_path, with_vram=True)
+    csv_path, sidecar_summary = _sidecar_csv_with_cover(tmp_path)
+    assert sidecar_summary["samples"] >= 2
+    assert sidecar_summary["gaps"] == 0
+    text = csv_path.read_text(encoding="utf-8")
+    assert "INVALID_POWER_GAP" not in text
+    assert GPU0 in text and GPU1 in text
+    home = tmp_path / "bb"
+    monkeypatch.setenv("BETTERBENCH_HOME", str(home))
+    main([
+        "peer-run", "--targets", str(targets), "--peer-group", "hy41-tp2-v1",
+        "--arm", "B-e2e", "--pair-id", "pair-e2e", "--client-count", "2",
+        "--context", "1k", "--output-tokens", "4",
+        "--requests-per-client", "1", "--server-meta", str(meta),
+        "--power-log", str(csv_path),
+        "--comment", "repo:test branch:test commit:e2e",
+        "--no-update-check",
+    ])
+    runs = _run_dirs(home)
+    assert len(runs) == 1
+    d = runs[0]
+    report = json.loads((d / "report.json").read_text())
+    md = (d / "report.md").read_text()
+    html = (d / "report.html").read_text()
+
+    # Sidecar CSV -> --power-log -> parser series per UUID.
+    series = report["power_series"]
+    assert series["available"] is True
+    assert series["gpu_count"] == 2
+    assert set(series["gpus"]) == {GPU0, GPU1}
+    assert series["rows_skipped"] == 0
+    assert series["invalid_power_gap_count"] == 0
+    assert series["duplicate_rows"] == 0
+    assert series["gpus"][GPU0]["mean_w"] == pytest.approx(112.99)
+    assert series["gpus"][GPU1]["mean_w"] == pytest.approx(7.19)
+    assert series["gpus"][GPU0]["missing_samples"] == 0
+    assert series["gpus"][GPU1]["missing_samples"] == 0
+    assert series["source_sha256"] == hashlib.sha256(
+        csv_path.read_bytes()).hexdigest()
+
+    # Report contains per-GPU energy by trapezoid over the peer_run window;
+    # constant stub watts => hand calculation P * (end - start).
+    phase = report["power_energy"]["phases"]["peer_run"]
+    dur = phase["end"] - phase["start"]
+    assert dur > 0
+    assert phase["per_gpu"][GPU0]["energy_j"] == pytest.approx(
+        112.99 * dur, rel=2e-2)
+    assert phase["per_gpu"][GPU1]["energy_j"] == pytest.approx(
+        7.19 * dur, rel=2e-2)
+    assert phase["energy_j"] == pytest.approx(
+        (112.99 + 7.19) * dur, rel=2e-2)
+    assert phase["covered_s"] == pytest.approx(dur, rel=1e-3)
+    assert phase["coverage_fraction"] == pytest.approx(1.0, abs=1e-3)
+    assert phase["gap_detected"] is False
+    assert phase["all_gpus_covered"] is True
+    assert phase["gpus_missing"] == []
+
+    # B4 VRAM used/total + power limit from server_meta (not CSV/targets).
+    assert "Server GPU / VRAM" in md and "Server GPU / VRAM" in html
+    for needle in ("RTX PRO 6000", "RTX 3500 Ada", "96,006", "97,887",
+                   "12,282", "450"):
+        assert needle in md, needle
+        assert needle in html, needle
+    assert "GPU1" in md and "not supplied" in md  # Ada power.limit=[N/A]
+    assert "Power / Energie" in md and "Power / Energie" in html
+    assert GPU0 in md and GPU1 in md and GPU0 in html and GPU1 in html
+
+    # collector_scope still honest for the single endpoint.
+    scope = report["telemetry"]["collector_scope"]
+    assert scope["mode"] == "single_endpoint"
+    assert scope["target_count"] == 1
+    assert scope["covered_target_ids"] == ["hy41-peer"]
+    assert scope["uncovered_target_ids"] == []
+    assert "collector_scope" in md and "collector_scope" in html
+
+    # Second run with meta lacking VRAM fields -> explicit not supplied,
+    # never invented from the CSV memory.used column.
+    home2 = tmp_path / "bb-novram"
+    monkeypatch.setenv("BETTERBENCH_HOME", str(home2))
+    main([
+        "peer-run", "--targets", str(targets), "--peer-group", "hy41-tp2-v1",
+        "--arm", "B-e2e-novram", "--pair-id", "pair-e2e-novram",
+        "--client-count", "2", "--context", "1k", "--output-tokens", "4",
+        "--requests-per-client", "1",
+        "--server-meta", str(_peer_meta(tmp_path, with_vram=False)),
+        "--power-log", str(csv_path),
+        "--comment", "repo:test branch:test commit:e2e-novram",
+        "--no-update-check",
+    ])
+    d2 = _run_dirs(home2)[0]
+    md2 = (d2 / "report.md").read_text()
+    html2 = (d2 / "report.html").read_text()
+    assert "Server GPU / VRAM" in md2 and "Server GPU / VRAM" in html2
+    assert "GPU0" in md2 and "not supplied" in md2
+    assert "Fehlende Metadaten bleiben `not supplied`" in md2
+    assert "GPU-VRAM belegt / gesamt" in md2
+    assert "Feld fehlt in server_meta/server_adapter" in md2
+    assert "Fehlende Metadaten bleiben" in html2 and "not supplied" in html2
+    assert "96,006" not in md2 and "97,887" not in md2
+    assert "96,006" not in html2 and "97,887" not in html2
+
+
+def test_peer_run_missing_power_log_flag_fails_closed(
+        server, tmp_path, monkeypatch):
+    from betterbench.cli import main
+    base = _sb_metrics_mock(server)
+    targets = _write_json(tmp_path / "targets.json", [{
+        "id": "hy41-peer", "endpoint": base, "model": "mock",
+        "gpu_uuids": [GPU0], "slots": 4, "weight": 1.0,
+    }])
+    home = tmp_path / "bb-missing-power"
+    monkeypatch.setenv("BETTERBENCH_HOME", str(home))
+    missing_csv = tmp_path / "does-not-exist.csv"
+    with pytest.raises(SystemExit) as exc:
+        main([
+            "peer-run", "--targets", str(targets), "--arm", "B-miss",
+            "--pair-id", "pair-miss", "--client-count", "1",
+            "--context", "1k", "--output-tokens", "4",
+            "--requests-per-client", "1",
+            "--power-log", str(missing_csv),
+            "--comment", "repo:test branch:test commit:miss",
+            "--no-update-check",
+        ])
+    assert "--power-log" in str(exc.value)
+    assert "unreadable" in str(exc.value)
+    # No silent success / no run-dir artifact set on the fail-closed path.
+    assert _run_dirs(home) == []
+
+
+def test_peer_run_sidecar_gap_report_is_honest_about_coverage(
+        server, tmp_path, monkeypatch):
+    from betterbench.cli import main
+    base = _sb_metrics_mock(server)
+    targets = _write_json(tmp_path / "targets.json", [{
+        "id": "hy41-peer", "endpoint": base, "model": "mock",
+        "gpu_uuids": [GPU0, GPU1], "slots": 4, "weight": 1.0,
+    }])
+    # Real sidecar with a slow stub => INVALID_POWER_GAP marker line.
+    csv_path, summary = _sidecar_csv_with_cover(tmp_path, sleep_s=0.7,
+                                                gap_cover=True)
+    assert summary["gaps"] >= 1
+    text = csv_path.read_text(encoding="utf-8")
+    assert "INVALID_POWER_GAP" in text
+    home = tmp_path / "bb-gap"
+    monkeypatch.setenv("BETTERBENCH_HOME", str(home))
+    main([
+        "peer-run", "--targets", str(targets), "--arm", "B-gap",
+        "--pair-id", "pair-gap", "--client-count", "1",
+        "--context", "1k", "--output-tokens", "4",
+        "--requests-per-client", "1",
+        "--server-meta", str(_peer_meta(tmp_path, with_vram=True)),
+        "--power-log", str(csv_path),
+        "--comment", "repo:test branch:test commit:gap",
+        "--no-update-check",
+    ])
+    d = _run_dirs(home)[0]
+    report = json.loads((d / "report.json").read_text())
+    md = (d / "report.md").read_text()
+    html = (d / "report.html").read_text()
+    series = report["power_series"]
+    assert series["available"] is True
+    assert series["rows_skipped"] >= 1
+    assert series["invalid_power_gap_count"] >= 1
+    assert series["power_gaps"]
+    phase = report["power_energy"]["phases"]["peer_run"]
+    assert phase["gap_detected"] is True
+    assert phase["gap_s"] > 0
+    assert phase["coverage_fraction"] < 1.0
+    assert phase["gap_coverage_note"]
+    assert "invalid_power_gap_count=1" in md
+    assert "gap_detected" in md and "| True |" in md
+    assert "gap_detected" in html and "True" in html
+    assert "coverage_fraction" in md and "coverage_fraction" in html
+    assert "| 0.0000 |" in md
+
+
+def test_peer_run_collector_scope_uncovered_warning_in_all_artifacts(
+        server, tmp_path, monkeypatch):
+    from betterbench.cli import main
+    base = _sb_metrics_mock(server)
+    # Both spellings hit the same loopback mock; endpoints differ, so the
+    # targets[0]-only collector leaves the second target uncovered.
+    targets = _write_json(tmp_path / "targets-uncovered.json", [{
+        "id": "hy41-peer", "endpoint": base, "model": "mock",
+        "gpu_uuids": ["GPU-A"], "slots": 4, "weight": 1.0,
+    }, {
+        "id": "hy41-second", "endpoint": base + "/", "model": "mock",
+        "gpu_uuids": ["GPU-B"], "slots": 4, "weight": 1.0,
+    }])
+    home = tmp_path / "bb-uncovered"
+    monkeypatch.setenv("BETTERBENCH_HOME", str(home))
+    main([
+        "peer-run", "--targets", str(targets), "--peer-group", "hy41-tp2-v1",
+        "--arm", "B-uncovered", "--pair-id", "pair-uncovered",
+        "--client-count", "1", "--context", "1k", "--output-tokens", "4",
+        "--requests-per-client", "1",
+        "--comment", "repo:test branch:test commit:uncovered",
+        "--no-update-check",
+    ])
+    d = _run_dirs(home)[0]
+    report = json.loads((d / "report.json").read_text())
+    md = (d / "report.md").read_text()
+    html = (d / "report.html").read_text()
+    scope = report["telemetry"]["collector_scope"]
+    assert scope["mode"] == "single_endpoint"
+    assert scope["target_id"] == "hy41-peer"
+    assert scope["target_count"] == 2
+    assert scope["covered_target_ids"] == ["hy41-peer"]
+    assert scope["uncovered_target_ids"] == ["hy41-second"]
+    assert "hy41-second" in (scope["warning"] or "")
+    assert "not polled" in (scope["warning"] or "")
+    for artifact in (md, html):
+        assert "collector_scope" in artifact
+        assert "hy41-second" in artifact
+        assert "uncovered" in artifact
+        assert "not polled" in artifact
+        assert "targets[0]-only collector" in artifact

@@ -171,6 +171,8 @@ def parse_power_csv(text: str) -> dict:
         "samples": [],
         "rows_skipped": 0,
         "duplicate_rows": 0,
+        "invalid_power_gap_count": 0,
+        "power_gaps": [],
     }
     raw_lines = [(i, line.strip()) for i, line in enumerate(text.splitlines())
                  if line.strip() and not line.lstrip().startswith("#")]
@@ -206,7 +208,21 @@ def parse_power_csv(text: str) -> dict:
     gpu_indices: dict[str, Any] = {}
     duplicate_rows = 0
     skipped = 0
+    gap_markers: list[dict] = []
     for _, line in raw_lines[jump:]:
+        if "INVALID_POWER_GAP" in line:
+            parts = [p.strip().strip('"') for p in line.split(",")]
+            ts_gap = (_parse_timestamp(parts[1]) if len(parts) > 1 else None)
+            gap_s = None
+            for token in parts[1:]:
+                if token.startswith("gap_s="):
+                    try:
+                        gap_s = float(token.split("=", 1)[1])
+                    except ValueError:
+                        gap_s = None
+            gap_markers.append({"t_epoch_s": ts_gap, "gap_s": gap_s})
+            skipped += 1
+            continue
         parts = [p.strip().strip('"') for p in line.split(",")]
         if max(ts_idx, power_idx) >= len(parts):
             skipped += 1
@@ -241,6 +257,8 @@ def parse_power_csv(text: str) -> dict:
         base["reason"] = UNPARSEABLE_REASON
         base["rows_skipped"] = skipped
         base["duplicate_rows"] = duplicate_rows
+        base["invalid_power_gap_count"] = len(gap_markers)
+        base["power_gaps"] = gap_markers
         return base
 
     all_ts = sorted({ts for points in per_gpu.values() for ts in points})
@@ -312,6 +330,8 @@ def parse_power_csv(text: str) -> dict:
         "samples": total_samples,
         "rows_skipped": skipped,
         "duplicate_rows": duplicate_rows,
+        "invalid_power_gap_count": len(gap_markers),
+        "power_gaps": gap_markers,
     })
     return base
 
@@ -428,19 +448,36 @@ def energy_windows(series: dict, windows: dict[str, dict]) -> dict[str, dict]:
         else:
             gpu_energies: list[float] = []
             coverages: list[float] = []
+            gap_overlap_s = 0.0
+            for gap in series.get("power_gaps") or []:
+                if not isinstance(gap, dict):
+                    continue
+                gt = gap.get("t_epoch_s")
+                gs = gap.get("gap_s")
+                if _is_num(gt) and _is_num(gs) and float(gs) > 0:
+                    gstart = float(gt) - float(gs)
+                    gend = float(gt)
+                    gap_overlap_s += max(
+                        0.0, min(float(end), gend) - max(float(start), gstart))
             for key, samples in per_gpu_samples.items():
                 gpu_energy = integrate_energy_j(samples, float(start), float(end))
                 gpu_covered: float | None = None
+                raw_covered = None
                 if gpu_energy is not None and samples:
                     lo = max(float(start), samples[0][0])
                     hi = min(float(end), samples[-1][0])
-                    gpu_covered = max(0.0, hi - lo)
+                    raw_covered = max(0.0, hi - lo)
+                    gpu_covered = max(0.0, raw_covered - min(
+                        raw_covered, gap_overlap_s))
                 fraction = (gpu_covered / duration
                             if gpu_covered is not None and duration and duration > 0
                             else None)
                 per_gpu[key] = {
                     "energy_j": gpu_energy,
                     "covered_s": gpu_covered,
+                    "raw_covered_s": raw_covered,
+                    "gap_s": gap_overlap_s,
+                    "gap_detected": gap_overlap_s > 0,
                     "coverage_fraction": fraction,
                     "energy_per_token_j": (gpu_energy / tokens
                                            if gpu_energy is not None and tokens
@@ -473,6 +510,9 @@ def energy_windows(series: dict, windows: dict[str, dict]) -> dict[str, dict]:
             "end": end,
             "duration_s": duration,
             "covered_s": coverage,
+            "coverage_fraction": (coverage / duration
+                                  if coverage is not None and duration
+                                  and duration > 0 else None),
             "energy_j": energy,
             "energy_per_token_j": (energy / tokens
                                    if energy is not None and tokens else None),
@@ -480,6 +520,11 @@ def energy_windows(series: dict, windows: dict[str, dict]) -> dict[str, dict]:
             "token_basis": spec.get("token_basis"),
             "per_gpu": per_gpu,
             "gpus_missing": missing_gpus,
+            "gap_s": gap_overlap_s if per_gpu_samples else 0.0,
+            "gap_detected": (gap_overlap_s > 0) if per_gpu_samples else False,
+            "gap_coverage_note": (("INVALID_POWER_GAP in window; coverage "
+                                   "reduced by gap_s") if gap_overlap_s > 0
+                                  else None),
             "all_gpus_covered": (not missing_gpus) if per_gpu_samples else None,
             "reason": reason,
         }

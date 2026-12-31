@@ -153,7 +153,8 @@ def _attach_power(report: dict, args, groups: dict | None = None) -> None:
         if groups:
             empty_result = {
                 "start": None, "end": None, "duration_s": None,
-                "covered_s": None, "energy_j": None,
+                "covered_s": None, "coverage_fraction": None,
+                "energy_j": None,
                 "energy_per_token_j": None, "tokens": None,
                 "token_basis": None, "reason": power.NO_POWER_REASON}
             for group_name, value in groups.items():
