@@ -1127,6 +1127,7 @@ PAGE_CSS = r"""  :root {
   .b4 h3 { font:600 15px/1.3 var(--sans); margin:12px 0 6px; }
   .b4 .finding { margin:6px 0 10px; }
   .decision-context { font-size:12px; line-height:1.4; color:var(--ink-2); margin:2px 0 6px; }
+  .axis-caption { font-size:11.5px; line-height:1.35; color:var(--muted); margin:4px 0 0; }
   .b4 table.kv td:first-child, .b4 table.kv th:first-child { min-width:110px; }
   .b4-kpis { display:flex; flex-wrap:wrap; gap:10px; margin:10px 0 12px; }
   .b4-kpi { flex:1 1 190px; min-width:0; border:1px solid var(--border);
@@ -1169,9 +1170,9 @@ PAGE_CSS = r"""  :root {
     .b4-kpi strong { font-size:14px; }
     .b4-kpi small { font-size:9px; }
     .b4-chart-card { padding:6px; margin:4px 0 6px; }
-    .b4-chart .tick { font-size:20px; }
-    .b4-chart .axtitle { font-size:18px; }
-    .b4-chart .lab { font-size:18px; }
+    .b4-chart .tick { font-size:27px; }
+    .b4-chart .lab { font-size:24px; }
+    .axis-caption { font-size:11px; }
     .tile { padding:10px; }
     .tile .val { font-size:22px; }
     figure { padding:12px 10px 10px; }

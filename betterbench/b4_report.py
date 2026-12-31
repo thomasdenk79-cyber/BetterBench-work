@@ -726,7 +726,8 @@ def render_run_overview_html(model: dict) -> str:
     c1_html = ""
     if len(conc) > 1:
         chart = render_concurrency_svg(
-            [{"label": "Lauf", "concurrency": conc}], height=190)
+            [{"label": str(ov.get("model") or "Lauf"), "concurrency": conc}],
+            height=190)
         c1_rows = "".join(
             f"<tr><td>C{_esc(lv)}</td><td class=\"num\">"
             f"{_esc(_fmt_num(val, 1))}</td></tr>"
@@ -837,11 +838,12 @@ def render_run_b4_html(results: dict, provenance: dict | None = None) -> str:
     """Combined owner-fields + power/energy HTML section (details area)."""
     model = build_run_b4(results, provenance)
     pm = model["power"]
+    single_label = str((model.get("overview") or {}).get("model") or "Lauf")
     parts = [owner_fields_html(model)]
     parts.append('<section class="b4 b4-power"><h2>Leistung, Wattkurve und Energie</h2>')
     if pm.get("available") and pm.get("gpus"):
-        parts.append(render_watt_svg([{"label": "Lauf", "power": pm}]))
-        gif = animated_watt_gif([{"label": "Lauf", "power": pm}])
+        parts.append(render_watt_svg([{"label": single_label, "power": pm}]))
+        gif = animated_watt_gif([{"label": single_label, "power": pm}])
         if gif:
             parts.append(
                 '<figure class="b4-chart-card"><figcaption><span class="t">'
@@ -854,7 +856,6 @@ def render_run_b4_html(results: dict, provenance: dict | None = None) -> str:
     else:
         parts.append(f'<p class="note">Wattkurve: {MISSING} '
                      f'({_esc(pm.get("reason") or "kein Power-Log geliefert")}).</p>')
-    single_label = str((model.get("overview") or {}).get("model") or "Lauf")
     parts.append(_power_series_table_html(
         _power_series_rows_from_power(pm, single_label)))
     parts.append(energy_table_html(model))
@@ -1474,10 +1475,6 @@ def _svg_axes(width: int, height: int, pad: dict, xr, yr, xlabel, ylabel,
             xx = sx(xv)
             parts.append(f'<text class="tick" x="{xx:.1f}" y="{height - pad["b"] + 17}" '
                          f'text-anchor="middle">{xlab}</text>')
-    parts.append(f'<text class="axtitle" x="{width - pad["r"]}" y="{height - 6}" '
-                 f'text-anchor="end">{_esc(xlabel)}</text>')
-    parts.append(f'<text class="axtitle" x="{pad["l"]}" y="14">'
-                 f'{_esc(ylabel)}</text>')
     return parts, sx, sy
 
 
@@ -1508,7 +1505,7 @@ def render_watt_svg(records: list[dict], *, width: int = 860, height: int = 250)
             all_w.extend(s["power_w"] for s in samples)
     if not lines:
         return f'<p class="note">Wattkurve: {MISSING} (keine Leistungsreihe).</p>'
-    pad = {"l": 58, "r": 16, "t": 28, "b": 42}
+    pad = {"l": 58, "r": 16, "t": 38, "b": 36}
     xr = _range(all_t) if len(set(all_t)) > 1 else (all_t[0] - 1, all_t[0] + 1)
     yr = _range(all_w)
     yr = (max(0.0, yr[0]), yr[1])
@@ -1528,7 +1525,9 @@ def render_watt_svg(records: list[dict], *, width: int = 860, height: int = 250)
                      f'cy="{sy(last["power_w"]):.1f}" r="3" fill="{color}"/>')
     parts.append("</svg>")
     return ('<figure class="b4-chart-card"><figcaption><span class="t">'
-            'Wattkurve je GPU (1-Hz power_series)</span></figcaption>'
+            'Wattkurve je GPU (1-Hz power_series)</span> '
+            '<span class="axis-caption">X: Zeit seit erster Probe (s)'
+            ' · Y: Leistung (W)</span></figcaption>'
             '<div class="legend">' + "".join(legend) + "</div>"
             + "".join(parts) + "</figure>")
 
@@ -1560,7 +1559,7 @@ def render_concurrency_svg(records: list[dict], *,
             all_y.extend(p[1] for p in pts)
     if not series:
         return f'<p class="note">C1..CX-Diagramm: {MISSING} (keine Concurrency-Reihe).</p>'
-    pad = {"l": 62, "r": 16, "t": 38, "b": 42}
+    pad = {"l": 66, "r": 16, "t": 38, "b": 36}
     xr = (min(all_x), max(all_x)) if min(all_x) != max(all_x) else (
         min(all_x) - 0.5, max(all_x) + 0.5)
     yr = _range(all_y)
@@ -1584,7 +1583,9 @@ def render_concurrency_svg(records: list[dict], *,
                       f'</span>{_esc(name)}</span>')
     parts.append("</svg>")
     return ('<figure class="b4-chart-card"><figcaption><span class="t">'
-            'C1..CX Gesamt-Diagramm (Aggregat tok/s)</span></figcaption>'
+            'C1..CX Gesamt-Diagramm (Aggregat tok/s)</span> '
+            '<span class="axis-caption">X: Parallelität Cx (C1..CX)'
+            ' · Y: Aggregat tok/s</span></figcaption>'
             '<div class="legend">' + "".join(legend) + "</div>"
             + "".join(parts) + "</figure>")
 
@@ -1596,7 +1597,7 @@ def render_pareto_svg(points: list[dict], *,
     if not usable:
         return (f'<p class="note">Pareto-Diagramm: {MISSING} '
                 '(braucht Speed und Energie/Token oder Leistung).</p>')
-    pad = {"l": 66, "r": 20, "t": 30, "b": 44}
+    pad = {"l": 66, "r": 20, "t": 38, "b": 36}
     xs = [float(p["x"]) for p in usable]
     ys = [float(p["y"]) for p in usable]
     xr = _range(xs)
@@ -1635,8 +1636,9 @@ def render_pareto_svg(points: list[dict], *,
              if "axtitle" in p and xlabel in p else p for p in parts]
     return ('<figure class="b4-chart-card"><figcaption><span class="t">'
             f'Pareto: {_esc(xlabel)} gegen {_esc(ylabel)} '
-            '(Punkt = Variante, ★ = Front)'
-            '</span></figcaption>'
+            '(Punkt = Variante, ★ = Front)</span> '
+            f'<span class="axis-caption">X: {_esc(xlabel)}'
+            f' · Y: {_esc(ylabel)}</span></figcaption>'
             '<div class="legend">' + "".join(legend) + "</div>"
             + "".join(parts) + "</figure>")
 
@@ -2503,6 +2505,9 @@ def render_comparison_html(model: dict) -> str:
         ".note,.src,small{font-size:12px;color:var(--muted)}"
         ".finding{font-size:15px;line-height:1.5;color:var(--ink2);margin:6px 0 12px}"
         ".decision-context{font-size:12px;line-height:1.4;color:var(--ink2);margin:2px 0 6px}"
+        ".axis-caption{font-size:11.5px;line-height:1.35;color:var(--muted);"
+        "margin:4px 0 0}"
+        ".b4-chart .tick{font-size:11px}.b4-chart .lab{font-size:12px}"
         ".b4-conclusion{font-size:13px;line-height:1.4;margin:4px 0 8px}"
         ".b4-caveat{border-left:3px solid var(--axis);padding-left:8px}"
         ".b4-kpis{display:flex;flex-wrap:wrap;gap:10px;margin:10px 0 14px}"
@@ -2566,8 +2571,9 @@ def render_comparison_html(model: dict) -> str:
         "gap:5px;margin:6px 0 8px}.b4-kpi{padding:6px 7px}"
         ".b4-kpi .k{font-size:10px}.b4-kpi strong{font-size:15px}"
         ".b4-chart-card{padding:8px 8px;margin-bottom:8px}"
-        ".b4-chart .tick{font-size:20px}.b4-chart .axtitle{font-size:18px}"
-        ".b4-chart .lab{font-size:18px}.tscroll{overflow-x:auto}"
+        ".b4-chart .tick{font-size:27px}"
+        ".b4-chart .lab{font-size:24px}"
+        ".axis-caption{font-size:11px}.tscroll{overflow-x:auto}"
         ".b4-overview-table thead th{white-space:normal;letter-spacing:0}"
         ".b4-overview-table th,.b4-overview-table td{padding-left:8px;"
         "padding-right:4px}"

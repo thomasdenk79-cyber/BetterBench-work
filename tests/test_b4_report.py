@@ -527,3 +527,52 @@ def test_single_md_and_html_include_watt_timeseries_before_energy():
     assert html_ts < html_en
     assert "Leistung, Wattkurve und Energie" in md
     assert "Leistung, Wattkurve und Energie" in html
+
+
+def test_sol_mobile_axes_html_caption_and_real_series_label(tmp_path):
+    from betterbench import power
+    results = _simple_results()
+    results["env"]["model"] = "A1"
+    results["energy_per_token_j"] = 2.42
+    results["concurrency"] = [
+        {"level": 1, "ok": 2, "requests": 2, "aggregate_tps": 80.0,
+         "ttft_ms": [10.0, 11.0], "decode_tps": [80.0, 82.0]},
+        {"level": 2, "ok": 2, "requests": 2, "aggregate_tps": 150.0,
+         "ttft_ms": [15.0, 16.0], "decode_tps": [75.0, 77.0]}]
+    csv_text, base = _dual_gpu_csv()
+    results["power_series"] = power.parse_power_csv(csv_text)
+    results["power_energy"] = {
+        "available": True,
+        "stages": power.energy_windows(results["power_series"], {
+            "1k": {"start": base, "end": base + 7, "tokens": 100,
+                   "token_basis": "completion_tokens"}})}
+    html = render_html(results)
+    assert 'class="axis-caption"' in html
+    assert "X: Parallelität Cx (C1..CX)" in html
+    assert "Y: Aggregat tok/s" in html
+    assert "X: Zeit seit erster Probe (s)" in html
+    assert "Y: Leistung (W)" in html
+    # Responsive SVG tick font ~27 user units -> ~10.4 px effective at 390 px
+    assert ".b4-chart .tick { font-size:27px; }" in html
+    assert ">A1</span></div>" in html
+    assert ">Lauf</span>" not in html
+    assert "A1: GPU-A" in html
+
+    meta = _meta_with_all_fields()
+    prov = {"server": machine.server_block({}, meta)}
+    docs = []
+    for label in ("A1", "B1"):
+        doc = json.loads(json.dumps(results))
+        doc["env"]["model"] = label
+        d = tmp_path / label
+        d.mkdir()
+        (d / "report.json").write_text(json.dumps(doc))
+        (d / "provenance.json").write_text(json.dumps(prov))
+        docs.append(str(d))
+    model = b4_report.build_comparison(docs)
+    compare = b4_report.render_comparison_html(model)
+    assert 'class="axis-caption"' in compare
+    assert "X: Parallelität Cx (C1..CX)" in compare
+    assert "X: Zeit seit erster Probe (s)" in compare
+    assert ".b4-chart .tick{font-size:27px}" in compare
+    assert "X: prefill tok/s" in compare
