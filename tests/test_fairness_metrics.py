@@ -454,3 +454,31 @@ def test_missing_quality_verified_key_yields_all_unknown_and_none_provenance():
     fairness.annotate_measurements(doc)
     assert all(m["usefulness"] == "unknown" and m["usefulness_reason"]
                for m in doc["measurements"])
+
+
+def test_trajectory_missing_quality_verified_yields_unknown_per_turn(monkeypatch):
+    """Nachtrag 17: the real trajectory producer never sets quality_verified;
+    every productive turn must stay unknown per turn (never verified)."""
+    _fake_stream(monkeypatch)
+    cfg = dict(
+        cx=2, blocks=["prose", "struct"], block_increment_tokens=24,
+        initial_context_tokens=16, hard_limit_tokens=512,
+        reserve_output_tokens=16, reserve_summary_tokens=12,
+        requested_trigger_tokens=60, compact_to_tokens=16,
+        max_cycles_per_agent=1, max_running=2, seed=7)
+    doc = asyncio.run(trajectory.run_trajectory("http://x", "m", **cfg))
+    assert validate_smart_run(doc) == []
+    productive = [m for m in doc["measurements"] if m.get("kind") == "productive"]
+    assert productive
+    assert all("quality_verified" not in m for m in doc["measurements"])
+    for m in productive:
+        assert m.get("status") == "ok"
+        assert m.get("usefulness") == "unknown"
+        assert m.get("usefulness_reason") == (
+            "quality_verified missing (no quality verification)")
+    fair = doc["fairness"]
+    assert fair["useful_completions_total"] == 0
+    assert fair["denominators"]["unknown_turns_count"] == len(productive)
+    assert fair["provenance"]["usefulness"]["verified_source"] == "none"
+    assert fair["provenance"]["usefulness"]["quality_verified_counts"][
+        "missing_key"] == len(doc["measurements"])
