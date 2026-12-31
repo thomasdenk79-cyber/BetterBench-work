@@ -3,8 +3,9 @@ from __future__ import annotations
 
 import numpy as np
 
-from .client import (classify_chunking, delivery_gaps,
-                     measured_delivery_gaps, raw_delivery_gaps)
+from .client import (MEASUREMENT_SCHEMA_VERSION, classify_chunking,
+                     delivery_gaps, measured_delivery_gaps,
+                     raw_delivery_gaps, validate_measurement_schema)
 from .metrics import (Dist, enough_samples_for_percentile, itl_to_rate_samples,
                       summarize, tpot_ms, tpot_samples)
 
@@ -17,6 +18,7 @@ def run_gaps_ms(r: dict) -> list[float]:
     so the measured series is exactly recoverable, and old results re-render
     under the honest columns instead of being refused.
     """
+    validate_measurement_schema(r)
     gaps = r.get("update_gaps_ms")
     if gaps is not None:
         return gaps
@@ -682,6 +684,7 @@ def build_measurement(results: dict) -> dict:
     else:
         tokenization = "mixed"
     return {
+        "schema_version": MEASUREMENT_SCHEMA_VERSION,
         "timing": "client_http_stream",
         "tokenization": tokenization,
         "token_source_runs": counts,

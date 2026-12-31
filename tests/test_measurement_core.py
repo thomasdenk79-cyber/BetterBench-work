@@ -201,6 +201,35 @@ def test_stream_failed_response_events_preserve_order_and_end(server):
     assert res.events[-1]["reason"] == res.events[-2]["reason"]
 
 
+def test_stream_records_schema_version_bound_to_clock_and_origin(server):
+    from betterbench.client import MEASUREMENT_SCHEMA_VERSION
+    url = server(tokens=4)
+    res = stream_chat_sync(url, "mock", [{"role": "user", "content": "hi"}],
+                           max_tokens=4, temperature=0.0, timeout=10.0)
+    assert res.schema_version == MEASUREMENT_SCHEMA_VERSION == 4
+    assert res.clock_id and res.origin_ns is not None
+    assert res.events[0]["t_ns"] == 0
+    assert res.events[0]["clock_id"] == res.clock_id
+    assert res.as_dict()["schema_version"] == 4
+
+
+def test_foreign_measurement_schema_version_is_a_clear_error():
+    from betterbench.client import validate_measurement_schema
+    rec = {"ok": True, "category": "prose", "ttft_ms": 50.0,
+           "decode_tps": 100.0, "update_gaps_ms": [10.0],
+           "completion_tokens": 2, "n_chunks": 2, "schema_version": 999}
+    results = {"schema": 3, "betterbench_version": "x",
+               "corpus_version": "1.0", "env": {}, "config": {},
+               "single_stream": {"prose": [rec]}}
+    with pytest.raises(ValueError, match="unsupported measurement schema_version"):
+        render_markdown(results)
+    assert any("schema_version" in i for i in validate_results(results))
+    with pytest.raises(ValueError, match="unsupported measurement schema_version"):
+        validate_measurement_schema(rec)
+    # Legacy rows without the field remain accepted.
+    assert validate_measurement_schema({"ok": True}) is None
+
+
 @pytest.mark.parametrize("field", ["tokens", "token_ids"])
 def test_tokenize_fallback_uses_prompt_count_and_cache(server, monkeypatch, field):
     import betterbench.client as client

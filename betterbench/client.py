@@ -47,6 +47,29 @@ from .engine_fields import extract_engine_fields
 # within that epoch, so simultaneous events stay ordered by seq.
 CLIENT_CLOCK_ID = f"perf_counter_ns:{os.getpid()}:{time.time_ns()}"
 
+# Explicit measurement-record schema version (the "v4" measurement contract).
+# Legacy records written before this field existed carry no schema_version and
+# remain readable; a foreign value is a hard error, never silently reinterpreted.
+MEASUREMENT_SCHEMA_VERSION = 4
+
+
+def validate_measurement_schema(record: dict) -> int | None:
+    """Return an explicit supported schema_version, or None for legacy rows.
+
+    Legacy result rows without the field are accepted. A foreign version (or an
+    explicit invalid value) raises ValueError so readers do not misinterpret it.
+    """
+    if not isinstance(record, dict) or "schema_version" not in record:
+        return None
+    version = record.get("schema_version")
+    if (not isinstance(version, int) or isinstance(version, bool)
+            or version != MEASUREMENT_SCHEMA_VERSION):
+        raise ValueError(
+            f"unsupported measurement schema_version {version!r}; expected "
+            f"{MEASUREMENT_SCHEMA_VERSION} (legacy rows without "
+            "schema_version are accepted)")
+    return version
+
 
 # How far usage.completion_tokens may exceed the chunk count before we stop
 # calling a stream one-token-per-chunk. Both a ratio and an absolute slack:
@@ -387,7 +410,9 @@ class RunResult:
     client_overhead: dict | None = None
     # v4 monotonic event timeline: integer ns relative to the run origin and
     # strict seq per event, plus the clock identity for that process epoch.
+    schema_version: int | None = None
     clock_id: str | None = None
+    origin_ns: int | None = None
     events: list[dict] = field(default_factory=list)
     # v4 validated token evidence (M03): nonnegative-int counts excluding
     # bool, explicit first-bundle size and incremental rate without assuming
@@ -496,12 +521,19 @@ def _record_end(tl: _Timeline, t_ns: int, reason: str | None = None) -> None:
     tl.record("end", t_ns=t_ns, source="client", reason=reason)
 
 
+def _attach_measurement_meta(res: RunResult, tl: _Timeline) -> None:
+    """Bind the explicit schema version to this timeline's clock/origin."""
+    res.schema_version = MEASUREMENT_SCHEMA_VERSION
+    res.clock_id = tl.clock_id
+    res.origin_ns = tl.origin_ns
+    res.events = list(tl.events)
+
+
 def _finalize(res: RunResult, tl: _Timeline, t0: float, t_end: float,
               usage: dict | None, *, first_bundle_tokens: int | None = None,
               saw_done: bool | None = None) -> RunResult:
     chunk_times = tl.times
-    res.clock_id = tl.clock_id
-    res.events = list(tl.events)
+    _attach_measurement_meta(res, tl)
     res.wall_ms = (t_end - t0) * 1000.0
     res.n_chunks = len(chunk_times)
     issues: list[str] = []
@@ -792,8 +824,7 @@ def stream_chat_sync(base_url: str, model: str, messages: list[dict], *,
             tl.record("error", t_ns=now_ns, source="client", reason=res.error)
             _record_end(tl, now_ns, reason=res.error)
             res.wall_ms = (now_ns / 1e9 - t0) * 1000.0
-            res.clock_id = tl.clock_id
-            res.events = list(tl.events)
+            _attach_measurement_meta(res, tl)
             return res
         for raw in resp:                       # yields dechunked lines
             line = raw.decode("utf-8", "replace").strip()
@@ -842,8 +873,7 @@ def stream_chat_sync(base_url: str, model: str, messages: list[dict], *,
                 _record_end(tl, now_ns, reason=detail)
                 res.wall_ms = (now_ns / 1e9 - t0) * 1000.0
                 res.n_chunks = len(tl.times)
-                res.clock_id = tl.clock_id
-                res.events = list(tl.events)
+                _attach_measurement_meta(res, tl)
                 if timings_seen is not None:
                     res.timings = timings_seen
                 return res
@@ -935,8 +965,7 @@ def stream_chat_sync(base_url: str, model: str, messages: list[dict], *,
         _record_end(tl, now_ns, reason=res.error)
         res.wall_ms = (now_ns / 1e9 - t0) * 1000.0
         res.n_chunks = len(tl.times)
-        res.clock_id = tl.clock_id
-        res.events = list(tl.events)
+        _attach_measurement_meta(res, tl)
         if timings_seen is not None:
             res.timings = timings_seen
         return res

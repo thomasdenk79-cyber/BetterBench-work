@@ -12,6 +12,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from .client import MEASUREMENT_SCHEMA_VERSION
+
 _HERE = Path(__file__).resolve().parent
 SHA256_HEX = re.compile(r"^[0-9a-f]{64}$")
 
@@ -94,6 +96,21 @@ def validate_results(results) -> list[str]:
                 "engine_fields"):
         if key in results and not isinstance(results.get(key), dict):
             issues.append(f"{key} must be an object when present")
+    single = results.get("single_stream")
+    if isinstance(single, dict):
+        for recs in single.values():
+            if not isinstance(recs, list):
+                continue
+            for rec in recs:
+                if not isinstance(rec, dict) or "schema_version" not in rec:
+                    continue
+                sv = rec.get("schema_version")
+                if (not isinstance(sv, int) or isinstance(sv, bool)
+                        or sv != MEASUREMENT_SCHEMA_VERSION):
+                    issues.append(
+                        f"unsupported measurement schema_version {sv!r}; "
+                        f"expected {MEASUREMENT_SCHEMA_VERSION} "
+                        "(legacy rows without the field are accepted)")
     # Paired A/B provenance, when recorded, covers exactly the counted pairs.
     if "pairs" in results and results.get("token_sources") is not None:
         ts_ab = results["token_sources"]
