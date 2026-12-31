@@ -9,21 +9,25 @@ import threading
 
 import pytest
 
+from betterbench.atomic_io import atomic_create
 from betterbench.cli import _atomic_write
 
 
 def test_atomic_write_creates_parents_and_leaves_no_tmp(tmp_path):
     p = tmp_path / "a" / "b" / "results.json"
-    _atomic_write(p, "hello")
+    atomic_create(p, "hello")
     assert p.read_text(encoding="utf-8") == "hello"
     assert list(p.parent.iterdir()) == [p]        # no .tmp residue, no extra files
 
 
-def test_atomic_write_overwrites_completely(tmp_path):
+def test_atomic_create_refuses_existing_target(tmp_path):
+    """Create-new is the contract: an existing target is an error, never replaced."""
     p = tmp_path / "r.json"
-    p.write_text("a shorter old file that used to be here")
-    _atomic_write(p, "xy")                          # shorter than the old file
-    assert p.read_text(encoding="utf-8") == "xy"   # no old tail bleeding through
+    p.write_text("old complete results")
+    with pytest.raises(FileExistsError):
+        atomic_create(p, "new must not overwrite")
+    assert p.read_text(encoding="utf-8") == "old complete results"
+    assert not [f for f in p.parent.iterdir() if f.name.endswith(".tmp")]
 
 
 def test_atomic_write_keeps_the_old_file_when_the_write_fails(tmp_path, monkeypatch):
@@ -53,26 +57,26 @@ def test_atomic_write_cleanups_the_tmp_when_replacement_fails(tmp_path, monkeypa
     assert not [f for f in p.parent.iterdir() if f.name.endswith(".tmp")]
 
 
-def test_atomic_write_concurrent_writers_use_distinct_temps(tmp_path, monkeypatch):
-    """Two writers in one process used to share <name>.<pid>.tmp and could
-    lose one write; each writer must stage in its own unique temp file."""
+def test_atomic_create_final_path_race_allows_exactly_one_winner(tmp_path, monkeypatch):
+    """Two writers racing on the same new target: create-new must yield one
+    winner and one FileExistsError; never a silent overwrite or corrupt mix."""
     p = tmp_path / "results.json"
     barrier = threading.Barrier(2, timeout=5)
-    sources = []
-    orig_replace = os.replace
+    orig_link = os.link
+    links = []
 
-    def replace(src, dst):
-        sources.append(str(src))
+    def link(src, dst):
+        links.append((str(src), str(dst)))
         barrier.wait()
-        return orig_replace(src, dst)
+        return orig_link(src, dst)
 
-    monkeypatch.setattr(os, "replace", replace)
+    monkeypatch.setattr(os, "link", link)
     errors = []
     contents = ("A" * 100_000, "B" * 100_000)
 
     def writer(text):
         try:
-            _atomic_write(p, text)
+            atomic_create(p, text)
         except Exception as exc:  # keep both threads alive for the barrier
             errors.append(exc)
 
@@ -82,7 +86,24 @@ def test_atomic_write_concurrent_writers_use_distinct_temps(tmp_path, monkeypatc
     for t in threads:
         t.join(timeout=10)
     assert not any(t.is_alive() for t in threads)
-    assert not errors
-    assert len(sources) == 2 and len(set(sources)) == 2
+    assert len(links) == 2
+    assert len([e for e in errors if isinstance(e, FileExistsError)]) == 1
+    assert len(errors) == 1
     assert p.read_text(encoding="utf-8") in contents
+    assert not [f for f in p.parent.iterdir() if f.name.endswith(".tmp")]
+
+
+def test_atomic_create_rename_noreplace_fallback_is_also_create_new(tmp_path, monkeypatch):
+    """When hard links are not permitted (EPERM), renameat2(RENAME_NOREPLACE)
+    still creates exactly once and refuses an existing target."""
+    import errno
+    p = tmp_path / "r.json"
+    monkeypatch.setattr(os, "link",
+                        lambda *a: (_ for _ in ()).throw(
+                            OSError(errno.EPERM, "no hard links")))
+    atomic_create(p, "first")
+    assert p.read_text(encoding="utf-8") == "first"
+    with pytest.raises(FileExistsError):
+        atomic_create(p, "second")
+    assert p.read_text(encoding="utf-8") == "first"
     assert not [f for f in p.parent.iterdir() if f.name.endswith(".tmp")]
