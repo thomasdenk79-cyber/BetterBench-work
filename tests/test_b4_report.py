@@ -606,7 +606,8 @@ def test_sol_compare_table_scan_compact_caption_and_word_breaks(tmp_path):
     assert '<div class="table-caption">Was wurde gemessen' in html
     assert "<caption>Was wurde gemessen" not in html
     # scan table uses short forms; full names remain in the Pflichtfeld block
-    assert "<td>RTX PRO 6000</td>" in html
+    assert '<span class="nowrap">RTX PRO 6000</span>' in html
+    assert '<span class="nowrap">PR-5134, PR-5328</span>' in html
     assert "qwen4-test/model.basalt" in html
     assert "PR-5134, PR-5328" in html
     assert "NVIDIA RTX PRO 6000 Blackwell Workstation Edition" in html
