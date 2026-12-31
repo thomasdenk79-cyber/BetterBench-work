@@ -726,7 +726,7 @@ def render_run_overview_html(model: dict) -> str:
     c1_html = ""
     if len(conc) > 1:
         chart = render_concurrency_svg(
-            [{"label": "Lauf", "concurrency": conc}], height=160)
+            [{"label": "Lauf", "concurrency": conc}], height=190)
         c1_rows = "".join(
             f"<tr><td>C{_esc(lv)}</td><td class=\"num\">"
             f"{_esc(_fmt_num(val, 1))}</td></tr>"
@@ -1364,7 +1364,7 @@ def _axis_tick_values(lo: float, hi: float, n: int = 5):
 
 
 def _svg_axes(width: int, height: int, pad: dict, xr, yr, xlabel, ylabel,
-              *, xtick_values=None, xtick_labels=None):
+              *, xtick_values=None, xtick_labels=None, ytick_count: int = 5):
     x0, x1 = xr
     y0, y1 = yr
 
@@ -1379,7 +1379,7 @@ def _svg_axes(width: int, height: int, pad: dict, xr, yr, xlabel, ylabel,
     parts = [f'<svg class="b4-chart" viewBox="0 0 {width} {height}" '
              f'width="100%" height="{height}" role="img" '
              f'aria-label="{_esc(xlabel)} gegen {_esc(ylabel)}">']
-    yvals, ylabs = _axis_tick_values(y0, y1, 5)
+    yvals, ylabs = _axis_tick_values(y0, y1, ytick_count)
     for yv, ylab in zip(yvals, ylabs):
         yy = sy(yv)
         parts.append(f'<line class="gridline" x1="{pad["l"]}" x2="{width - pad["r"]}" '
@@ -1485,7 +1485,7 @@ def render_concurrency_svg(records: list[dict], *,
             all_y.extend(p[1] for p in pts)
     if not series:
         return f'<p class="note">C1..CX-Diagramm: {MISSING} (keine Concurrency-Reihe).</p>'
-    pad = {"l": 62, "r": 16, "t": 28, "b": 42}
+    pad = {"l": 62, "r": 16, "t": 38, "b": 42}
     xr = (min(all_x), max(all_x)) if min(all_x) != max(all_x) else (
         min(all_x) - 0.5, max(all_x) + 0.5)
     yr = _range(all_y)
@@ -1494,7 +1494,8 @@ def render_concurrency_svg(records: list[dict], *,
                     for x in level_vals]
     parts, sx, sy = _svg_axes(width, height, pad, xr, yr,
                               "Parallelität Cx (C1..CX)", "Aggregat tok/s",
-                              xtick_values=level_vals, xtick_labels=level_labels)
+                              xtick_values=level_vals, xtick_labels=level_labels,
+                              ytick_count=4)
     legend = []
     for idx, (name, pts) in enumerate(series):
         color = _COLORS[idx % len(_COLORS)]
@@ -2001,8 +2002,13 @@ def _comparison_overview(model: dict) -> dict:
     if winner:
         y_kind = str(winner.get("y_kind") or model.get("pareto_y_kind") or "")
         unit = "tok/s" if "tok/s" in str(winner.get("speed_kind")) else ""
-        pareto_winner = (f"{winner['label']} ({winner['x']:,.1f} {unit}, "
-                         f"{winner['y']:.4f} {y_kind})")
+        if model.get("pareto_metric") == "energy_per_token":
+            y_txt = f"{winner['y']:.4f} J/tok"
+        elif model.get("pareto_metric") == "mean_power":
+            y_txt = f"{winner['y']:.1f} W"
+        else:
+            y_txt = f"{winner['y']:.4f} {y_kind}"
+        pareto_winner = f"{winner['label']} ({winner['x']:,.1f} {unit}, {y_txt})"
     conclusion = (f"Pareto-Gewinner (schnellste Front): {pareto_winner} · "
                   f"ABBA-Drift: {drift_summary}")
     return {"verdict": verdict, "limitations": limitations,
@@ -2419,6 +2425,7 @@ def render_comparison_html(model: dict) -> str:
         "scrollbar-width:auto;scrollbar-color:var(--axis) var(--grid)}"
         "table{border-collapse:collapse;width:100%;font:13px/1.45 ui-monospace,"
         "monospace;margin-bottom:12px}"
+        ".b4-overview-table table{min-width:960px}"
         "caption{text-align:left;font:600 13px/1.4 system-ui,sans-serif;"
         "padding:4px 0 8px;white-space:normal;overflow-wrap:anywhere;"
         "position:sticky;left:0}"
@@ -2426,7 +2433,8 @@ def render_comparison_html(model: dict) -> str:
         "white-space:normal;overflow-wrap:anywhere}"
         "td.num,th.num{white-space:nowrap;overflow-wrap:normal}"
         "thead th{white-space:nowrap}"
-        "th:first-child,td:first-child{text-align:left}"
+        "th:first-child,td:first-child{text-align:left;position:sticky;left:0;"
+        "z-index:1;background:var(--surface)}"
         "thead th{position:sticky;top:0;z-index:2;background:var(--surface);"
         "color:var(--muted);font:600 11px/1.3 ui-monospace,monospace;"
         "letter-spacing:.05em;text-transform:uppercase;"
@@ -2467,8 +2475,11 @@ def render_comparison_html(model: dict) -> str:
         "gap:5px;margin:6px 0 8px}.b4-kpi{padding:6px 7px}"
         ".b4-kpi .k{font-size:10px}.b4-kpi strong{font-size:15px}"
         ".b4-chart-card{padding:8px 8px;margin-bottom:8px}"
-        ".b4-chart .tick,.b4-chart .axtitle{font-size:22px}"
-        ".b4-chart .lab{font-size:20px}.tscroll{overflow-x:auto}"
+        ".b4-chart .tick{font-size:20px}.b4-chart .axtitle{font-size:18px}"
+        ".b4-chart .lab{font-size:18px}.tscroll{overflow-x:auto}"
+        ".b4-overview-table thead th{white-space:normal;letter-spacing:0}"
+        ".b4-overview-table th,.b4-overview-table td{padding-left:8px;"
+        "padding-right:4px}"
         "td:first-child,th:first-child{position:sticky;left:0;z-index:1;"
         "background:var(--surface)}.b4-limits ul{margin:4px 0 0 18px}}"
     )

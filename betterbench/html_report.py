@@ -1088,7 +1088,8 @@ PAGE_CSS = r"""  :root {
   th, td { padding:7px 12px 7px 0; text-align:right; white-space:normal;
            overflow-wrap:anywhere; vertical-align:middle; }
   td.num, th.num { white-space:nowrap; overflow-wrap:normal; }
-  th:first-child, td:first-child { text-align:left; }
+  th:first-child, td:first-child { text-align:left; position:sticky; left:0;
+                                   z-index:1; background:var(--surface); }
   .file-size { white-space:nowrap; }
   .data-status { font-size:12px; color:var(--muted); margin:2px 0 6px; }
   .data-status.synth { color:var(--s1); font-weight:600; }
@@ -1114,7 +1115,8 @@ PAGE_CSS = r"""  :root {
                        padding:2px 0 6px; position:sticky; left:0; }
   }
   @media (max-width: 899px) {
-    th, td { white-space:nowrap; }
+    /* Only numeric cells stay nowrap; text cells wrap so mobile tables do not
+       grow to multi-screen widths. Sticky first column stays visible. */
     td:first-child, th:first-child { position:sticky; left:0; z-index:1;
                                      background:var(--surface); }
   }
@@ -1125,6 +1127,7 @@ PAGE_CSS = r"""  :root {
   .b4 h3 { font:600 15px/1.3 var(--sans); margin:12px 0 6px; }
   .b4 .finding { margin:6px 0 10px; }
   .decision-context { font-size:12px; line-height:1.4; color:var(--ink-2); margin:2px 0 6px; }
+  .b4 table.kv td:first-child, .b4 table.kv th:first-child { min-width:110px; }
   .b4-kpis { display:flex; flex-wrap:wrap; gap:10px; margin:10px 0 12px; }
   .b4-kpi { flex:1 1 190px; min-width:0; border:1px solid var(--border);
             border-radius:10px; padding:11px 13px; background:var(--surface-2); }
@@ -1166,8 +1169,9 @@ PAGE_CSS = r"""  :root {
     .b4-kpi strong { font-size:14px; }
     .b4-kpi small { font-size:9px; }
     .b4-chart-card { padding:6px; margin:4px 0 6px; }
-    .b4-chart .tick, .b4-chart .axtitle { font-size:22px; }
-    .b4-chart .lab { font-size:20px; }
+    .b4-chart .tick { font-size:20px; }
+    .b4-chart .axtitle { font-size:18px; }
+    .b4-chart .lab { font-size:18px; }
     .tile { padding:10px; }
     .tile .val { font-size:22px; }
     figure { padding:12px 10px 10px; }
