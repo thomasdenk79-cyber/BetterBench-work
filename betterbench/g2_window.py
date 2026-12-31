@@ -11,7 +11,9 @@ window requires the explicit owner P7 parameters and a separate go decision.
 """
 from __future__ import annotations
 
+import re
 import shlex
+from pathlib import Path
 from typing import Any
 
 from .g2_spec import (
@@ -484,6 +486,49 @@ run_cell run-3 m0-g2-evidence.json "$COMMENT_3" run-0 3 || exit 1
 log "WINDOW_OK cells=4"
 exit 0
 '''
+
+
+SIDECAR_TEMPLATE_PATH = (
+    Path(__file__).resolve().parents[1]
+    / "tools" / "g2" / "basalt-qwen4-bench.service.template")
+SIDECAR_DEFAULTS = {"CELL_ID": "g2-m0-bench", "ARM": "G2-M0"}
+_PLACEHOLDER_RE = re.compile(r"@[A-Z0-9_]+@")
+_COMMIT_RE = re.compile(r"[0-9a-fA-F]{7,40}")
+_SHA256_RE = re.compile(r"[0-9a-f]{64}")
+
+
+def render_sidecar_unit(values: dict[str, str], *,
+                        template_path: Path | str | None = None) -> str:
+    """Render the G2 sidecar unit template with shell-safe quoting.
+
+    Every substituted value is passed through ``shlex.quote`` so values with
+    spaces or parentheses (e.g. ``v0.10.0 (728e697488-dirty)``) stay one
+    systemd/shell argument.  Fails closed if any required value is missing or
+    any ``@PLACEHOLDER@`` remains in the rendered text.
+    """
+    required = ("ENGINE_BIN", "BINARY_SHA256", "BINARY_VERSION",
+                "BUILD_COMMIT", "PACK_PATH", "PACK_SHA256")
+    missing = [key for key in required
+               if not str(values.get(key) or "").strip()]
+    if missing:
+        raise ValueError(f"missing sidecar render values: {missing}")
+    merged = dict(SIDECAR_DEFAULTS)
+    merged.update({k: v for k, v in values.items()
+                   if k in (*required, "CELL_ID", "ARM") and v})
+    if not _SHA256_RE.fullmatch(str(merged["BINARY_SHA256"])):
+        raise ValueError("BINARY_SHA256 must be 64 lowercase hex characters")
+    if not _SHA256_RE.fullmatch(str(merged["PACK_SHA256"])):
+        raise ValueError("PACK_SHA256 must be 64 lowercase hex characters")
+    if not _COMMIT_RE.fullmatch(str(merged["BUILD_COMMIT"])):
+        raise ValueError("BUILD_COMMIT must be 7-40 hex characters")
+    path = Path(template_path) if template_path else SIDECAR_TEMPLATE_PATH
+    text = path.read_text(encoding="utf-8")
+    for key, value in merged.items():
+        text = text.replace(f"@{key}@", shlex.quote(str(value)))
+    remaining = sorted(set(_PLACEHOLDER_RE.findall(text)))
+    if remaining:
+        raise ValueError(f"unrendered sidecar placeholders: {remaining}")
+    return text
 
 
 def render_window_script(manifest: dict[str, Any]) -> str:

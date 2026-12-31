@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import copy
+import importlib.util
 import json
+import re
+import shlex
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -13,6 +16,7 @@ from betterbench.g2_spec import (
     DECODE_CATEGORIES, OPTIONAL_TIMING_KEYS, PREFILL_DEPTHS,
     REQUIRED_TIMING_KEYS, SERVER_COLD_MESSAGE, build_comment,
 )
+from betterbench.g2_window import render_sidecar_unit
 from betterbench.g2_validator import validate_cells
 from betterbench.server_adapter import validate_server_adapter
 
@@ -309,3 +313,41 @@ def test_unit_template_has_blocking_sidecar_and_cache_off_flags():
     assert "--conversation-cache-dir" not in text
     assert ENV_TEMPLATE.exists()
     assert "QWEN_GPU_INDEX=1" in ENV_TEMPLATE.read_text()
+
+
+def test_render_sidecar_unit_quotes_version_and_removes_all_placeholders(tmp_path):
+    values = {
+        "ENGINE_BIN": "/srv/llm-tools/basalt-qwen4-ada/bin/basalt",
+        "BINARY_SHA256": BIN_SHA,
+        "BINARY_VERSION": "v0.10.0 (728e697488-dirty)",
+        "BUILD_COMMIT": "728e697488",
+        "PACK_PATH": "/srv/pack-ext4/qwen4-test/model.basalt",
+        "PACK_SHA256": PACK_SHA,
+    }
+    text = render_sidecar_unit(values)
+    assert not re.search(r"@[A-Z0-9_]+@", text)
+    line = next(l for l in text.splitlines() if l.startswith("ExecStartPost="))
+    assert "--binary-version 'v0.10.0 (728e697488-dirty)'" in line
+    argv = shlex.split(line.split("=", 1)[1])
+    assert argv[argv.index("--binary-version") + 1] == "v0.10.0 (728e697488-dirty)"
+    assert argv[argv.index("--build-commit") + 1] == "728e697488"
+    # Defaults stay unchanged and render as single values.
+    assert argv[argv.index("--cell-id") + 1] == "g2-m0-bench"
+    assert argv[argv.index("--arm") + 1] == "G2-M0"
+    # The rendered ExecStartPost argv parses in the emitter CLI.
+    spec = importlib.util.spec_from_file_location("emit_server_meta_test", EMITTER)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    parsed = mod.build_parser().parse_args(argv[1:])
+    assert parsed.binary_version == "v0.10.0 (728e697488-dirty)"
+    assert parsed.build_commit == "728e697488"
+    assert (parsed.cell_id, parsed.arm) == ("g2-m0-bench", "G2-M0")
+    # Unknown/leftover placeholders fail closed.
+    bad = tmp_path / "bad.service"
+    bad.write_text(UNIT_TEMPLATE.read_text() + "\nX=@UNKNOWN@\n", encoding="utf-8")
+    try:
+        render_sidecar_unit(values, template_path=bad)
+    except ValueError as exc:
+        assert "@UNKNOWN@" in str(exc)
+    else:
+        raise AssertionError("unrendered placeholder was not rejected")

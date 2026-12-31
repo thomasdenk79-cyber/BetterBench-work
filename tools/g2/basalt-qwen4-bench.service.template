@@ -1,6 +1,6 @@
 # G2 M0 Bench-Serve systemd unit template - NOT installed/deployed by this repo.
 # Installation is a separate owner-approved window step (see report); render
-# the @PLACEHOLDER@ values from the P7 binary/pack decision and V6 manifest.
+# the placeholder values from the P7 binary/pack decision and V6 manifest.
 # One blocking ExecStartPost emits the fresh server-adapter/1 meta; there is
 # no separate meta service (Amendment A1).
 [Unit]
