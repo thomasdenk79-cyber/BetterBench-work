@@ -16,7 +16,7 @@ from betterbench import cli
 from betterbench.client import (RunResult, _Timeline, _finalize, probe_endpoint,
                                 stream_chat_sync)
 from betterbench.config import Config
-from betterbench.env import corpus_content_hash, fingerprint
+from betterbench.env import corpus_content_hash, fingerprint, git_revision
 from betterbench.multiturn import multiturn_descriptor
 from betterbench.prefill import prefill_descriptor
 from betterbench.report import (build_measurement, concurrency_rows,
@@ -858,10 +858,19 @@ def test_run_writes_measurement_and_provenance(server, tmp_path, monkeypatch,
     env = results["env"]
     assert env["hardware_source"] == "client_local"
     assert len(env["corpus_hash"]) == 64
-    assert env.get("revision")                      # we run inside a git tree
     assert any(r.get("token_source") == "server_usage"
                for recs in results["single_stream"].values() for r in recs)
-    assert validate_results(results) == []
+    issues = validate_results(results)
+    # Revision requires a tracked git checkout; git archive test runs have no
+    # .git, so env.git_revision() is honestly None there. Keep every other
+    # check active; validate_results flags the missing revision, which is the
+    # only acceptable issue in that environment.
+    if git_revision() is None:
+        assert issues and all("env.revision is null" in issue
+                              for issue in issues), issues
+        pytest.skip("no .git in archive test runs; revision unavailable")
+    assert env.get("revision")                      # we run inside a git tree
+    assert issues == []
 
 
 def test_unknown_token_source_makes_tokenization_unknown():
