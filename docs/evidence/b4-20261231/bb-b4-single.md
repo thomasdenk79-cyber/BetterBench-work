@@ -8,7 +8,18 @@
 
 ## Überblick: was wurde gemessen
 
-**Urteil / Kurzfassung:** Prefill 4,200.0 tok/s · Decode 199.5 tok/s · Energie 2.4200 J/tok — Einschränkung: 1 Pflichtfelder fehlen: SSD-Leserate
+**Datenstatus:** synthetisch / kein Hardwarelauf
+
+**Urteil / Kurzfassung:** Prefill 4,200.0 tok/s · Decode 199.5 tok/s · Energie 2.4200 J/tok — Einschränkung: Datenstatus: synthetisch / kein Hardwarelauf (Fixture-Daten)
+
+### C1..CX gesamt (Aggregat tok/s)
+
+| Level | Aggregat tok/s |
+|---|---:|
+| C1 | 85.0 |
+| C2 | 151.8 |
+| C4 | 250.0 |
+| C8 | 369.6 |
 
 | Messgegenstand | Wert |
 |---|---|
@@ -28,18 +39,8 @@
 
 **Wichtigste Einschränkungen / Urteil:**
 
-
-### C1..CX gesamt (Aggregat tok/s)
-
-| Level | Aggregat tok/s |
-|---|---:|
-| C1 | 85.0 |
-| C2 | 151.8 |
-| C4 | 250.0 |
-| C8 | 369.6 |
-
-**Wichtigste Einschränkungen / Urteil:**
-
+- Datenstatus: synthetisch / kein Hardwarelauf (Fixture-Daten)
+- SSD-Leserate nicht geliefert (not supplied)
 - 1 Pflichtfelder fehlen: SSD-Leserate
 - kein Client-System-Sampler im Rohergebnis
 
@@ -58,7 +59,7 @@
 | SSD-Typ / Größe | ext4 on ssd (/dev/nvme0n1p2) · ext4 · size not supplied (not in guest meta) |
 | SSD-Leserate | not supplied (not derivable from guest meta) |
 | Checkpoint-Pfad | /srv/pack-ext4/qwen4-test/model.basalt |
-| Checkpoint-Größe / Quantisierung | 34,359,738,368.0 GiB (34,359,738,368 B) · quant NVFP4 |
+| Checkpoint-Größe / Quantisierung | 32.0 GiB (34,359,738,368 B) · quant NVFP4 |
 | Checkpoint-SHA-256 | e8b3afdd3494e4b6230fe15e627bda6fdac972787de7110701f55f3fce307052 |
 | Engine-Version / Pfad | binary_path=/srv/llm-tools/basalt-qwen4-ada/bin/basalt · binary_version=v0.12.0 (a6767556a3da) · build_commit=a6767556a3da886d63cc9bfe3f8f0f07e57dd751 |
 | Engine-SHA-256 | d087ee01b82e7401c2395cd1df32add66d5318daa4a641138d519d1e9958a4af |
@@ -190,4 +191,4 @@ Prefill throughput = prompt tokens ÷ TTFT, at increasing input depth (tiny deco
 - Confounders:
   - unique_nonce=True · prefill_cacheable=not supplied · concurrency_multiturn=not supplied
   - eGPU Thunderbolt vs PCIe and pool parameters are server-adapter fields; without them cross-cell comparison is confounded.
-- Raw data: `/tmp/opencode/bb-b4-data/A1/report.json` · corpus hash `aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa` · revision `b8f8682`
+- Raw data: `/srv/community-repos/BetterBench-wt-bba/docs/evidence/b4-20261231/fixture-data/A1/report.json` · corpus hash `aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa` · revision `b8f8682`

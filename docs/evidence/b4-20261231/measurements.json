@@ -1,11 +1,15 @@
 {
   "single-1600": {
     "vw": 1600,
-    "page_overflow": -15,
-    "body_scrollWidth": 1585,
+    "page_overflow": 0,
+    "body_scrollWidth": 1600,
     "max_table_overflow": 0,
     "tables_over": [],
-    "first_tile_top": 236.703125,
+    "first_tile_top": 1447,
+    "b4_overview_top": 237,
+    "b4_kpis_top": 344,
+    "first_chart_top": 441,
+    "overview_table_top": null,
     "fonts": {
       "body": 14,
       "td": 12.5,
@@ -13,16 +17,40 @@
       "tick": 11
     },
     "external_refs": 0,
+    "http_literal_findings": [
+      "http://127.0.0.1:18099/v1",
+      "http://127.0.0.1:18099/v1",
+      "http://www.w3.org/2000/svg"
+    ],
     "gif_count": 1,
-    "doc_height": 5018
+    "synthetic_badge": true,
+    "filesize_text": "214,053 B",
+    "doc_height": 5086,
+    "has_hardening_raw_dump": false,
+    "has_c1_cx_chart": true,
+    "has_pareto_legend": false,
+    "network_requests": [
+      "file:///srv/community-repos/BetterBench-wt-bba/docs/evidence/b4-20261231/bb-b4-single.html"
+    ],
+    "data_uri_requests": {
+      "data:image/gif;base64": 1
+    },
+    "external_network_requests": [],
+    "console_errors": [],
+    "runtime_exceptions": [],
+    "file_bytes": 214053
   },
   "single-1024": {
     "vw": 1024,
-    "page_overflow": -15,
-    "body_scrollWidth": 1009,
+    "page_overflow": 0,
+    "body_scrollWidth": 1024,
     "max_table_overflow": 0,
     "tables_over": [],
-    "first_tile_top": 228.1875,
+    "first_tile_top": 1439,
+    "b4_overview_top": 228,
+    "b4_kpis_top": 358,
+    "first_chart_top": 455,
+    "overview_table_top": null,
     "fonts": {
       "body": 14,
       "td": 12.5,
@@ -30,47 +58,83 @@
       "tick": 11
     },
     "external_refs": 0,
+    "http_literal_findings": [
+      "http://127.0.0.1:18099/v1",
+      "http://127.0.0.1:18099/v1",
+      "http://www.w3.org/2000/svg"
+    ],
     "gif_count": 1,
-    "doc_height": 5099
+    "synthetic_badge": true,
+    "filesize_text": "214,053 B",
+    "doc_height": 5283,
+    "has_hardening_raw_dump": false,
+    "has_c1_cx_chart": true,
+    "has_pareto_legend": false,
+    "network_requests": [
+      "file:///srv/community-repos/BetterBench-wt-bba/docs/evidence/b4-20261231/bb-b4-single.html"
+    ],
+    "data_uri_requests": {
+      "data:image/gif;base64": 1
+    },
+    "external_network_requests": [],
+    "console_errors": [],
+    "runtime_exceptions": [],
+    "file_bytes": 214053
   },
   "single-390": {
     "vw": 390,
-    "page_overflow": -15,
-    "body_scrollWidth": 375,
-    "max_table_overflow": 1531,
+    "page_overflow": 0,
+    "body_scrollWidth": 390,
+    "max_table_overflow": 1484,
     "tables_over": [
       {
-        "ov": 1531,
-        "cw": 301,
+        "ov": 1484,
+        "cw": 348,
         "sw": 1832,
         "cap": "Messgegenstand"
       },
       {
-        "ov": 1309,
-        "cw": 301,
+        "ov": 1262,
+        "cw": 348,
         "sw": 1610,
         "cap": "Vom Owner geforderte Maschinen-, Checkpoint- und Engine-Feld"
       },
       {
-        "ov": 131,
-        "cw": 301,
+        "ov": 84,
+        "cw": 348,
         "sw": 432,
-        "cap": "Energie je Stufe (Trapez-Integration \u00fcber 1-Hz-Leistungsreih"
+        "cap": "Energie je Stufe (Trapez-Integration über 1-Hz-Leistungsreih"
       },
       {
-        "ov": 1133,
-        "cw": 313,
+        "ov": 1098,
+        "cw": 348,
         "sw": 1446,
         "cap": "Single-stream, batch = 1"
       },
       {
-        "ov": 174,
-        "cw": 313,
-        "sw": 487,
+        "ov": 884,
+        "cw": 348,
+        "sw": 1232,
+        "cap": ""
+      },
+      {
+        "ov": 646,
+        "cw": 348,
+        "sw": 994,
+        "cap": ""
+      },
+      {
+        "ov": 1362,
+        "cw": 348,
+        "sw": 1710,
         "cap": ""
       }
     ],
-    "first_tile_top": 332.28125,
+    "first_tile_top": 1418,
+    "b4_overview_top": 330,
+    "b4_kpis_top": 456,
+    "first_chart_top": 696,
+    "overview_table_top": null,
     "fonts": {
       "body": 14,
       "td": 12.5,
@@ -78,16 +142,40 @@
       "tick": 11
     },
     "external_refs": 0,
+    "http_literal_findings": [
+      "http://127.0.0.1:18099/v1",
+      "http://127.0.0.1:18099/v1",
+      "http://www.w3.org/2000/svg"
+    ],
     "gif_count": 1,
-    "doc_height": 6090
+    "synthetic_badge": true,
+    "filesize_text": "214,053 B",
+    "doc_height": 5602,
+    "has_hardening_raw_dump": false,
+    "has_c1_cx_chart": true,
+    "has_pareto_legend": false,
+    "network_requests": [
+      "file:///srv/community-repos/BetterBench-wt-bba/docs/evidence/b4-20261231/bb-b4-single.html"
+    ],
+    "data_uri_requests": {
+      "data:image/gif;base64": 1
+    },
+    "external_network_requests": [],
+    "console_errors": [],
+    "runtime_exceptions": [],
+    "file_bytes": 214053
   },
   "compare-1600": {
     "vw": 1600,
-    "page_overflow": -15,
-    "body_scrollWidth": 1585,
+    "page_overflow": 0,
+    "body_scrollWidth": 1600,
     "max_table_overflow": 0,
     "tables_over": [],
     "first_tile_top": null,
+    "b4_overview_top": 175,
+    "b4_kpis_top": 209,
+    "first_chart_top": 290,
+    "overview_table_top": 1121,
     "fonts": {
       "body": 15,
       "td": 13,
@@ -95,82 +183,43 @@
       "tick": 11
     },
     "external_refs": 0,
+    "http_literal_findings": [],
     "gif_count": 2,
-    "doc_height": 7643
+    "synthetic_badge": true,
+    "filesize_text": "248,018 B",
+    "doc_height": 8062,
+    "has_hardening_raw_dump": false,
+    "has_c1_cx_chart": true,
+    "has_pareto_legend": true,
+    "network_requests": [
+      "file:///srv/community-repos/BetterBench-wt-bba/docs/evidence/b4-20261231/bb-b4-compare.html"
+    ],
+    "data_uri_requests": {
+      "data:image/gif;base64": 2
+    },
+    "external_network_requests": [],
+    "console_errors": [],
+    "runtime_exceptions": [],
+    "file_bytes": 248018
   },
   "compare-1024": {
     "vw": 1024,
-    "page_overflow": -15,
-    "body_scrollWidth": 1009,
-    "max_table_overflow": 0,
-    "tables_over": [],
-    "first_tile_top": null,
-    "fonts": {
-      "body": 15,
-      "td": 13,
-      "th": 11,
-      "tick": 11
-    },
-    "external_refs": 0,
-    "gif_count": 2,
-    "doc_height": 7834
-  },
-  "compare-390": {
-    "vw": 390,
-    "page_overflow": -15,
-    "body_scrollWidth": 375,
-    "max_table_overflow": 2047,
+    "page_overflow": 0,
+    "body_scrollWidth": 1024,
+    "max_table_overflow": 65,
     "tables_over": [
       {
-        "ov": 2047,
-        "cw": 325,
-        "sw": 2372,
+        "ov": 65,
+        "cw": 925,
+        "sw": 990,
         "cap": "Was wurde gemessen (Variante, Modell, GPU, Checkpoint, Engin"
-      },
-      {
-        "ov": 526,
-        "cw": 325,
-        "sw": 851,
-        "cap": "ABBA / Varianten-Diff (B \u2212 A; Mittel \u00fcber Bl\u00f6cke)"
-      },
-      {
-        "ov": 126,
-        "cw": 325,
-        "sw": 451,
-        "cap": "Pareto-Front (Speed \u00d7 Energie/Token bzw. Leistung)"
-      },
-      {
-        "ov": 316,
-        "cw": 325,
-        "sw": 641,
-        "cap": "Wattkurve je GPU (statische Tabelle, gleiche Daten wie die A"
-      },
-      {
-        "ov": 1387,
-        "cw": 299,
-        "sw": 1686,
-        "cap": "Vom Owner geforderte Maschinen-, Checkpoint- und Engine-Feld"
-      },
-      {
-        "ov": 1387,
-        "cw": 299,
-        "sw": 1686,
-        "cap": "Vom Owner geforderte Maschinen-, Checkpoint- und Engine-Feld"
-      },
-      {
-        "ov": 1387,
-        "cw": 299,
-        "sw": 1686,
-        "cap": "Vom Owner geforderte Maschinen-, Checkpoint- und Engine-Feld"
-      },
-      {
-        "ov": 1387,
-        "cw": 299,
-        "sw": 1686,
-        "cap": "Vom Owner geforderte Maschinen-, Checkpoint- und Engine-Feld"
       }
     ],
     "first_tile_top": null,
+    "b4_overview_top": 189,
+    "b4_kpis_top": 246,
+    "first_chart_top": 327,
+    "overview_table_top": 1076,
     "fonts": {
       "body": 15,
       "td": 13,
@@ -178,7 +227,105 @@
       "tick": 11
     },
     "external_refs": 0,
+    "http_literal_findings": [],
     "gif_count": 2,
-    "doc_height": 7271
+    "synthetic_badge": true,
+    "filesize_text": "248,018 B",
+    "doc_height": 9653,
+    "has_hardening_raw_dump": false,
+    "has_c1_cx_chart": true,
+    "has_pareto_legend": true,
+    "network_requests": [
+      "file:///srv/community-repos/BetterBench-wt-bba/docs/evidence/b4-20261231/bb-b4-compare.html"
+    ],
+    "data_uri_requests": {
+      "data:image/gif;base64": 2
+    },
+    "external_network_requests": [],
+    "console_errors": [],
+    "runtime_exceptions": [],
+    "file_bytes": 248018
+  },
+  "compare-390": {
+    "vw": 390,
+    "page_overflow": 0,
+    "body_scrollWidth": 390,
+    "max_table_overflow": 642,
+    "tables_over": [
+      {
+        "ov": 642,
+        "cw": 348,
+        "sw": 990,
+        "cap": "Was wurde gemessen (Variante, Modell, GPU, Checkpoint, Engin"
+      },
+      {
+        "ov": 260,
+        "cw": 348,
+        "sw": 608,
+        "cap": "ABBA / Varianten-Diff (B − A; Mittel über Blöcke)"
+      },
+      {
+        "ov": 160,
+        "cw": 348,
+        "sw": 508,
+        "cap": "Drift innerhalb Arm (späterer − früherer Lauf: A2 − A1 / B2 "
+      },
+      {
+        "ov": 103,
+        "cw": 348,
+        "sw": 451,
+        "cap": "Pareto-Front (Speed × Energie/Token bzw. Leistung)"
+      },
+      {
+        "ov": 3,
+        "cw": 348,
+        "sw": 351,
+        "cap": "Wattkurve je GPU (statische Tabelle, gleiche Daten wie die A"
+      }
+    ],
+    "first_tile_top": null,
+    "b4_overview_top": 188,
+    "b4_kpis_top": 264,
+    "first_chart_top": 511,
+    "overview_table_top": 1086,
+    "fonts": {
+      "body": 15,
+      "td": 13,
+      "th": 11,
+      "tick": 11
+    },
+    "external_refs": 0,
+    "http_literal_findings": [],
+    "gif_count": 2,
+    "synthetic_badge": true,
+    "filesize_text": "248,018 B",
+    "doc_height": 15161,
+    "has_hardening_raw_dump": false,
+    "has_c1_cx_chart": true,
+    "has_pareto_legend": true,
+    "network_requests": [
+      "file:///srv/community-repos/BetterBench-wt-bba/docs/evidence/b4-20261231/bb-b4-compare.html"
+    ],
+    "data_uri_requests": {
+      "data:image/gif;base64": 2
+    },
+    "external_network_requests": [],
+    "console_errors": [],
+    "runtime_exceptions": [],
+    "file_bytes": 248018
+  },
+  "_meta": {
+    "generated": "2026-12-31",
+    "tool": "measure_cdp.py (Edge 159 headless/CDP, file:// direct page)",
+    "note": "Synthetic fixture data only (no GPU/engine run); bytes verified against visible header size. Playwright-MCP was blocked for file:// and LAN, so Edge headless/CDP is the honest fallback.",
+    "network_protocol": "CDP Network/Runtime/Log enabled: network_requests lists only the local file:// document; inline data:image/gif;base64 is counted separately; external_network_requests and console_errors are empty.",
+    "benign_http_literals": "Single HTML contains endpoint text http://127.0.0.1:18099/v1 (2x) and SVG namespace http://www.w3.org/2000/svg (1x); compare HTML 0. These are not network requests; external_refs=0 and external_network_requests=[].",
+    "totals": {
+      "external_refs": 0,
+      "external_network_requests": 0,
+      "console_errors": 0,
+      "runtime_exceptions": 0
+    },
+    "screenshots": "bb-b4-{single,compare}-{1600,1024,390}.png (1600x1000/1024x768/390x844) + bb-b4-anim-{watt,pareto}-t{0,1}.png (800x300); generated with cdp_shot.py"
   }
 }

@@ -515,5 +515,6 @@
     "clock_ids": [],
     "schema_version": 4
   },
-  "artifacts": {}
+  "artifacts": {},
+  "synthetic": true
 }

@@ -2213,5 +2213,6 @@
   },
   "status": "complete",
   "run_id": "20261231-130000+0100-B1",
-  "comment": "repo:BetterBench branch:bench/bba-smartrun commit:b8f8682 patch:PR-5134"
+  "comment": "repo:BetterBench branch:bench/bba-smartrun commit:b8f8682 patch:PR-5134",
+  "synthetic": true
 }

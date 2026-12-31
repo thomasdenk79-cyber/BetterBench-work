@@ -2,22 +2,13 @@
 
 Erzeugt aus gespeicherten Rohdaten (JSON + Geschwister-Provenienz + Roh-CSV). Das HTML nutzt dasselbe Modell; fehlende Werte bleiben `not supplied`.
 
+**Datenstatus:** synthetisch / kein Hardwarelauf
+
 ## Überblick: was wurde gemessen
 
-**Urteil / Kurzfassung:** schnellste Variante nach Prefill: B1 (5,200.0 tok/s Headline) · sparsamste Variante: A1 (2.4200 J/tok)
+**Urteil / Kurzfassung:** schnellste Variante nach Prefill: B1 (5,200.0 tok/s Headline) · sparsamste Variante: A1 (2.4200 J/tok) — Einschränkung: Datenstatus: synthetisch / kein Hardwarelauf (A1, A2, B1, B2)
 
-| Variante | Arm | Modell | GPU | Checkpoint | Engine / SHA | Patch | Methode | Prefill tok/s (Headline) | Decode tok/s | Energie/Token (J/tok) |
-|---|---|---|---|---|---|---|---|---:|---:|---:|
-| A1 | A | A1 | NVIDIA RTX PRO 6000 Blackwell Workstation Edition | /srv/pack-ext4/qwen4-test/model.basalt | v0.12.0 (a6767556a3da) / d087ee01b82e7401c2395cd1df32add66d5318daa4a641138d519d1e9958a4af | PR-5134 kernel scheduling; PR-5328 parser | prefill median @ 16000 / single-stream token-weighted decode | 4,200.0 | 199.5 | 2.4200 |
-| A2 | A | A2 | NVIDIA RTX PRO 6000 Blackwell Workstation Edition | /srv/pack-ext4/qwen4-test/model.basalt | v0.12.0 (a6767556a3da) / d087ee01b82e7401c2395cd1df32add66d5318daa4a641138d519d1e9958a4af | PR-5134 kernel scheduling; PR-5328 parser | prefill median @ 16000 / single-stream token-weighted decode | 4,100.0 | 199.5 | 2.4200 |
-| B1 | B | B1 | NVIDIA RTX PRO 6000 Blackwell Workstation Edition | /srv/pack-ext4/qwen4-test/model.basalt | v0.12.0 (a6767556a3da) / d087ee01b82e7401c2395cd1df32add66d5318daa4a641138d519d1e9958a4af | PR-5134 kernel scheduling; PR-5328 parser | prefill median @ 16000 / single-stream token-weighted decode | 5,200.0 | 199.5 | 2.6220 |
-| B2 | B | B2 | NVIDIA RTX PRO 6000 Blackwell Workstation Edition | /srv/pack-ext4/qwen4-test/model.basalt | v0.12.0 (a6767556a3da) / d087ee01b82e7401c2395cd1df32add66d5318daa4a641138d519d1e9958a4af | PR-5134 kernel scheduling; PR-5328 parser | prefill median @ 16000 / single-stream token-weighted decode | 5,100.0 | 199.5 | 2.6220 |
-
-**Wichtigste Einschränkungen / Urteil:**
-
-- Keine bekannte Einschränkung aus den Rohdaten.
-
-## C1..CX gesamt (Aggregat tok/s)
+### C1..CX gesamt (Aggregat tok/s)
 
 | Variante | C1 | C2 | C4 | C8 |
 |---|---:|---:|---:|---:|
@@ -25,6 +16,21 @@ Erzeugt aus gespeicherten Rohdaten (JSON + Geschwister-Provenienz + Roh-CSV). Da
 | A2 | 83.0 | 148.2 | 244.1 | 360.9 |
 | B1 | 110.0 | 196.4 | 323.5 | 478.3 |
 | B2 | 108.0 | 192.9 | 317.6 | 469.6 |
+
+
+**Wichtigste Einschränkungen / Urteil:**
+
+- Datenstatus: synthetisch / kein Hardwarelauf (A1, A2, B1, B2)
+- SSD-Leserate nicht geliefert (not supplied)
+
+## Was wurde gemessen (Varianten-Tabelle)
+
+| Variante | Arm | Modell | GPU | Checkpoint | Engine / SHA | Patch | Methode | Prefill tok/s (Headline) | Decode tok/s | Energie/Token (J/tok) |
+|---|---|---|---|---|---|---|---|---:|---:|---:|
+| A1 | A | A1 | NVIDIA RTX PRO 6000 Blackwell Workstation Edition | /srv/pack-ext4/qwen4-test/model.basalt | v0.12.0 (a6767556a3da) / d087ee01b82e7401c2395cd1df32add66d5318daa4a641138d519d1e9958a4af | PR-5134 kernel scheduling; PR-5328 parser | prefill median @ 16000 / single-stream token-weighted decode | 4,200.0 | 199.5 | 2.4200 |
+| A2 | A | A2 | NVIDIA RTX PRO 6000 Blackwell Workstation Edition | /srv/pack-ext4/qwen4-test/model.basalt | v0.12.0 (a6767556a3da) / d087ee01b82e7401c2395cd1df32add66d5318daa4a641138d519d1e9958a4af | PR-5134 kernel scheduling; PR-5328 parser | prefill median @ 16000 / single-stream token-weighted decode | 4,100.0 | 199.5 | 2.4200 |
+| B1 | B | B1 | NVIDIA RTX PRO 6000 Blackwell Workstation Edition | /srv/pack-ext4/qwen4-test/model.basalt | v0.12.0 (a6767556a3da) / d087ee01b82e7401c2395cd1df32add66d5318daa4a641138d519d1e9958a4af | PR-5134 kernel scheduling; PR-5328 parser | prefill median @ 16000 / single-stream token-weighted decode | 5,200.0 | 199.5 | 2.6220 |
+| B2 | B | B2 | NVIDIA RTX PRO 6000 Blackwell Workstation Edition | /srv/pack-ext4/qwen4-test/model.basalt | v0.12.0 (a6767556a3da) / d087ee01b82e7401c2395cd1df32add66d5318daa4a641138d519d1e9958a4af | PR-5134 kernel scheduling; PR-5328 parser | prefill median @ 16000 / single-stream token-weighted decode | 5,100.0 | 199.5 | 2.6220 |
 
 ## ABBA / Varianten-Diff (B − A)
 
@@ -34,16 +40,27 @@ Erzeugt aus gespeicherten Rohdaten (JSON + Geschwister-Provenienz + Roh-CSV). Da
 | A | B | Decode tok/s | 2/2 | 199.50 | 199.50 | 0.000 | +0.00% | höher besser |
 | A | B | Energy/Token @ stage (J/tok) | 2/2 | 2.42 | 2.62 | 0.202 | +8.35% | niedriger besser |
 
-## Energie/Token je Stufe (J/tok)
+### Drift innerhalb Arm (späterer − früherer Lauf: A2 − A1 / B2 − B1)
 
-| Variante | stage |
-|---|---:|
-| A1 | 2.4200 |
-| A2 | 2.4200 |
-| B1 | 2.6220 |
-| B2 | 2.6220 |
+| Früher | Später | Metrik | Mittel früher | Mittel später | Δ abs | Δ % |
+|---|---|---|---:|---:|---:|---:|
+| A1 | A2 | Prefill tok/s (Headline) | 4,200.00 | 4,100.00 | -100.000 | -2.38% |
+| A1 | A2 | Decode tok/s | 199.50 | 199.50 | 0.000 | +0.00% |
+| A1 | A2 | Energie/Token (J/tok) | 2.42 | 2.42 | 0.000 | +0.00% |
+| B1 | B2 | Prefill tok/s (Headline) | 5,200.00 | 5,100.00 | -100.000 | -1.92% |
+| B1 | B2 | Decode tok/s | 199.50 | 199.50 | 0.000 | +0.00% |
+| B1 | B2 | Energie/Token (J/tok) | 2.62 | 2.62 | 0.000 | +0.00% |
 
-## Wattkurve je GPU (statische Entsprechung zur Animation)
+## Pareto-Front (Speed × Energie/Token)
+
+| Variante | Speed | Energie/Token bzw. y | Auf Front | Dominiert von |
+|---|---:|---:|---|---|
+| A1 | 4,200.0 | 2.4200 | ja | — |
+| A2 | 4,100.0 | 2.4200 | nein | A1 |
+| B1 | 5,200.0 | 2.6220 | ja | — |
+| B2 | 5,100.0 | 2.6220 | nein | B1 |
+
+## Wattkurven je GPU (statische Entsprechung zur Animation)
 
 | Variante | GPU | Proben | Letzte W | Peak W | Mittel W |
 |---|---|---:|---:|---:|---:|
@@ -56,14 +73,14 @@ Erzeugt aus gespeicherten Rohdaten (JSON + Geschwister-Provenienz + Roh-CSV). Da
 | B2 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 12 | 80.0 | 80.0 | 71.7 |
 | B2 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 12 | 440.0 | 440.0 | 398.8 |
 
-## Pareto-Front (Speed × Energie/Token)
+## Energie/Token je Stufe (J/tok)
 
-| Variante | Speed | Energie/Token bzw. y | Auf Front | Dominiert von |
-|---|---:|---:|---|---|
-| A1 | 4,200.0 | 2.4200 | ja | — |
-| A2 | 4,100.0 | 2.4200 | nein | A1 |
-| B1 | 5,200.0 | 2.6220 | ja | — |
-| B2 | 5,100.0 | 2.6220 | nein | B1 |
+| Variante | stage |
+|---|---:|
+| A1 | 2.4200 |
+| A2 | 2.4200 |
+| B1 | 2.6220 |
+| B2 | 2.6220 |
 
 ## Pflichtfelder und Rohdaten je Variante
 
@@ -84,7 +101,7 @@ Erzeugt aus gespeicherten Rohdaten (JSON + Geschwister-Provenienz + Roh-CSV). Da
 | SSD-Typ / Größe | ext4 on ssd (/dev/nvme0n1p2) · ext4 · size not supplied (not in guest meta) |
 | SSD-Leserate | not supplied (not derivable from guest meta) |
 | Checkpoint-Pfad | /srv/pack-ext4/qwen4-test/model.basalt |
-| Checkpoint-Größe / Quantisierung | 34,359,738,368.0 GiB (34,359,738,368 B) · quant NVFP4 |
+| Checkpoint-Größe / Quantisierung | 32.0 GiB (34,359,738,368 B) · quant NVFP4 |
 | Checkpoint-SHA-256 | e8b3afdd3494e4b6230fe15e627bda6fdac972787de7110701f55f3fce307052 |
 | Engine-Version / Pfad | binary_path=/srv/llm-tools/basalt-qwen4-ada/bin/basalt · binary_version=v0.12.0 (a6767556a3da) · build_commit=a6767556a3da886d63cc9bfe3f8f0f07e57dd751 |
 | Engine-SHA-256 | d087ee01b82e7401c2395cd1df32add66d5318daa4a641138d519d1e9958a4af |
@@ -107,7 +124,7 @@ Erzeugt aus gespeicherten Rohdaten (JSON + Geschwister-Provenienz + Roh-CSV). Da
 | SSD-Typ / Größe | ext4 on ssd (/dev/nvme0n1p2) · ext4 · size not supplied (not in guest meta) |
 | SSD-Leserate | not supplied (not derivable from guest meta) |
 | Checkpoint-Pfad | /srv/pack-ext4/qwen4-test/model.basalt |
-| Checkpoint-Größe / Quantisierung | 34,359,738,368.0 GiB (34,359,738,368 B) · quant NVFP4 |
+| Checkpoint-Größe / Quantisierung | 32.0 GiB (34,359,738,368 B) · quant NVFP4 |
 | Checkpoint-SHA-256 | e8b3afdd3494e4b6230fe15e627bda6fdac972787de7110701f55f3fce307052 |
 | Engine-Version / Pfad | binary_path=/srv/llm-tools/basalt-qwen4-ada/bin/basalt · binary_version=v0.12.0 (a6767556a3da) · build_commit=a6767556a3da886d63cc9bfe3f8f0f07e57dd751 |
 | Engine-SHA-256 | d087ee01b82e7401c2395cd1df32add66d5318daa4a641138d519d1e9958a4af |
@@ -130,7 +147,7 @@ Erzeugt aus gespeicherten Rohdaten (JSON + Geschwister-Provenienz + Roh-CSV). Da
 | SSD-Typ / Größe | ext4 on ssd (/dev/nvme0n1p2) · ext4 · size not supplied (not in guest meta) |
 | SSD-Leserate | not supplied (not derivable from guest meta) |
 | Checkpoint-Pfad | /srv/pack-ext4/qwen4-test/model.basalt |
-| Checkpoint-Größe / Quantisierung | 34,359,738,368.0 GiB (34,359,738,368 B) · quant NVFP4 |
+| Checkpoint-Größe / Quantisierung | 32.0 GiB (34,359,738,368 B) · quant NVFP4 |
 | Checkpoint-SHA-256 | e8b3afdd3494e4b6230fe15e627bda6fdac972787de7110701f55f3fce307052 |
 | Engine-Version / Pfad | binary_path=/srv/llm-tools/basalt-qwen4-ada/bin/basalt · binary_version=v0.12.0 (a6767556a3da) · build_commit=a6767556a3da886d63cc9bfe3f8f0f07e57dd751 |
 | Engine-SHA-256 | d087ee01b82e7401c2395cd1df32add66d5318daa4a641138d519d1e9958a4af |
@@ -153,7 +170,7 @@ Erzeugt aus gespeicherten Rohdaten (JSON + Geschwister-Provenienz + Roh-CSV). Da
 | SSD-Typ / Größe | ext4 on ssd (/dev/nvme0n1p2) · ext4 · size not supplied (not in guest meta) |
 | SSD-Leserate | not supplied (not derivable from guest meta) |
 | Checkpoint-Pfad | /srv/pack-ext4/qwen4-test/model.basalt |
-| Checkpoint-Größe / Quantisierung | 34,359,738,368.0 GiB (34,359,738,368 B) · quant NVFP4 |
+| Checkpoint-Größe / Quantisierung | 32.0 GiB (34,359,738,368 B) · quant NVFP4 |
 | Checkpoint-SHA-256 | e8b3afdd3494e4b6230fe15e627bda6fdac972787de7110701f55f3fce307052 |
 | Engine-Version / Pfad | binary_path=/srv/llm-tools/basalt-qwen4-ada/bin/basalt · binary_version=v0.12.0 (a6767556a3da) · build_commit=a6767556a3da886d63cc9bfe3f8f0f07e57dd751 |
 | Engine-SHA-256 | d087ee01b82e7401c2395cd1df32add66d5318daa4a641138d519d1e9958a4af |
