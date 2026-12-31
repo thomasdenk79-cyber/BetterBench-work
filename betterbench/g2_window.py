@@ -262,6 +262,21 @@ run_preflight_gate() {
   return 0
 }
 
+pack_guard() {
+  local p="$PACK_PATH" expect="$PACK_SHA"
+  [ -n "$p" ] || { log "FAIL_PACK_PATH missing"; return 1; }
+  [ -n "$expect" ] || { log "FAIL_PACK_SHA missing (P7 pack_sha256)"; return 1; }
+  runcmd test -f "$p" || { log "FAIL_PACK_PATH missing_or_not_file path=$p target=$TARGET_HOST"; return 1; }
+  local fstype got
+  fstype=$(runcmd findmnt -n -o FSTYPE --target "$p" 2>/dev/null | tr -d "\r" | tail -1 || true)
+  [ "$fstype" = "ext4" ] || { log "FAIL_PACK_FS path=$p fstype=${fstype:-unknown} expected=ext4 target=$TARGET_HOST"; return 1; }
+  got=$(runcmd sha256sum "$p" 2>/dev/null | awk '{print $1}' | tr -d "\r" | tail -1 || true)
+  printf '%s' "$got" | grep -Eq '^[0-9a-f]{64}$' || { log "FAIL_PACK_SHA unreadable path=$p got=${got:-empty} target=$TARGET_HOST"; return 1; }
+  [ "$got" = "$expect" ] || { log "FAIL_PACK_SHA mismatch path=$p got=$got expect=$expect target=$TARGET_HOST"; return 1; }
+  log "PACK_GUARD_OK path=$p fstype=$fstype sha256=$got target=$TARGET_HOST"
+  return 0
+}
+
 prestop_prereq() {
   log "PREREQ verify: TARGET_HOST=$TARGET_HOST (guest)"
   if ! runcmd sudo -n true >/dev/null 2>&1; then
@@ -436,6 +451,7 @@ if [ "${1:-}" = "--guard-only" ]; then
   trap 'log "SIGNAL TERM"; exit 143' TERM
   trap 'log "SIGNAL HUP"; exit 129' HUP
   log "G2_GUARD_ONLY start plan=$PLAN_VERSION target=$TARGET_HOST gpu=$GPU_INDEX/$GPU_UUID"
+  pack_guard || die "PACK_GUARD"
   run_preflight_gate "$PROD_HEALTH_URL" "guard-only" || die "PREFLIGHT_GATE"
   prestop_prereq || die "PREREQ"
   idle_guard || die "IDLE_GUARD"
@@ -453,6 +469,7 @@ trap 'log "SIGNAL TERM"; exit 143' TERM
 trap 'log "SIGNAL HUP"; exit 129' HUP
 
 log "WINDOW_START plan=$PLAN_VERSION target=$TARGET_HOST gpu=$GPU_INDEX/$GPU_UUID"
+pack_guard || die "PACK_GUARD"
 run_preflight_gate "$PROD_HEALTH_URL" "pre-window" || die "PREFLIGHT_GATE"
 prestop_prereq || die "PREREQ"
 idle_guard || die "IDLE_GUARD"

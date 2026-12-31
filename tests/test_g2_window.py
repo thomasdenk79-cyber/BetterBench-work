@@ -14,16 +14,23 @@ def _emit(tmp_path, **kwargs):
     return manifest, script
 
 
-def _guard_fixture(tmp_path, *, mem_kib: int, sudo_ok: bool = True):
+def _guard_fixture(tmp_path, *, mem_kib: int, sudo_ok: bool = True,
+                   pack_fstype: str = "ext4",
+                   pack_sha: str = "e8b3afdd3494e4b6230fe15e627bda6fdac972787de7110701f55f3fce307052",
+                   pack_exists: bool = True,
+                   pack_path: str = "/srv/pack-ext4/qwen4-test/model.basalt"):
     """Fake ssh/ps/sleep PATH shims: no real guest contact, no service call."""
     fake_bin = tmp_path / "bin"
-    fake_bin.mkdir()
+    fake_bin.mkdir(parents=True)
     ssh = fake_bin / "ssh"
     ssh.write_text("""#!/usr/bin/env bash
 printf '%s\\n' "$*" >> "$FAKE_SSH_LOG"
 cmd="${@: -1}"
 case "$cmd" in
   *"MemAvailable"*) printf '%s\\n' "$FAKE_MEM_KIB"; exit 0 ;;
+  *"test -f "*) [ "${FAKE_PACK_EXISTS:-1}" = "1" ] && exit 0 || exit 1 ;;
+  *"findmnt "*) printf '%s\\n' "${FAKE_PACK_FSTYPE:-ext4}"; exit 0 ;;
+  *"sha256sum "*) printf '%s  %s\\n' "${FAKE_PACK_SHA}" "/srv/pack-ext4/qwen4-test/model.basalt"; exit 0 ;;
   *"sudo -n true"*) [ "${FAKE_SUDO_OK:-0}" = "1" ] && exit 0 || exit 1 ;;
   *"sudo -n systemctl show"*) echo active; exit 0 ;;
   *"nvidia-smi"*) echo "1, ${FAKE_GPU_UUID}, 8.9"; exit 0 ;;
@@ -48,6 +55,7 @@ esac
         tmp_path / "emit", p7=p7,
         prod_binary_path="/srv/llm-tools/basalt-qwen4-ada/bin/basalt",
         prod_binary_sha256="a" * 64,
+        pack_path=pack_path,
         preflight_script=str(fake_preflight))
     log = tmp_path / "ssh.log"
     work = tmp_path / "work"
@@ -59,6 +67,9 @@ esac
         "FAKE_MEM_KIB": str(mem_kib),
         "FAKE_SUDO_OK": "1" if sudo_ok else "0",
         "FAKE_GPU_UUID": DEFAULT_GPU_UUID,
+        "FAKE_PACK_FSTYPE": pack_fstype,
+        "FAKE_PACK_SHA": pack_sha,
+        "FAKE_PACK_EXISTS": "1" if pack_exists else "0",
         "G2_OUT_ROOT": str(work / "out"),
     })
     return script, work, env, log
@@ -156,9 +167,18 @@ def test_script_static_gates_restore_traps_timeouts_and_instance_ids(tmp_path):
     assert "trap 'log \"SIGNAL INT\"; exit 130' INT" in text
     assert 'trap \'log "SIGNAL TERM"; exit 143\' TERM' in text
     assert 'trap \'log "SIGNAL HUP"; exit 129\' HUP' in text
-    assert text.index("trap on_exit EXIT") < text.index("prestop_prereq || die \"PREREQ\"") < text.index(
-        "idle_guard || die \"IDLE_GUARD\"") < text.index("PROD_STOPPED_BY_WINDOW=1") < text.index(
+    window = text[text.index("WINDOW_START"):]
+    assert text.index("trap on_exit EXIT") < text.index("WINDOW_START")
+    assert window.index("pack_guard || die \"PACK_GUARD\"") < window.index(
+        "run_preflight_gate \"$PROD_HEALTH_URL\" \"pre-window\"") < window.index(
+        "prestop_prereq || die \"PREREQ\"") < window.index(
+        "idle_guard || die \"IDLE_GUARD\"") < window.index("PROD_STOPPED_BY_WINDOW=1") < window.index(
         'systemctl stop "$PROD_UNIT"')
+    guard_only = text[:text.index("WINDOW_START")]
+    assert guard_only.index("pack_guard || die \"PACK_GUARD\"") < guard_only.index(
+        "run_preflight_gate \"$PROD_HEALTH_URL\" \"guard-only\"") < guard_only.index(
+        "prestop_prereq || die \"PREREQ\"") < guard_only.index(
+        "idle_guard || die \"IDLE_GUARD\"")
     assert "MEM_AVAILABLE_MIN_MIB=16384" in text
     assert "sudo -n true" in text and "sudo -n systemctl show \"$PROD_UNIT\" -p ActiveState --value" in text
     assert "MemAvailable" in text and "IDLE_GUARD_FAIL: <16GiB free" in text
@@ -213,3 +233,38 @@ def test_p7_binary_and_pack_are_parameters_not_hardwired(tmp_path):
     assert f"PROD_BINARY_SHA={'a' * 64}" in cfg_text
     rc = subprocess.run(["bash", "-n", str(configured)], capture_output=True, text=True)
     assert rc.returncode == 0, rc.stderr
+
+
+def test_pack_guard_fails_closed_on_wrong_hash_or_fs_before_stop(tmp_path):
+    for label, kwargs, expected in (
+            ("wrong_sha", {"pack_sha": "0" * 64}, "FAIL_PACK_SHA mismatch"),
+            ("wrong_fs", {"pack_fstype": "virtiofs"}, "FAIL_PACK_FS")):
+        script, work, env, log = _guard_fixture(
+            tmp_path / label, mem_kib=26181 * 1024, **kwargs)
+        rc = subprocess.run([str(script), "--guard-only"], cwd=work, env=env,
+                            capture_output=True, text=True)
+        assert rc.returncode == 1, label + rc.stderr
+        out = rc.stdout
+        assert expected in out, label + out
+        assert "ABORT PACK_GUARD" in out
+        assert "G2_GUARD_ONLY PASS" not in out
+        assert "PREREQ SUDO_OK" not in out
+        calls = log.read_text()
+        assert "systemctl stop" not in calls and "systemctl start" not in calls
+        assert "sudo -n true" not in calls
+
+
+def test_pack_guard_ok_on_ext4_with_matching_sha(tmp_path):
+    pack_sha = "e8b3afdd3494e4b6230fe15e627bda6fdac972787de7110701f55f3fce307052"
+    script, work, env, log = _guard_fixture(
+        tmp_path, mem_kib=26181 * 1024, pack_fstype="ext4", pack_sha=pack_sha)
+    rc = subprocess.run([str(script), "--guard-only"], cwd=work, env=env,
+                        capture_output=True, text=True)
+    assert rc.returncode == 0, rc.stdout + rc.stderr
+    out = rc.stdout
+    assert (f"PACK_GUARD_OK path=/srv/pack-ext4/qwen4-test/model.basalt "
+            f"fstype=ext4 sha256={pack_sha} target=vm") in out
+    assert "G2_GUARD_ONLY PASS preflight=OK prereq=OK idle_guard=OK no_stop=true" in out
+    calls = log.read_text()
+    assert "findmnt" in calls and "sha256sum" in calls
+    assert "systemctl stop" not in calls and "systemctl start" not in calls

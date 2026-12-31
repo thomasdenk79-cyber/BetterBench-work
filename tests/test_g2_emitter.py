@@ -146,7 +146,7 @@ def test_cli_pack_path_matches_api_ext4_emission(tmp_path):
     manifest_sha = hashlib.sha256(
         (cli_out / "g2-plan-manifest.json").read_bytes()).hexdigest()
     assert script_sha == (
-        "c456570d172ddabe9d80bd79528ae29c794189e706d4d98d3b00dad7962642b8")
+        "95b1419354ee05e5e7318082f37ec8e2c6f3d8ef1d3148d5f17c81d66a11e674")
     assert manifest_sha == (
         "76e36e16e41eb834fc0efd2bc4c7f1a607b2f32dd408162c05b33e6679895510")
     assert json.loads((cli_out / "g2-plan-manifest.json").read_text())[
