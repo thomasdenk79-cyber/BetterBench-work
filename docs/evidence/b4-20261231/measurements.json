@@ -1,0 +1,184 @@
+{
+  "single-1600": {
+    "vw": 1600,
+    "page_overflow": -15,
+    "body_scrollWidth": 1585,
+    "max_table_overflow": 0,
+    "tables_over": [],
+    "first_tile_top": 236.703125,
+    "fonts": {
+      "body": 14,
+      "td": 12.5,
+      "th": 11,
+      "tick": 11
+    },
+    "external_refs": 0,
+    "gif_count": 1,
+    "doc_height": 5018
+  },
+  "single-1024": {
+    "vw": 1024,
+    "page_overflow": -15,
+    "body_scrollWidth": 1009,
+    "max_table_overflow": 0,
+    "tables_over": [],
+    "first_tile_top": 228.1875,
+    "fonts": {
+      "body": 14,
+      "td": 12.5,
+      "th": 11,
+      "tick": 11
+    },
+    "external_refs": 0,
+    "gif_count": 1,
+    "doc_height": 5099
+  },
+  "single-390": {
+    "vw": 390,
+    "page_overflow": -15,
+    "body_scrollWidth": 375,
+    "max_table_overflow": 1531,
+    "tables_over": [
+      {
+        "ov": 1531,
+        "cw": 301,
+        "sw": 1832,
+        "cap": "Messgegenstand"
+      },
+      {
+        "ov": 1309,
+        "cw": 301,
+        "sw": 1610,
+        "cap": "Vom Owner geforderte Maschinen-, Checkpoint- und Engine-Feld"
+      },
+      {
+        "ov": 131,
+        "cw": 301,
+        "sw": 432,
+        "cap": "Energie je Stufe (Trapez-Integration \u00fcber 1-Hz-Leistungsreih"
+      },
+      {
+        "ov": 1133,
+        "cw": 313,
+        "sw": 1446,
+        "cap": "Single-stream, batch = 1"
+      },
+      {
+        "ov": 174,
+        "cw": 313,
+        "sw": 487,
+        "cap": ""
+      }
+    ],
+    "first_tile_top": 332.28125,
+    "fonts": {
+      "body": 14,
+      "td": 12.5,
+      "th": 11,
+      "tick": 11
+    },
+    "external_refs": 0,
+    "gif_count": 1,
+    "doc_height": 6090
+  },
+  "compare-1600": {
+    "vw": 1600,
+    "page_overflow": -15,
+    "body_scrollWidth": 1585,
+    "max_table_overflow": 0,
+    "tables_over": [],
+    "first_tile_top": null,
+    "fonts": {
+      "body": 15,
+      "td": 13,
+      "th": 11,
+      "tick": 11
+    },
+    "external_refs": 0,
+    "gif_count": 2,
+    "doc_height": 7643
+  },
+  "compare-1024": {
+    "vw": 1024,
+    "page_overflow": -15,
+    "body_scrollWidth": 1009,
+    "max_table_overflow": 0,
+    "tables_over": [],
+    "first_tile_top": null,
+    "fonts": {
+      "body": 15,
+      "td": 13,
+      "th": 11,
+      "tick": 11
+    },
+    "external_refs": 0,
+    "gif_count": 2,
+    "doc_height": 7834
+  },
+  "compare-390": {
+    "vw": 390,
+    "page_overflow": -15,
+    "body_scrollWidth": 375,
+    "max_table_overflow": 2047,
+    "tables_over": [
+      {
+        "ov": 2047,
+        "cw": 325,
+        "sw": 2372,
+        "cap": "Was wurde gemessen (Variante, Modell, GPU, Checkpoint, Engin"
+      },
+      {
+        "ov": 526,
+        "cw": 325,
+        "sw": 851,
+        "cap": "ABBA / Varianten-Diff (B \u2212 A; Mittel \u00fcber Bl\u00f6cke)"
+      },
+      {
+        "ov": 126,
+        "cw": 325,
+        "sw": 451,
+        "cap": "Pareto-Front (Speed \u00d7 Energie/Token bzw. Leistung)"
+      },
+      {
+        "ov": 316,
+        "cw": 325,
+        "sw": 641,
+        "cap": "Wattkurve je GPU (statische Tabelle, gleiche Daten wie die A"
+      },
+      {
+        "ov": 1387,
+        "cw": 299,
+        "sw": 1686,
+        "cap": "Vom Owner geforderte Maschinen-, Checkpoint- und Engine-Feld"
+      },
+      {
+        "ov": 1387,
+        "cw": 299,
+        "sw": 1686,
+        "cap": "Vom Owner geforderte Maschinen-, Checkpoint- und Engine-Feld"
+      },
+      {
+        "ov": 1387,
+        "cw": 299,
+        "sw": 1686,
+        "cap": "Vom Owner geforderte Maschinen-, Checkpoint- und Engine-Feld"
+      },
+      {
+        "ov": 1387,
+        "cw": 299,
+        "sw": 1686,
+        "cap": "Vom Owner geforderte Maschinen-, Checkpoint- und Engine-Feld"
+      }
+    ],
+    "first_tile_top": null,
+    "fonts": {
+      "body": 15,
+      "td": 13,
+      "th": 11,
+      "tick": 11
+    },
+    "external_refs": 0,
+    "gif_count": 2,
+    "doc_height": 7271
+  }
+}

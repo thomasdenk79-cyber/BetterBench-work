@@ -202,9 +202,12 @@ def test_comparison_html_md_parity_and_single_file(tmp_path):
     md = b4_report.render_comparison_markdown(model)
     assert "Überblick: was wurde gemessen" in html
     assert "Überblick: was wurde gemessen" in md
-    assert html.index("Überblick") < html.index("ABBA / Varianten-Diff")
+    assert html.index("Überblick") < html.index("C1..CX gesamt")
+    assert html.index("C1..CX gesamt") < html.index("ABBA / Varianten-Diff")
     assert html.index("ABBA / Varianten-Diff") < html.index("Pareto")
-    assert md.index("Überblick") < md.index("ABBA / Varianten-Diff")
+    assert '<details class="b4-run" open>' in html
+    assert md.index("Überblick") < md.index("C1..CX gesamt")
+    assert md.index("C1..CX gesamt") < md.index("ABBA / Varianten-Diff")
     assert "data:image/gif;base64," in html
     assert not re.search(r'(?:src|href)="https?://|url\(https?://', html)
     # animation frames really differ (first frame full, later playhead)

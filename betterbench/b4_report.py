@@ -541,6 +541,7 @@ def build_run_b4(results: dict, provenance: dict | None = None) -> dict:
         "energy_source": ept_src,
         "limitations": limits,
         "verdict": _run_verdict(pref, dec, ept, limits),
+        "concurrency": _concurrency_series(results),
     }
     return {
         "source": source,
@@ -689,7 +690,9 @@ def render_run_overview_html(model: dict) -> str:
         '<div class="tscroll"><table class="kv"><caption>Messgegenstand</caption>'
         '<thead><tr><th>Feld</th><th>Wert</th></tr></thead><tbody>'
         + "".join(meta_rows) + "</tbody></table></div>"
-        '<div class="b4-limits"><h3>Wichtigste Einschränkungen / Urteil</h3>'
+        + (render_concurrency_svg([{"label": "Lauf", "concurrency": ov.get("concurrency") or {}}])
+           if len(ov.get("concurrency") or {}) > 1 else "")
+        + '<div class="b4-limits"><h3>Wichtigste Einschränkungen / Urteil</h3>'
         + lim_html + "</div></section>"
     )
 
@@ -712,7 +715,14 @@ def render_run_overview_md(model: dict) -> str:
            f"| Decode tok/s | {_fmt_num(ov.get('decode_tps'), 1)} | {ov.get('decode_source', MISSING)} |",
            f"| Energie / Token | {_fmt_num(ov.get('energy_per_token_j'), 4, ' J/tok')} | {ov.get('energy_source') or MISSING} |",
            "", "**Wichtigste Einschränkungen / Urteil:**", ""]
+    conc = ov.get("concurrency") or {}
+    if len(conc) > 1:
+        out += ["", "### C1..CX gesamt (Aggregat tok/s)", "",
+                "| Level | Aggregat tok/s |", "|---|---:|"]
+        for lv, val in sorted(conc.items(), key=lambda kv: float(kv[0])):
+            out.append(f"| C{lv} | {_fmt_num(val, 1)} |")
     limits = ov.get("limitations") or []
+    out += ["", "**Wichtigste Einschränkungen / Urteil:**", ""]
     out += [f"- {x}" for x in limits] if limits else ["- Keine bekannte Einschränkung aus den Rohdaten."]
     out.append("")
     return "\n".join(out)
@@ -1762,6 +1772,19 @@ def render_comparison_markdown(model: dict) -> str:
         ["- Keine bekannte Einschränkung aus den Rohdaten."]
     out.append("")
 
+    out += ["## C1..CX gesamt (Aggregat tok/s)", ""]
+    levels = model.get("levels") or []
+    if not levels:
+        out.append(f"Keine Concurrency-Reihe ({MISSING}).\n")
+    else:
+        out += ["| Variante | " + " | ".join(f"C{lv}" for lv in levels) + " |",
+                "|---|" + "---:|" * len(levels)]
+        for r in model["runs"]:
+            vals = [f"{_fmt_opt(r.get('concurrency', {}).get(lv), 1)}"
+                    for lv in levels]
+            out.append(f"| {r['label']} | " + " | ".join(vals) + " |")
+        out.append("")
+
     out += ["## ABBA / Varianten-Diff (B − A)", ""]
     abba = model.get("abba") or {}
     if not abba.get("rows"):
@@ -1779,19 +1802,6 @@ def render_comparison_markdown(model: dict) -> str:
                 f"{row['n_a']}/{row['n_b']} | {_fmt_opt(row.get('mean_a'), 2)} | "
                 f"{_fmt_opt(row.get('mean_b'), 2)} | "
                 f"{_fmt_opt(row.get('delta_abs'), 3)} | {pct} | {direction} |")
-        out.append("")
-
-    out += ["## C1..CX gesamt (Aggregat tok/s)", ""]
-    levels = model.get("levels") or []
-    if not levels:
-        out.append(f"Keine Concurrency-Reihe ({MISSING}).\n")
-    else:
-        out += ["| Variante | " + " | ".join(f"C{lv}" for lv in levels) + " |",
-                "|---|" + "---:|" * len(levels)]
-        for r in model["runs"]:
-            vals = [f"{_fmt_opt(r.get('concurrency', {}).get(lv), 1)}"
-                    for lv in levels]
-            out.append(f"| {r['label']} | " + " | ".join(vals) + " |")
         out.append("")
 
     stages = model.get("stages") or []
@@ -2004,7 +2014,7 @@ def render_comparison_html(model: dict) -> str:
     run_details = []
     for r in runs:
         run_details.append(
-            f'<details class="b4-run"><summary>Pflichtfelder — '
+            f'<details class="b4-run" open><summary>Pflichtfelder — '
             f'{_esc(r["label"])}</summary>'
             + owner_fields_html(r["model"]) + "</details>")
 
@@ -2083,11 +2093,11 @@ def render_comparison_html(model: dict) -> str:
         "<section class=\"b4-limits\"><h2>Wichtigste Einschränkungen / Urteil</h2>"
         + lim_html + "</section></header>"
         "<section class=\"b4-overview-table\"><h2>Überblick: was wurde gemessen</h2>"
-        + ov_table + "</section>"
+        + ov_table
+        + "<h2>C1..CX gesamt (Varianten-Legende)</h2>"
+        + render_concurrency_svg(runs) + conc_html + "</section>"
         "<section><h2>Details: ABBA / Varianten-Diff</h2>"
         + abba_html + "</section>"
-        "<section><h2>Details: C1..CX gesamt</h2>"
-        + render_concurrency_svg(runs) + conc_html + "</section>"
         "<section><h2>Details: Pareto (Speed × Energie)</h2>"
         + render_pareto_svg(model["pareto"]) + pareto_gif_html
         + pareto_table + "</section>"

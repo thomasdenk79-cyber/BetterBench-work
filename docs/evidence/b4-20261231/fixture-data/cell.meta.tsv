@@ -1,0 +1,24 @@
+key	value
+timestamp	2026-12-31T12:30:00Z
+tag	qwen4-solo-tp1-b2
+warm_cold	cold
+cpu_model	Intel(R) Xeon(R) w9-3595X
+guest_kernel	7.0.0-48-generic
+gpu_inventory	0, NVIDIA RTX PRO 6000 Blackwell Workstation Edition, GPU-780d3589-9811-40ec-db66-93a9146697f3, 00000000:08:00.0; 1, NVIDIA RTX 3500 Ada Generation Laptop GPU, GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b, 00000000:09:00.0;
+driver_cuda	driver 620.70.06; cuda 13.5 (source=nvidia-smi)
+sm_clock_mhz	GPU0=1800 MHz; GPU1=1200 MHz (source=nvidia-smi)
+power_limit_w_nvidia_smi	GPU0=450 W; GPU1=[N/A] (source=nvidia-smi)
+power_draw_w	GPU0=212 W; GPU1=[N/A] (source=nvidia-smi)
+binary_path	/srv/llm-tools/basalt-qwen4-ada/bin/basalt
+binary_sha256	d087ee01b82e7401c2395cd1df32add66d5318daa4a641138d519d1e9958a4af
+binary_version	v0.12.0 (a6767556a3da)
+build_commit	a6767556a3da886d63cc9bfe3f8f0f07e57dd751
+pack_path	/srv/pack-ext4/qwen4-test/model.basalt
+pack_sha256	e8b3afdd3494e4b6230fe15e627bda6fdac972787de7110701f55f3fce307052
+command	/srv/llm-tools/basalt-qwen4-ada/bin/basalt serve /srv/pack-ext4/qwen4-test/model.basalt --gpu 0 --kv int8 --kv-pool on --max-context 262144 --max-running 4 --max-queue 8 --ple-io ram --spec 8
+decode512_definition	completion_tokens/(timings.predicted_ms/1000), ohne Prompt-Zeit; prompt_ms/TTFT separat
+corpus	corpus_sha256=023768019b3de405fa93d1ed19d46a8c60d2039c5114e29da883304e77961a06; seeds=42; probe_id=qwen4-solo-tp1-b2
+runs_jsonl	/srv/luni-repos/luni-base/scripts/bench/results/b2-fixture/runs.jsonl (tag=qwen4-solo-tp1-b2)
+raw_manifest_sha256	1111111111111111111111111111111111111111111111111111111111111111
+peer_expert_line	n/a
+gpus_start_line	n/a
