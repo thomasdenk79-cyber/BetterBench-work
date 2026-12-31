@@ -14,7 +14,8 @@ from pathlib import Path
 from typing import Any
 
 from .g2_spec import (
-    DECODE_CATEGORIES, DEFAULT_BENCH_HEALTH_URL, DEFAULT_BENCH_UNIT,
+    DECODE_CATEGORIES, DEFAULT_BENCH_HEALTH_URL, DEFAULT_BENCH_PORT,
+    DEFAULT_BENCH_UNIT, DEFAULT_WINDOW_SCRIPT_PATH,
     DEFAULT_ENDPOINT, DEFAULT_ENGINE_FLAGS, DEFAULT_GPU_CC, DEFAULT_GPU_INDEX,
     DEFAULT_GPU_UUID, DEFAULT_HEALTH_TIMER, DEFAULT_HY41_HEALTH_URL,
     DEFAULT_META_PATH, DEFAULT_MODEL, DEFAULT_PACK_PATH, DEFAULT_PREFLIGHT_SCRIPT,
@@ -47,7 +48,11 @@ def build_manifest(*, p7: P7Selection | None = None,
                    meta_path: str = DEFAULT_META_PATH,
                    preflight_script: str = DEFAULT_PREFLIGHT_SCRIPT,
                    prod_env_file: str = DEFAULT_PROD_ENV_FILE,
-                   power_log_name: str = "power-1hz.csv") -> dict[str, Any]:
+                   power_log_name: str = "power-1hz.csv",
+                   window_script_path: str = DEFAULT_WINDOW_SCRIPT_PATH,
+                   bench_port: int = DEFAULT_BENCH_PORT,
+                   prod_binary_path: str | None = None,
+                   prod_binary_sha256: str | None = None) -> dict[str, Any]:
     p7 = p7 or P7Selection()
     cells = []
     zero_comment = build_comment(
@@ -119,9 +124,13 @@ def build_manifest(*, p7: P7Selection | None = None,
             "preflight_script": preflight_script,
             "prod_env_file": prod_env_file,
             "power_log_name": power_log_name,
+            "window_script_path": window_script_path,
+            "bench_port": bench_port,
             "binary_path": p7.binary_path,
             "binary_sha256": p7.binary_sha256,
             "pack_sha256": p7.pack_sha256,
+            "prod_binary_path": prod_binary_path,
+            "prod_binary_sha256": prod_binary_sha256,
             "engine_flags": list(p7.engine_flags),
         },
         "storage_contract": {
@@ -141,6 +150,7 @@ def write_emission(out_dir: str | Path, *, p7: P7Selection | None = None,
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     manifest = build_manifest(p7=p7, **kwargs)
+    manifest["window_script"] = "g2-m0-window.sh"
     files = {
         "m0-g2-evidence.json": build_pass_config(),
         "m0-g2-evidence-zero.json": build_zero_run_config(),
@@ -153,6 +163,10 @@ def write_emission(out_dir: str | Path, *, p7: P7Selection | None = None,
         text = (content if isinstance(content, str)
                 else json.dumps(content, indent=2, ensure_ascii=False) + "\n")
         (out / name).write_text(text, encoding="utf-8")
+    from .g2_window import render_window_script
+    script_path = out / "g2-m0-window.sh"
+    script_path.write_text(render_window_script(manifest), encoding="utf-8")
+    script_path.chmod(0o755)
     return manifest
 
 
@@ -168,6 +182,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--endpoint", default=DEFAULT_ENDPOINT)
     p.add_argument("--commit", default=None)
     p.add_argument("--client-gpu-index", type=int, default=0)
+    p.add_argument("--prod-binary-path", default=None)
+    p.add_argument("--prod-binary-sha256", default=None)
+    p.add_argument("--window-script-path", default=DEFAULT_WINDOW_SCRIPT_PATH)
     args = p.parse_args(argv)
     flags = tuple(args.engine_flag) if args.engine_flag else DEFAULT_ENGINE_FLAGS
     p7 = P7Selection(
@@ -176,7 +193,10 @@ def main(argv: list[str] | None = None) -> int:
         owner_decision=args.owner_decision)
     manifest = write_emission(
         args.out, p7=p7, endpoint=args.endpoint, commit=args.commit,
-        client_gpu_index=args.client_gpu_index)
+        client_gpu_index=args.client_gpu_index,
+        prod_binary_path=args.prod_binary_path,
+        prod_binary_sha256=args.prod_binary_sha256,
+        window_script_path=args.window_script_path)
     print(json.dumps({"out": args.out, "p7": manifest["p7"],
                       "cells": [c["cell"] for c in manifest["cells"]]},
                      indent=2, ensure_ascii=False))

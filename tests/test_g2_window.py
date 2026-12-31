@@ -1,0 +1,112 @@
+"""G2 M0 window script: generated from manifest, bash-valid, dry-run safe."""
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+from betterbench.g2_emitter import write_emission
+from betterbench.g2_spec import P7Selection
+
+
+def _emit(tmp_path, **kwargs):
+    manifest = write_emission(tmp_path, commit="a3019f8", **kwargs)
+    script = tmp_path / "g2-m0-window.sh"
+    return manifest, script
+
+
+def test_window_script_is_generated_bash_valid_and_executable(tmp_path):
+    manifest, script = _emit(tmp_path)
+    assert script.exists() and (script.stat().st_mode & 0o111)
+    assert manifest["window_script"] == "g2-m0-window.sh"
+    rc = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True)
+    assert rc.returncode == 0, rc.stderr
+
+
+def test_dry_run_performs_no_changes_and_shows_pinned_inputs(tmp_path):
+    _, script = _emit(tmp_path)
+    work = tmp_path / "work"
+    work.mkdir()
+    rc = subprocess.run([str(script), "--dry-run"], cwd=work,
+                        capture_output=True, text=True)
+    assert rc.returncode == 0, rc.stderr
+    out = rc.stdout
+    assert "G2_DRY_RUN" in out and "no system changes performed" in out
+    assert "target=vm" in out and "gpu=1/GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b" in out
+    assert "cc=8.9" in out
+    assert "http://192.168.250.100:8082/health" in out
+    assert "cells=run-0 run-1 run-2 run-3" in out
+    assert "preflight=300" in out and "cell=1200" in out and "restore=900" in out
+    assert not (work / "g2-m0-evidence").exists()
+
+
+def test_open_p7_aborts_before_any_system_change(tmp_path):
+    _, script = _emit(tmp_path)
+    work = tmp_path / "work2"
+    work.mkdir()
+    rc = subprocess.run([str(script)], cwd=work, capture_output=True, text=True)
+    assert rc.returncode == 1
+    assert "ABORT P7_OPEN" in rc.stdout
+    assert not (work / "g2-m0-evidence").exists()
+
+
+def test_script_static_gates_restore_traps_timeouts_and_instance_ids(tmp_path):
+    _, script = _emit(tmp_path)
+    text = script.read_text()
+    # AB2 trap-restore pattern: trap installed before prod stop, backup restore proof.
+    assert "trap on_exit EXIT" in text
+    assert "trap 'log \"SIGNAL INT\"; exit 130' INT" in text
+    assert 'trap \'log "SIGNAL TERM"; exit 143\' TERM' in text
+    assert 'trap \'log "SIGNAL HUP"; exit 129\' HUP' in text
+    assert text.index("trap on_exit EXIT") < text.index("PROD_STOPPED_BY_WINDOW=1") < text.index(
+        'systemctl stop "$PROD_UNIT"')
+    assert "RESTORE_PROOF unit=$PROD_UNIT active=active loaded=true prod_sha_match=true" in text
+    assert "systemctl is-active \"$PROD_UNIT\"" in text
+    assert "wait_health \"$PROD_HEALTH_URL\"" in text
+    assert "sha256sum \"$PROD_BINARY_PATH\"" in text
+    # Staggered timeouts and documented cell FAIL (no silent hang).
+    for name in ("PREFLIGHT_TIMEOUT_S", "HEALTH_WAIT_S", "GPU_FREE_TIMEOUT_S",
+                 "STOP_TIMEOUT_S", "START_TIMEOUT_S", "CELL_TIMEOUT_S",
+                 "RESTORE_WAIT_S"):
+        assert name in text
+    assert "cell_fail()" in text and "FAIL.json" in text
+    assert 'timeout "$CELL_TIMEOUT_S"' in text
+    assert 'timeout "$START_TIMEOUT_S"' in text
+    assert 'timeout "$STOP_TIMEOUT_S"' in text
+    # Instance ID captured per cell into evidence.
+    assert "SERVER_INSTANCE_ID" in text and "instance-ids.txt" in text
+    assert "cells-finished.txt" in text
+    # Preflight pinning inputs (window-preflight.sh env contract).
+    for needle in ("TARGET_BIN=", "TARGET_SHA=", "TARGET_HOST=", "GPU_INDEX=",
+                   "GPU_UUID=", "GPU_CC_ERWARTET=", "HEALTH_URL=",
+                   "WINDOW_SCRIPT=", "REQUIRED_FLAGS=", "KVPOOL_MODE=on",
+                   "PACK_PATH=", "PROD_UNIT=", "PROD_ENV_FILE=", "PRIVILEG_MODE="):
+        assert needle in text, needle
+    # Power 1 Hz per leg streams to a local file passed to BetterBench.
+    assert "nvidia-smi -i" in text and "-l 1" in text
+    assert '--power-log "$cell/$POWER_LOG_NAME"' in text
+    assert "require_power_log" in text
+
+
+def test_p7_binary_and_pack_are_parameters_not_hardwired(tmp_path):
+    _, script = _emit(tmp_path / "open")
+    text = script.read_text()
+    assert "d087ee01b82e7401c2395cd1df32add66d5318daa4a641138d519d1e9958a4af" not in text
+    assert "basalt-qwen4-ada/bin/basalt" not in text
+    assert "P7_STATUS=OPEN" in text
+
+    p7 = P7Selection(
+        binary_sha256="d087ee01b82e7401c2395cd1df32add66d5318daa4a641138d519d1e9958a4af",
+        pack_sha256="e8b3afdd3494e4b6230fe15e627bda6fdac972787de7110701f55f3fce307052",
+        binary_path="/srv/llm-tools/basalt-qwen4-ada/bin/basalt",
+        engine_flags=("--kv", "int8", "--kv-pool", "on"),
+        owner_decision="A")
+    _, configured = _emit(
+        tmp_path / "configured", p7=p7,
+        prod_binary_path="/srv/llm-tools/basalt-qwen4-ada/bin/basalt",
+        prod_binary_sha256="a" * 64)
+    cfg_text = configured.read_text()
+    assert "P7_STATUS=CONFIGURED" in cfg_text
+    assert p7.binary_sha256 in cfg_text and p7.pack_sha256 in cfg_text
+    assert f"PROD_BINARY_SHA={'a' * 64}" in cfg_text
+    rc = subprocess.run(["bash", "-n", str(configured)], capture_output=True, text=True)
+    assert rc.returncode == 0, rc.stderr

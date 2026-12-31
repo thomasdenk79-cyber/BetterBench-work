@@ -58,6 +58,8 @@ DEFAULT_META_PATH = "/run/basalt-qwen4-bench/server-meta.json"
 DEFAULT_PREFLIGHT_SCRIPT = (
     "/srv/luni-repos/luni-lab-agent-memory/scripts/window-preflight.sh"
 )
+DEFAULT_WINDOW_SCRIPT_PATH = "/srv/llm-tools/betterbench-benchserve/g2-m0-window.sh"
+DEFAULT_BENCH_PORT = 8082
 
 
 @dataclass(frozen=True)
