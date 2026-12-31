@@ -1720,6 +1720,26 @@ def cmd_peer_run(args):
         server_meta_field=server_meta_field, doc_telemetry=doc_telemetry,
         power_groups=peer_power_groups, status="complete", reason=None)
 
+def cmd_power_sidecar(args):
+    """1-Hz nvidia-smi UUID power-log producer (external --power-log input)."""
+    from . import power_sidecar
+    argv = []
+    if args.uuids:
+        argv += ["--uuids", *args.uuids]
+    if args.targets:
+        argv += ["--targets", args.targets]
+    argv += ["--interval", str(args.interval), "--out", args.out]
+    if args.duration is not None:
+        argv += ["--duration", str(args.duration)]
+    if args.until_file:
+        argv += ["--until-file", args.until_file]
+    if args.nvidia_smi:
+        argv += ["--nvidia-smi", args.nvidia_smi]
+    rc = power_sidecar.main(argv)
+    if rc:
+        sys.exit(rc)
+
+
 def cmd_plan(args):
     """Read-only cell planner (BBA-8): no engine/GPU/SSH/systemctl."""
     from .cell_plan import plan_cells
@@ -2063,6 +2083,23 @@ def main(argv=None):
                     help="server-adapter fields for the fail-closed max-running gate")
     _add_storage_flags(pr)
     pr.set_defaults(func=cmd_peer_run)
+
+    psc = sub.add_parser(
+        "power-sidecar",
+        help="1-Hz nvidia-smi UUID power CSV producer for --power-log",
+        parents=[common],
+    )
+    psc.add_argument("--uuids", nargs="+", default=None,
+                     help="required GPU UUIDs (space- or comma-separated); "
+                          "alternative to --targets")
+    psc.add_argument("--targets", default=None,
+                     help="peer-run targets JSON; derives the gpu_uuids list")
+    psc.add_argument("--interval", type=float, default=1.0)
+    psc.add_argument("--out", required=True)
+    psc.add_argument("--duration", type=float, default=None)
+    psc.add_argument("--until-file", default=None)
+    psc.add_argument("--nvidia-smi", default=None)
+    psc.set_defaults(func=cmd_power_sidecar)
 
     args = p.parse_args(argv)
     args._argv = list(sys.argv[1:] if argv is None else argv)
