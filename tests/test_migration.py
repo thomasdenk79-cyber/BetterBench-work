@@ -6,8 +6,11 @@ re-run to see what they actually measured.
 """
 from __future__ import annotations
 
+import json
+
 import pytest
 
+from betterbench.checkpoint import read_checkpoint
 from betterbench.report import (render_markdown, report_is_batched, run_gaps_ms,
                                 run_chunking, single_rows)
 
@@ -59,3 +62,20 @@ def test_stored_mismatch_flag_does_not_override_the_counts():
     rec = _legacy_record([10.0] * 9, comp=11, n_chunks=10)
     rec["chunk_token_mismatch"] = True          # wrong, and deliberately so
     assert run_chunking(rec) == "per_token"
+
+
+def test_legacy_jsonl_record_without_new_fields_reads_and_renders(tmp_path):
+    """Pre-M02/M03 JSONL/result lines lack events/clock_id/schema_version."""
+    rec = _legacy_record([10.0] * 9, comp=11, n_chunks=10)
+    assert not {"events", "clock_id", "schema_version"} & set(rec)
+    cp = tmp_path / "measurements.jsonl"
+    line = {"identity": {"model": "mock"},
+            "session": {"session_id": "r1-prose", "measurements": [rec]}}
+    cp.write_text(json.dumps(line) + "\n", encoding="utf-8")
+    sessions, warnings, _ = read_checkpoint(cp)
+    assert warnings == []
+    old = sessions[0]["measurements"][0]
+    assert old["decode_tps"] == 100.0 and "events" not in old
+    md = render_markdown({"schema": 1, "single_stream": {"prose": [old]},
+                          "config": {}})
+    assert "BetterBench report" in md

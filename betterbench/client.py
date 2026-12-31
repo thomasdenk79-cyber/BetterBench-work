@@ -198,6 +198,7 @@ class _Timeline:
     clock: Callable[[], int] = time.perf_counter_ns
     clock_id: str = CLIENT_CLOCK_ID
     origin_ns: int | None = None
+    last_t_ns: int | None = None
     seq: int = 0
     events: list[dict] = field(default_factory=list)
     first_bundle_tokens: int | None = None
@@ -212,9 +213,17 @@ class _Timeline:
         value = self.clock()
         return int(value)
 
+    def _clamp_ns(self, t: int) -> int:
+        """Never let a clock jump move an event backwards in the timeline."""
+        if self.last_t_ns is not None and t < self.last_t_ns:
+            return self.last_t_ns
+        return t
+
     def record(self, kind: str, *, t_ns: int | None = None, **fields) -> dict:
         """Append one ordered event with relative integer-ns time."""
         t = self._now_ns() if t_ns is None else int(t_ns)
+        t = self._clamp_ns(t)
+        self.last_t_ns = t
         if self.origin_ns is None:
             self.origin_ns = t
         event = {
@@ -236,6 +245,7 @@ class _Timeline:
         if not (content or reasoning or tool):
             return
         t = self._now_ns() if now_ns is None else int(now_ns)
+        t = self._clamp_ns(t)
         idx = len(self.times)
         self.times.append(t / 1e9)
         bundle = _valid_count(delta_tokens)

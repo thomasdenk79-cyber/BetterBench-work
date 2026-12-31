@@ -137,6 +137,20 @@ def test_effective_tokens_never_promotes_chunks():
     assert _effective_tokens(r) == 10
 
 
+def test_timeline_record_clamps_backwards_clock_jumps():
+    ticks = iter([1_000_000_000, 400_000_000, 800_000_000, 1_200_000_000])
+    tl = _Timeline(clock=lambda: next(ticks), clock_id="backward-clock")
+    e1 = tl.record("start")
+    e2 = tl.record("update")
+    tl.add("x", None)
+    e3 = tl.record("end")
+    assert e1["t_ns"] == 0 and e2["t_ns"] == 0
+    assert e3["t_ns"] == 200_000_000
+    assert [e["t_ns"] for e in tl.events] == sorted(e["t_ns"] for e in tl.events)
+    assert [e["seq"] for e in tl.events] == list(range(len(tl.events)))
+    assert tl.times == [1.0]                  # add() was clamped too
+
+
 def test_timeline_injected_clock_simultaneous_events_keep_seq_and_bounds():
     ticks = iter([1_000_000_000, 1_000_000_000, 1_000_000_000, 1_500_000_000])
     tl = _Timeline(clock=lambda: next(ticks), clock_id="fake-clock")
