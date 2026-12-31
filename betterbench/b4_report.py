@@ -738,6 +738,7 @@ def build_run_b4(results: dict, provenance: dict | None = None) -> dict:
         "peer_group_agg_output_tps": peer["peer_group_agg_output_tps"],
         "peer_group_common_wall_ms": peer["peer_group_common_wall_ms"],
         "missing": peer["missing"],
+        "fairness": _fairness_for(results),
     }
 
 
@@ -826,6 +827,191 @@ def needs_run_b4_section(results: dict, provenance: dict | None = None) -> bool:
     return False
 
 
+def _fairness_for(results: dict) -> dict | None:
+    """Fairness block from the run or recomputed for a smart-run document."""
+    fair = results.get("fairness")
+    if isinstance(fair, dict):
+        return fair
+    if (results.get("schema") == "smart-run/1"
+            or isinstance(results.get("measurements"), list)):
+        from . import fairness
+        try:
+            return fairness.fairness_summary(
+                results, power_series=results.get("power_series"))
+        except Exception:
+            return None
+    return None
+
+
+def _fair_num(value: Any, digits: int = 4, reason: Any = None,
+              unit: str = "") -> str:
+    v = _num(value)
+    if v is None:
+        return MISSING + (f" ({reason})" if reason else "")
+    return f"{v:,.{digits}f}{unit}"
+
+
+def _fair_verified_source(fair: dict) -> str:
+    prov = ((fair.get("provenance") or {}).get("usefulness")
+            if isinstance(fair.get("provenance"), dict) else {}) or {}
+    source = prov.get("verified_source")
+    if not isinstance(source, str) or not source:
+        return MISSING
+    detail = prov.get("verified_source_detail")
+    return source + (f" ({detail})" if isinstance(detail, str) and detail else "")
+
+
+def _fairness_core_rows(fair: dict) -> list[tuple[str, str]]:
+    return [
+        ("Fairness-Index Jain (useful completions / aktive Agent-Zeit)",
+         _fair_num(fair.get("fairness_index_useful_rate"), 4,
+                   fair.get("fairness_index_useful_rate_reason"))),
+        ("Verified-Quelle (quality_verified)",
+         _fair_verified_source(fair)),
+        ("Fairness-Index Jain (Decode-TPOT-Rate)",
+         _fair_num(fair.get("fairness_index_tpot_rate"), 4,
+                   fair.get("fairness_index_tpot_rate_reason"))),
+        ("Useful completions/s (N_useful / wall_s)",
+         _fair_num(fair.get("useful_completions_per_s"), 4)),
+        ("Productive output tokens/s",
+         _fair_num(fair.get("productive_output_tokens_per_s"), 2)),
+        ("Compaction summary tokens/s",
+         _fair_num(fair.get("compaction_summary_tokens_per_s"), 2)),
+        ("Energie pro nützlichem Task (J)",
+         _fair_num(fair.get("energy_per_useful_task_j"), 4,
+                   fair.get("energy_reason"))),
+        ("Energie gesamt (J)", _fair_num(fair.get("energy_j"), 2)),
+        ("Energie-Abdeckung", _fair_num(fair.get("energy_coverage_fraction"), 3)),
+        ("min/max Rate", _fair_num(fair.get("min_max_ratio"), 4)),
+        ("matched_strata", ", ".join(fair.get("matched_strata") or []) or MISSING),
+    ]
+
+
+def _fairness_html(fair: dict | None) -> str:
+    if not isinstance(fair, dict):
+        return ""
+    rows = "".join(
+        f"<tr><td>{_esc(label)}</td><td>{_esc(value)}</td></tr>"
+        for label, value in _fairness_core_rows(fair))
+    per_agent = fair.get("per_agent") or {}
+    pa_rows = "".join(
+        "<tr>"
+        f"<td>{_esc(aid)}</td>"
+        f"<td class=\"num\">{_esc(_fair_num(pa.get('useful_completions'), 0))}</td>"
+        f"<td class=\"num\">{_esc(_fair_num(pa.get('active_s'), 3))}</td>"
+        f"<td class=\"num\">{_esc(_fair_num(pa.get('useful_rate'), 4, pa.get('useful_rate_reason')))}</td>"
+        f"<td class=\"num\">{_esc(_fair_num(pa.get('mean_tpot_ms'), 2))}</td>"
+        f"<td class=\"num\">{_esc(str(pa.get('unknown_turns', MISSING)))}</td>"
+        f"<td>{_esc('; '.join(pa.get('not_useful_reasons') or []) or MISSING)}</td>"
+        f"<td class=\"num\">{_esc(_fair_num(pa.get('energy_j'), 3, pa.get('energy_reason')))}</td>"
+        "</tr>"
+        for aid, pa in per_agent.items() if isinstance(pa, dict))
+    scaling = fair.get("scaling_by_concurrency") or {}
+    sc_rows = "".join(
+        "<tr>"
+        f"<td>C{_esc(entry.get('level', lv))}</td>"
+        f"<td class=\"num\">{_esc(_fair_num(entry.get('useful_rate_c'), 4))}</td>"
+        f"<td class=\"num\">{_esc(_fair_num(entry.get('dwell_s'), 3))}</td>"
+        f"<td>{_esc(entry.get('status') or MISSING)}"
+        f"{(' — ' + _esc(entry.get('reason'))) if entry.get('reason') else ''}</td>"
+        "</tr>"
+        for lv, entry in sorted(scaling.items(), key=lambda kv: int(kv[0]))
+        if isinstance(entry, dict))
+    missing_rows = "".join(
+        f"<li>{_esc(entry.get('agent'))} · {_esc(entry.get('stratum'))}: "
+        f"{_esc(entry.get('reason'))}</li>"
+        for entry in fair.get("missing_strata") or []
+        if isinstance(entry, dict))
+    unknown = fair.get("unknown_reasons") or []
+    den = fair.get("denominators") or {}
+    return (
+        '<section class="b4 b4-fairness"><h3>Fairness, useful completions und Energie</h3>'
+        + '<div class="tscroll"><table class="kv"><caption>Fairness P0-5</caption>'
+        '<thead><tr><th>Feld</th><th>Wert</th></tr></thead><tbody>'
+        + rows + '</tbody></table></div>'
+        + ('<div class="tscroll"><table><caption>Per-Agent</caption><thead><tr>'
+           '<th>Agent</th><th>useful_completions</th><th>active_s</th>'
+           '<th>useful_rate</th><th>mean_tpot_ms</th><th>unknown_turns</th>'
+           '<th>not_useful_reasons</th><th>energy_j</th></tr></thead><tbody>'
+           + pa_rows + '</tbody></table></div>' if pa_rows else '')
+        + ('<div class="tscroll"><table><caption>C1..CX Scaling</caption><thead><tr>'
+           '<th>Level</th><th>useful_rate_c</th><th>dwell_s</th>'
+           '<th>status/reason</th></tr></thead><tbody>'
+           + sc_rows + '</tbody></table></div>' if sc_rows else '')
+        + ('<p class="note">missing_strata:</p><ul>' + missing_rows + '</ul>'
+           if missing_rows else '<p class="note">missing_strata: none</p>')
+        + ('<p class="note">unknown_reasons: ' + _esc('; '.join(unknown)) + '</p>'
+           if unknown else '')
+        + ('<p class="note">Denominatoren: wall_s='
+           + _esc(_fair_num(den.get('wall_s'), 3))
+           + ' · n_admitted=' + _esc(str(den.get('n_admitted', MISSING)))
+           + ' · matched_strata=' + _esc(str(den.get('matched_strata_count', MISSING)))
+           + ' · unknown_turns=' + _esc(str(den.get('unknown_turns_count', MISSING)))
+           + ' · energy_scope=' + _esc(str(den.get('energy_scope', MISSING)))
+           + '</p>')
+        + '</section>')
+
+
+def _fairness_md(fair: dict | None) -> str:
+    if not isinstance(fair, dict):
+        return ""
+    out = ["### Fairness, useful completions und Energie", "",
+           "| Feld | Wert |", "|---|---|"]
+    for label, value in _fairness_core_rows(fair):
+        out.append(f"| {label} | {value} |")
+    per_agent = fair.get("per_agent") or {}
+    if per_agent:
+        out += ["", "| Agent | useful_completions | active_s | useful_rate | "
+                    "mean_tpot_ms | unknown_turns | not_useful_reasons | energy_j |",
+                "|---|---:|---:|---:|---:|---:|---|---:|"]
+        for aid, pa in per_agent.items():
+            if not isinstance(pa, dict):
+                continue
+            reasons = "; ".join(pa.get("not_useful_reasons") or []) or MISSING
+            out.append(
+                f"| {aid} | {_fair_num(pa.get('useful_completions'), 0)} | "
+                f"{_fair_num(pa.get('active_s'), 3)} | "
+                f"{_fair_num(pa.get('useful_rate'), 4, pa.get('useful_rate_reason'))} | "
+                f"{_fair_num(pa.get('mean_tpot_ms'), 2)} | "
+                f"{pa.get('unknown_turns', MISSING)} | {reasons} | "
+                f"{_fair_num(pa.get('energy_j'), 3, pa.get('energy_reason'))} |")
+    scaling = fair.get("scaling_by_concurrency") or {}
+    if scaling:
+        out += ["", "| Level | useful_rate_c | dwell_s | status/reason |",
+                "|---|---:|---:|---|"]
+        for lv, entry in sorted(scaling.items(), key=lambda kv: int(kv[0])):
+            if not isinstance(entry, dict):
+                continue
+            reason = (f" — {entry.get('reason')}" if entry.get("reason") else "")
+            out.append(
+                f"| C{entry.get('level', lv)} | "
+                f"{_fair_num(entry.get('useful_rate_c'), 4)} | "
+                f"{_fair_num(entry.get('dwell_s'), 3)} | "
+                f"{entry.get('status') or MISSING}{reason} |")
+    missing = fair.get("missing_strata") or []
+    out.append("")
+    if missing:
+        out.append("**missing_strata:**")
+        out += [f"- {e.get('agent')} · {e.get('stratum')}: {e.get('reason')}"
+                for e in missing if isinstance(e, dict)]
+    else:
+        out.append("**missing_strata:** none")
+    unknown = fair.get("unknown_reasons") or []
+    if unknown:
+        out.append("")
+        out.append("**unknown_reasons:** " + "; ".join(unknown))
+    den = fair.get("denominators") or {}
+    out.append("")
+    out.append("**Denominatoren:** wall_s="
+               + _fair_num(den.get("wall_s"), 3)
+               + f" · n_admitted={den.get('n_admitted', MISSING)}"
+               + f" · matched_strata={den.get('matched_strata_count', MISSING)}"
+               + f" · unknown_turns={den.get('unknown_turns_count', MISSING)}"
+               + f" · energy_scope={den.get('energy_scope', MISSING)}")
+    out.append("")
+    return "\n".join(out)
+
+
 def _run_verdict(pref, dec, ept, limits) -> str:
     bits = []
     if pref is not None:
@@ -910,7 +1096,9 @@ def render_run_overview_html(model: dict) -> str:
         '<thead><tr><th>Feld</th><th>Wert</th></tr></thead><tbody>'
         + "".join(meta_rows) + "</tbody></table></div>"
         + '<div class="b4-limits"><h3>Wichtigste Einschränkungen / Urteil</h3>'
-        + lim_html + "</div></section>"
+        + lim_html + "</div>"
+        + _fairness_html(model.get("fairness"))
+        + "</section>"
     )
 
 
@@ -945,6 +1133,9 @@ def render_run_overview_md(model: dict) -> str:
     out += ["", "**Wichtigste Einschränkungen / Urteil:**", ""]
     out += [f"- {x}" for x in limits] if limits else ["- Keine bekannte Einschränkung aus den Rohdaten."]
     out.append("")
+    fair_md = _fairness_md(model.get("fairness"))
+    if fair_md:
+        out.append(fair_md)
     return "\n".join(out)
 
 

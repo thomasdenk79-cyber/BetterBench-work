@@ -1210,6 +1210,10 @@ def _cmd_smart_trajectory(args, cfg, key) -> None:
                                        wall_offset)
     doc["server_meta"] = meta_field
     doc["server_adapter"] = meta
+    doc.setdefault("run", {})["wall_offset_s"] = wall_offset
+    from . import fairness
+    _attach_power(doc, args, power_groups)
+    fairness.attach_fairness(doc, power_series=doc.get("power_series"))
     for issue in validate_smart_run(doc):
         print(f"warning: schema — {issue}")
     status = doc.get("status") or "complete"
@@ -1232,6 +1236,8 @@ def _cmd_smart_trajectory(args, cfg, key) -> None:
         doc, run_id=None, comment=getattr(args, "comment", None),
         baseline_ref=getattr(args, "baseline_ref", None))
     _attach_power(doc, args, power_groups)
+    from . import fairness
+    fairness.attach_fairness(doc, power_series=doc.get("power_series"))
     try:
         _write_out_power_log(out, args)
     except PowerLogError as exc:

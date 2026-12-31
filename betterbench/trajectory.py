@@ -699,6 +699,8 @@ async def run_trajectory(endpoint: str, model: str, *,
         tele_doc = _telemetry_document(telemetry_provider)
         if tele_doc is not None:
             doc["telemetry"] = tele_doc
+        from . import fairness
+        fairness.attach_fairness(doc)
         return doc
 
     stop_reason: list[str] = []
@@ -1234,57 +1236,50 @@ async def run_trajectory(endpoint: str, model: str, *,
     tele_doc = _telemetry_document(telemetry_provider)
     if tele_doc is not None:
         doc["telemetry"] = tele_doc
+    from . import fairness
+    fairness.attach_fairness(doc)
     return doc
 
 
 def summarize_trajectory(doc: dict) -> dict:
-    """Matched wall-clock reductions from one trajectory document (honest gaps).
+    """Matched wall-clock reductions + P0-5 fairness summary (honest gaps).
 
     Aggregate throughput uses the shared wall clock (run_started to run_ended),
     never the sum of per-turn durations.  Compaction/summary tokens are kept
-    separate from productive completions.  Server KV/expert residency stays
-    unknown when telemetry samples are unknown.
+    separate from productive output tokens; ``useful_completions_per_s`` is a
+    completions/s rate from verified useful turns, while the old token rate
+    lives under the honest name ``productive_output_tokens_per_s``.  Server
+    KV/expert residency stays unknown when telemetry samples are unknown.
     """
+    from . import fairness
     run = doc.get("run") or {}
     measurements = doc.get("measurements") or []
     if not measurements:
         for s in doc.get("sessions") or []:
             measurements.extend(s.get("measurements") or [])
-    wall_s = _num(run.get("duration_s"))
-    if wall_s is None:
-        ev_start = next((e for e in doc.get("events") or []
-                         if e.get("event") == "run_started"), None)
-        ev_end = next((e for e in reversed(doc.get("events") or [])
-                       if e.get("event") == "run_ended"), None)
-        if ev_start and ev_end:
-            wall_s = max(0.0, (ev_end.get("t_ns", 0) - ev_start.get("t_ns", 0)) / 1e9)
-    prod = [m for m in measurements if m.get("kind") != "compaction"]
-    comp = [m for m in measurements if m.get("kind") == "compaction"]
-    prod_tokens = sum(int(m.get("completion_tokens") or 0) for m in prod
-                      if m.get("status") == "ok")
-    comp_tokens = sum(int(m.get("completion_tokens") or 0) for m in comp
-                      if m.get("status") == "ok")
-    per_agent: dict[str, dict] = {}
-    for m in prod:
-        aid = m.get("agent_id") or m.get("session_id") or "unknown"
-        a = per_agent.setdefault(aid, {"turns": 0, "tokens": 0, "errors": 0})
-        a["turns"] += 1
-        a["tokens"] += int(m.get("completion_tokens") or 0)
-        if m.get("status") != "ok":
-            a["errors"] += 1
+    fair = fairness.fairness_summary(
+        doc, power_series=doc.get("power_series"))
     unknown_kv = sum(1 for m in measurements
                      if (m.get("telemetry") or {}).get("status") == "unknown")
-    return {
+    wall_s = fair.get("wall_s")
+    out = {
         "wall_s": wall_s,
-        "productive_turns": len(prod),
-        "compaction_turns": len(comp),
-        "productive_completion_tokens": prod_tokens,
-        "compaction_summary_tokens": comp_tokens,
-        "useful_completions_per_s": (prod_tokens / wall_s if wall_s else None),
-        "all_tokens_per_s": ((prod_tokens + comp_tokens) / wall_s if wall_s else None),
-        "per_agent": per_agent,
+        "productive_turns": fair.get("productive_turns"),
+        "compaction_turns": fair.get("compaction_turns"),
+        "productive_completion_tokens": fair.get("productive_completion_tokens"),
+        "compaction_summary_tokens": fair.get("compaction_summary_tokens"),
+        "useful_completions_per_s": fair.get("useful_completions_per_s"),
+        "productive_output_tokens_per_s": fair.get(
+            "productive_output_tokens_per_s"),
+        "all_tokens_per_s": (
+            (fair.get("productive_completion_tokens", 0)
+             + fair.get("compaction_summary_tokens", 0)) / wall_s
+            if wall_s else None),
+        "per_agent": fair.get("per_agent"),
         "telemetry_unknown_turns": unknown_kv,
         "server_kv_status": ("unknown" if unknown_kv == len(measurements) and measurements
                              else ("partial" if unknown_kv else "reported")),
         "server_kv_reason": ("no valid telemetry samples" if unknown_kv else None),
     }
+    out.update(fair)
+    return out
