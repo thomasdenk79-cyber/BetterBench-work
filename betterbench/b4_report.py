@@ -225,6 +225,17 @@ def server_values(results: dict | None, provenance: dict | None = None) -> dict[
                 continue
             if val is not None and val != "" and val != MISSING:
                 values.setdefault(str(key), val)
+    # Legacy/peer docs may carry the full --server-meta document at
+    # results["server_meta"] (without server_adapter/provenance); never read
+    # the wrapper-only honest block as GPU hardware, but accept its fields
+    # when present and not synthetic.
+    server_meta = results.get("server_meta")
+    if isinstance(server_meta, dict) and not is_synthetic_server_meta(server_meta):
+        for key, val in server_meta.items():
+            if key in ("engine_fields", "warm_verified"):
+                continue
+            if val is not None and val != "" and val != MISSING:
+                values.setdefault(str(key), val)
     notes = ((results.get("env") or {}).get("notes") or {})
     if isinstance(notes, dict):
         for key, val in notes.items():
@@ -239,30 +250,94 @@ def server_values(results: dict | None, provenance: dict | None = None) -> dict[
     return values
 
 
+_GPU_FIELD_ALIASES = {
+    "name": ("name", "model", "gpu_model"),
+    "power_limit_w": ("power_limit_w", "gpu_power_limit_w"),
+    "vram_used_mib": ("vram_used_mib", "gpu_vram_used_mib",
+                      "memory_used_mib"),
+    "vram_total_mib": ("vram_total_mib", "gpu_vram_total_mib",
+                       "memory_total_mib"),
+    "power_draw_w": ("power_draw_w", "gpu_power_draw_w"),
+}
+
+
+def _gpu_first(entry: dict, aliases: tuple[str, ...]):
+    for key in aliases:
+        val = entry.get(key)
+        if val is not None and val != "" and val != MISSING:
+            return val
+    return None
+
+
+def _gpu_per_index(values: dict[str, Any], key: str,
+                   count: int) -> list[Any]:
+    """Per-GPU flat field: list/tuple/dict by index, scalar only for 1 GPU.
+
+    A scalar for several GPUs is ambiguous; repeating it for every GPU would
+    invent a value, so those slots stay None (honest ``not supplied``).
+    """
+    val = values.get(key)
+    if val is None or val == "" or val == MISSING:
+        return [None] * count
+    if isinstance(val, (list, tuple)):
+        return [val[i] if i < len(val) else None for i in range(count)]
+    if isinstance(val, dict):
+        out = []
+        for i in range(count):
+            item = val.get(str(i), val.get(i))
+            out.append(item if item not in ("", MISSING) else None)
+        return out
+    if count == 1:
+        return [val]
+    return [None] * count
+
+
 def _gpu_list(values: dict[str, Any]) -> list[dict[str, Any]]:
     inv = values.get("gpu_inventory")
     if isinstance(inv, list):
-        out = [dict(g) for g in inv if isinstance(g, dict)]
+        out = []
+        for idx, g in enumerate(inv):
+            if not isinstance(g, dict):
+                continue
+            row = dict(g)
+            row.setdefault("index", idx)
+            for canonical, aliases in _GPU_FIELD_ALIASES.items():
+                row[canonical] = _gpu_first(g, aliases)
+            out.append(row)
         if out:
             return out
-    # Flat fallback: gpu0/gpu1 + parallel arrays/first scalar values.
+    # Flat fallback: gpu0/gpu1 names + per-index arrays/dicts/scalar (1 GPU).
     names = []
     for key in ("gpu0", "gpu1"):
         val = _clean(values.get(key))
         if val != MISSING:
             names.append(val)
-    if not names:
+    count = len(names)
+    series_fields = (
+        ("gpu_power_limit_w", "power_limit_w"),
+        ("gpu_vram_used_mib", "vram_used_mib"),
+        ("gpu_vram_total_mib", "vram_total_mib"),
+        ("gpu_power_draw_w", "power_draw_w"),
+    )
+    for key, _ in series_fields:
+        val = values.get(key)
+        if isinstance(val, (list, tuple)):
+            count = max(count, len(val))
+        elif isinstance(val, dict):
+            count = max(count, len(val))
+    if count == 0:
         return []
+    per_field = {canonical: _gpu_per_index(values, key, count)
+                 for key, canonical in series_fields}
     out = []
-    for idx, name in enumerate(names):
-        out.append({
+    for idx in range(count):
+        row = {
             "index": idx,
-            "name": name,
-            "power_limit_w": values.get("gpu_power_limit_w"),
-            "vram_used_mib": values.get("gpu_vram_used_mib"),
-            "vram_total_mib": values.get("gpu_vram_total_mib"),
-            "power_draw_w": values.get("gpu_power_draw_w"),
-        })
+            "name": names[idx] if idx < len(names) else None,
+        }
+        for canonical in per_field:
+            row[canonical] = per_field[canonical][idx]
+        out.append(row)
     return out
 
 
@@ -818,9 +893,9 @@ def needs_run_b4_section(results: dict, provenance: dict | None = None) -> bool:
         return True
     if not isinstance(results, dict):
         return False
-    if any(k in results for k in ("machine", "server_adapter", "power_series",
-                                  "power_energy", "provenance", "events",
-                                  "measurements")):
+    if any(k in results for k in ("machine", "server_adapter", "server_meta",
+                                  "power_series", "power_energy", "provenance",
+                                  "events", "measurements")):
         return True
     if results.get("schema") == "smart-run/1":
         return True

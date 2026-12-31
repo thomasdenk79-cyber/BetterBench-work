@@ -1554,6 +1554,32 @@ def _finalize_peer_run(doc: dict, args, *, run_dir, out, run_id,
             doc_telemetry["artifact"] = {
                 "error": f"telemetry.jsonl write failed: {exc}"}
         doc["telemetry"] = doc_telemetry
+    if isinstance(doc.get("telemetry"), dict):
+        targets = doc.get("targets") if isinstance(doc.get("targets"), list) else []
+        first = targets[0] if targets and isinstance(targets[0], dict) else {}
+        covered = []
+        uncovered = []
+        first_endpoint = first.get("endpoint")
+        for t in targets:
+            if not isinstance(t, dict):
+                continue
+            tid = t.get("id")
+            if first_endpoint is not None and t.get("endpoint") == first_endpoint:
+                covered.append(tid)
+            else:
+                uncovered.append(tid)
+        scope = {
+            "mode": "single_endpoint",
+            "target_id": first.get("id"),
+            "endpoint": first_endpoint,
+            "target_count": len(targets),
+            "covered_target_ids": covered,
+            "uncovered_target_ids": uncovered,
+            "warning": (("targets[0]-only collector: endpoints of "
+                         + ", ".join(str(x) for x in uncovered)
+                         + " were not polled") if uncovered else None),
+        }
+        doc["telemetry"]["collector_scope"] = scope
     fair = fairness.peer_load_fairness(
         doc, power_series=doc.get("power_series"))
     doc["fairness"] = fair

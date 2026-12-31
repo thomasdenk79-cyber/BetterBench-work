@@ -868,6 +868,29 @@ def _peer_fairness_section(doc: dict) -> dict:
     return fair
 
 
+def _peer_gpu_vram_rows(doc: dict) -> list[dict]:
+    """Per-GPU VRAM/power rows from server_meta/server_adapter (never CSV)."""
+    from . import b4_report
+    values = b4_report.server_values(doc)
+    gpus = b4_report._gpu_list(values)
+    rows = []
+    for idx, g in enumerate(gpus):
+        rows.append({
+            "index": g.get("index", idx),
+            "name": g.get("name"),
+            "vram_used_mib": g.get("vram_used_mib"),
+            "vram_total_mib": g.get("vram_total_mib"),
+            "power_limit_w": g.get("power_limit_w"),
+        })
+    return rows
+
+
+def _peer_gpu_cell(value: Any) -> str:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return NOT_SUPPLIED if value is None else str(value)
+    return f"{float(value):,.0f}"
+
+
 def render_peer_load_markdown(doc: dict) -> str:
     """Full Markdown report rendered from the ``peer-load/1`` document."""
     from .b4_report import _fairness_md
@@ -967,6 +990,21 @@ def render_peer_load_markdown(doc: dict) -> str:
         md.append("")
     fair = _peer_fairness_section(doc)
     md.append(_fairness_md(fair))
+    gpu_rows = _peer_gpu_vram_rows(doc)
+    md += ["## Server GPU / VRAM (from server_meta/server_adapter)", "",
+           "| GPU | Modell | VRAM belegt (MiB) | VRAM gesamt (MiB) | Wattlimit (W) |",
+           "|---|---|---:|---:|---:|"]
+    if gpu_rows:
+        for g in gpu_rows:
+            md.append(
+                f"| GPU{g.get('index')} | {g.get('name') or NOT_SUPPLIED} | "
+                f"{_peer_gpu_cell(g.get('vram_used_mib'))} | "
+                f"{_peer_gpu_cell(g.get('vram_total_mib'))} | "
+                f"{_peer_fmt_num(g.get('power_limit_w'), 0)} |")
+    else:
+        md.append(f"| GPU0 | {NOT_SUPPLIED} | {NOT_SUPPLIED} | {NOT_SUPPLIED} | {NOT_SUPPLIED} |")
+    md.append(f"- Fields from server_meta/server_adapter only; missing values stay `{NOT_SUPPLIED}` (never derived from targets or power CSV).")
+    md.append("")
     tel = doc.get("telemetry") if isinstance(doc.get("telemetry"), dict) else {}
     art = doc.get("telemetry_artifact") if isinstance(
         doc.get("telemetry_artifact"), dict) else (tel.get("artifact") or {})
@@ -984,6 +1022,16 @@ def render_peer_load_markdown(doc: dict) -> str:
         md.append(f"- **provider**: endpoint={prov.get('endpoint_base', NOT_SUPPLIED)} · "
                   f"model={prov.get('model', NOT_SUPPLIED)} · "
                   f"clock_id={prov.get('clock_id', NOT_SUPPLIED)}")
+        md.append("")
+    scope = tel.get("collector_scope") if isinstance(tel.get("collector_scope"), dict) else None
+    if scope:
+        md.append(f"- **collector_scope**: mode={scope.get('mode', NOT_SUPPLIED)} · "
+                  f"target_id={scope.get('target_id', NOT_SUPPLIED)} · "
+                  f"target_count={scope.get('target_count', NOT_SUPPLIED)} · "
+                  f"covered={scope.get('covered_target_ids', [])} · "
+                  f"uncovered={scope.get('uncovered_target_ids', [])}")
+        if scope.get("warning"):
+            md.append(f"- **collector_scope warning**: {scope['warning']}")
         md.append("")
     meta = doc.get("server_meta") if isinstance(doc.get("server_meta"), dict) else {}
     if meta:
@@ -1106,10 +1154,31 @@ def render_peer_load_html(doc: dict) -> str:
             + body + "</tbody></table></section>")
     fair = _peer_fairness_section(doc)
     parts.append(_fairness_html(fair))
+    gpu_rows = _peer_gpu_vram_rows(doc)
+    if gpu_rows:
+        gbody = "".join(
+            "<tr>"
+            f"<td>GPU{esc(g.get('index'))}</td><td>{esc(g.get('name') or NOT_SUPPLIED)}</td>"
+            f"<td>{esc(_peer_gpu_cell(g.get('vram_used_mib')))}</td>"
+            f"<td>{esc(_peer_gpu_cell(g.get('vram_total_mib')))}</td>"
+            f"<td>{esc(_peer_fmt_num(g.get('power_limit_w'), 0))}</td></tr>"
+            for g in gpu_rows)
+    else:
+        gbody = (f"<tr><td>GPU0</td><td>{NOT_SUPPLIED}</td><td>{NOT_SUPPLIED}</td>"
+                 f"<td>{NOT_SUPPLIED}</td><td>{NOT_SUPPLIED}</td></tr>")
+    parts.append(
+        "<section><h2>Server GPU / VRAM (from server_meta/server_adapter)</h2>"
+        "<table><thead><tr><th>GPU</th><th>Modell</th><th>VRAM belegt (MiB)</th>"
+        "<th>VRAM gesamt (MiB)</th><th>Wattlimit (W)</th></tr></thead><tbody>"
+        + gbody + "</tbody></table>"
+        f'<p class="note">Fields from server_meta/server_adapter only; missing '
+        f'values stay <code>{NOT_SUPPLIED}</code> (never derived from targets or power CSV).</p>'
+        "</section>")
     tel = doc.get("telemetry") if isinstance(doc.get("telemetry"), dict) else {}
     art = doc.get("telemetry_artifact") if isinstance(
         doc.get("telemetry_artifact"), dict) else (tel.get("artifact") or {})
     prov = tel.get("provider") if isinstance(tel.get("provider"), dict) else {}
+    scope = tel.get("collector_scope") if isinstance(tel.get("collector_scope"), dict) else None
     parts.append(
         "<section><h2>Telemetry</h2><ul>"
         f"<li><b>schema</b>: {esc(tel.get('schema', NOT_SUPPLIED))} · "
@@ -1123,6 +1192,13 @@ def render_peer_load_html(doc: dict) -> str:
         + (f"<li><b>provider</b>: endpoint={esc(prov.get('endpoint_base', NOT_SUPPLIED))} · "
            f"model={esc(prov.get('model', NOT_SUPPLIED))} · "
            f"clock_id={esc(prov.get('clock_id', NOT_SUPPLIED))}</li>" if prov else "")
+        + (f"<li><b>collector_scope</b>: mode={esc(scope.get('mode', NOT_SUPPLIED))} · "
+           f"target_id={esc(scope.get('target_id', NOT_SUPPLIED))} · "
+           f"target_count={esc(scope.get('target_count', NOT_SUPPLIED))} · "
+           f"covered={esc(scope.get('covered_target_ids', []))} · "
+           f"uncovered={esc(scope.get('uncovered_target_ids', []))}"
+           + (f" · <b>warning</b>: {esc(scope['warning'])}" if scope.get('warning') else "")
+           + "</li>" if scope else "")
         + "</ul></section>")
     meta = doc.get("server_meta") if isinstance(doc.get("server_meta"), dict) else {}
     if meta:

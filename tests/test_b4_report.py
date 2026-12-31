@@ -758,3 +758,50 @@ def test_peer_group_agg_output_tps_missing_is_none_with_reason_no_proxy():
     miss2 = [m for m in peer2["missing"]
              if m["field"] == "peer_group_agg_output_tps"]
     assert miss2 and "b" in miss2[0]["reason"]
+
+
+def test_b4_vram_from_server_meta_only_and_not_invented():
+    meta = _meta_with_all_fields()
+    results = _simple_results()
+    results["server_meta"] = meta
+    html = render_html(results, source_path=None)
+    md = render_markdown(results, source_path=None)
+    for needle in ("NVIDIA RTX PRO 6000", "NVIDIA RTX 3500 Ada",
+                   "21,234", "97,887", "12,282"):
+        assert needle in html, f"{needle!r} missing from HTML"
+        assert needle in md, f"{needle!r} missing from Markdown"
+    assert "GPU0 21,234 / 97,887 MiB" in md
+    assert "GPU1 38 / 12,282 MiB" in md
+
+    # server_meta without VRAM fields stays honestly not supplied (no 0 /
+    # no estimates); the B4 section is present because server_meta is given.
+    missing = _simple_results()
+    missing["server_meta"] = {"gpu0": "A", "gpu1": "B"}
+    html_missing = render_html(missing, source_path=None)
+    md_missing = render_markdown(missing, source_path=None)
+    assert "GPU-VRAM belegt / gesamt" in md_missing
+    assert "not supplied" in md_missing and "not supplied" in html_missing
+    assert "21,234" not in md_missing and "97,887" not in md_missing
+    assert "GPU0 0 / " not in md_missing
+
+    # Flat arrays work per GPU; scalar metadata for 2 GPUs is ambiguous and
+    # must not be duplicated onto both GPUs.
+    arr = _simple_results()
+    arr["server_meta"] = {
+        "gpu0": "A", "gpu1": "B",
+        "gpu_vram_used_mib": [100.0, 200.0],
+        "gpu_vram_total_mib": [1000.0, 2000.0],
+        "gpu_power_limit_w": [450.0, None],
+    }
+    md_arr = render_markdown(arr, source_path=None)
+    assert "GPU0 100 / 1,000 MiB" in md_arr
+    assert "GPU1 200 / 2,000 MiB" in md_arr
+    scalar = _simple_results()
+    scalar["server_meta"] = {
+        "gpu0": "A", "gpu1": "B",
+        "gpu_vram_used_mib": 100.0, "gpu_vram_total_mib": 1000.0,
+    }
+    md_scalar = render_markdown(scalar, source_path=None)
+    assert "GPU0 not supplied" in md_scalar
+    assert "GPU1 not supplied" in md_scalar
+    assert "100 / 1,000" not in md_scalar

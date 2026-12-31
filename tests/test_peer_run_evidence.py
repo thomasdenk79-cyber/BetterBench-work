@@ -44,6 +44,12 @@ def test_peer_run_writes_telemetry_fairness_html_md_in_run_dir(
     meta = _write_json(tmp_path / "meta.json", {
         "max_running": 4, "max_queue": 0, "gpu_mode": "peer",
         "gpu_devices": "0,1",
+        "gpu_inventory": [
+            {"index": 0, "name": "RTX PRO 6000", "vram_used_mib": 21234.0,
+             "vram_total_mib": 97887.0, "power_limit_w": 450.0},
+            {"index": 1, "name": "RTX 3500 Ada", "vram_used_mib": 38.0,
+             "vram_total_mib": 12282.0, "power_limit_w": None},
+        ],
     })
     home = tmp_path / "bb"
     monkeypatch.setenv("BETTERBENCH_HOME", str(home))
@@ -114,6 +120,17 @@ def test_peer_run_writes_telemetry_fairness_html_md_in_run_dir(
     assert "Fairness, useful completions und Energie" in html
     assert "Verified-Quelle (quality_verified)" in html
     assert art["sha256"] in md and art["sha256"] in html
+    scope = report["telemetry"]["collector_scope"]
+    assert scope["mode"] == "single_endpoint"
+    assert scope["target_count"] == 1
+    assert scope["target_id"] == "hy41-peer"
+    assert scope["covered_target_ids"] == ["hy41-peer"]
+    assert scope["uncovered_target_ids"] == []
+    assert "collector_scope" in md and "collector_scope" in html
+    # B4 per-GPU VRAM from server_meta/server_adapter, not power CSV/index.
+    assert "GPU0" in md and "21,234" in md and "97,887" in md
+    assert "GPU1" in md and "12,282" in md
+    assert "21,234" in html and "97,887" in html and "12,282" in html
     # Standalone HTML: no external assets/scripts/styles.
     low = html.lower()
     assert "<link" not in low
@@ -207,6 +224,7 @@ def test_peer_run_partial_writes_full_artifacts_with_partial_reason(
     assert report["partial_reason"] in md and report["partial_reason"] in html
     assert "Fairness, useful completions und Energie" in md
     assert "Fairness, useful completions und Energie" in html
+    assert "Server GPU / VRAM" in md and "not supplied" in md
     low = html.lower()
     assert "<link" not in low and "<script" not in low
     assert "src=\"http" not in low and "href=\"http" not in low
