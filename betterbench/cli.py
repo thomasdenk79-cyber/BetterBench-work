@@ -439,6 +439,17 @@ def _load_server_meta(path):
     return data
 
 
+def _capacity_gate(args, target_concurrency: int, label: str) -> None:
+    """Fail-closed max-running >= C gate for every command path (B3 P0-3)."""
+    meta_path = getattr(args, "server_meta", None)
+    if not meta_path:
+        return
+    meta = _load_server_meta(meta_path)
+    issues = concurrency_gate_issues(meta, int(target_concurrency))
+    if issues:
+        sys.exit(f"{label}: " + "; ".join(issues))
+
+
 def cmd_run(args):
     # --passes wins over the config file; --quick only fills in what wasn't asked
     # for explicitly, so `--quick --warmup 3` keeps the 3 warmups you asked for.
@@ -504,17 +515,18 @@ def cmd_run(args):
     server_meta = {}
     if getattr(args, "server_meta", None):
         server_meta = _load_server_meta(args.server_meta)
-    if server_meta and cfg.run_concurrency:
-        targets = [int(x) for x in (cfg.concurrency_levels or [])
-                   if isinstance(x, (int, float)) and not isinstance(x, bool)]
-        if getattr(cfg, "auto_concurrency_scale", False):
-            targets += [int(x) for x in (cfg.concurrency_scale_levels or [])
-                        if isinstance(x, (int, float))
-                        and not isinstance(x, bool)]
-        if targets:
-            gate_issues = concurrency_gate_issues(server_meta, max(targets))
-            if gate_issues:
-                sys.exit("; ".join(gate_issues))
+        targets = []
+        if cfg.run_concurrency:
+            targets = [int(x) for x in (cfg.concurrency_levels or [])
+                       if isinstance(x, (int, float)) and not isinstance(x, bool)]
+            if getattr(cfg, "auto_concurrency_scale", False):
+                targets += [int(x) for x in (cfg.concurrency_scale_levels or [])
+                            if isinstance(x, (int, float))
+                            and not isinstance(x, bool)]
+        gate_issues = concurrency_gate_issues(
+            server_meta, max(targets) if targets else 1)
+        if gate_issues:
+            sys.exit("; ".join(gate_issues))
 
     results = {
         "schema": RESULTS_SCHEMA,
@@ -790,6 +802,7 @@ def cmd_ab(args):
         "chat_template_kwargs": args.chat_template_kwargs,
     })
     _apply_client_gpu_pin(args, cfg)
+    _capacity_gate(args, 1, "ab")
     _validate_power_log(args)
     corpus = order_corpus(load_corpus(args.corpus, args.categories), cfg.category_order)
     # An A/B result that doesn't record which box, which GPU or which day it ran
@@ -1013,6 +1026,8 @@ def cmd_smart_run(args):
     stages = [parse_stage_tokens(s) for s in args.stages]
     cats = list(args.categories or CATEGORY_TASKS)
     profile_label, profile_obj = _load_profile_arg(args.profile)
+    _capacity_gate(args, max(1, int(getattr(args, "replicates", 1) or 1)),
+                   "smart-run")
     fname = "calibration.json" if args.calibrate_only else "smart-run.json"
     run_dir = run_id = gpu_start = None
     if args.out:
@@ -1238,6 +1253,7 @@ def cmd_peer_run(args):
     from .peer_load import normalize_targets, run_peer_load, validate_peer_load
     cfg = Config.load(args.config)
     _apply_client_gpu_pin(args, cfg)
+    _capacity_gate(args, int(args.client_count), "peer-run")
     _validate_power_log(args)
     key = _api_key(args.api_key)
     try:
@@ -1539,6 +1555,8 @@ def main(argv=None):
                     help="explicit output path; default: a versioned directory "
                          "under $BETTERBENCH_HOME (default ~/.betterbench)/runs/ "
                          "(ab.json)")
+    ab.add_argument("--server-meta", default=None, metavar="JSON",
+                    help="server-adapter fields for the fail-closed max-running gate")
     _add_storage_flags(ab)
     ab.set_defaults(func=cmd_ab)
 
@@ -1602,6 +1620,8 @@ def main(argv=None):
     sr.add_argument("--out", default=None,
                     help="explicit output path; default: a versioned directory "
                          "under $BETTERBENCH_HOME/runs/ (smart-run.json)")
+    sr.add_argument("--server-meta", default=None, metavar="JSON",
+                    help="server-adapter fields for the fail-closed max-running gate")
     _add_storage_flags(sr, has_hash_flags=False)
     sr.set_defaults(func=cmd_smart_run)
 
@@ -1646,6 +1666,8 @@ def main(argv=None):
     pr.add_argument("--out", default=None,
                     help="explicit output path; default: a versioned directory "
                          "under $BETTERBENCH_HOME/runs/ (peer-run.json)")
+    pr.add_argument("--server-meta", default=None, metavar="JSON",
+                    help="server-adapter fields for the fail-closed max-running gate")
     _add_storage_flags(pr)
     pr.set_defaults(func=cmd_peer_run)
 

@@ -502,7 +502,6 @@ def validate_smart_run(doc: Any) -> list[str]:
         _walk_ple_hot(run, "run", issues)
 
     measurements_by_key: dict[tuple[Any, Any], list[dict]] = {}
-    last_start: float | None = None
     if sessions is not None:
         for i, session in enumerate(sessions):
             spath = f"sessions[{i}]"
@@ -519,6 +518,7 @@ def validate_smart_run(doc: Any) -> list[str]:
                 measurements = []
             _walk_ple_hot(session, spath, issues)
             _check_nested_rc(session, spath, issues)
+            session_last_start: float | None = None
             for j, m in enumerate(measurements):
                 mpath = f"{spath}.measurements[{j}]"
                 _check_measurement(
@@ -534,13 +534,45 @@ def validate_smart_run(doc: Any) -> list[str]:
                         measurements_by_key.setdefault(key, []).append(m)
                     start = m.get("start_monotonic_ms")
                     if _is_num(start):
-                        if last_start is not None and start < last_start:
+                        if (session_last_start is not None
+                                and start < session_last_start):
                             issues.append(
                                 f"{mpath}.start_monotonic_ms {start!r} runs "
                                 f"backwards relative to the previous "
-                                f"measurement ({last_start!r})"
+                                f"measurement ({session_last_start!r})"
                             )
-                        last_start = float(start)
+                        session_last_start = float(start)
+
+    events = doc.get("events")
+    if events is not None:
+        if not isinstance(events, list):
+            issues.append("events must be a list")
+        else:
+            prev_seq = None
+            prev_t = None
+            for i, ev in enumerate(events):
+                epath = f"events[{i}]"
+                if not isinstance(ev, dict):
+                    issues.append(f"{epath}: must be an object")
+                    continue
+                seq = ev.get("seq")
+                if not _is_int(seq) or seq < 0:
+                    issues.append(f"{epath}.seq: must be an integer >= 0")
+                elif prev_seq is not None and seq <= prev_seq:
+                    issues.append(
+                        f"{epath}.seq: {seq!r} must be strictly increasing "
+                        f"after {prev_seq!r}"
+                    )
+                if isinstance(seq, int) and not isinstance(seq, bool):
+                    prev_seq = seq
+                t_ns = ev.get("t_ns")
+                if t_ns is not None and _is_num(t_ns):
+                    if prev_t is not None and t_ns < prev_t:
+                        issues.append(
+                            f"{epath}.t_ns: {t_ns!r} runs backwards")
+                    prev_t = float(t_ns)
+                if not _is_text(ev.get("event")):
+                    issues.append(f"{epath}.event: must be a non-empty string")
 
     if cells is not None:
         for i, cell in enumerate(cells):

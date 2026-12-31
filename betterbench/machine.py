@@ -393,14 +393,18 @@ def concurrency_gate_issues(server_meta: dict | None,
                             target_concurrency: int | None) -> list[str]:
     """Fail-closed pre-measure gate: max_running >= target concurrency.
 
-    If the server meta does not supply max_running, no value is assumed and
-    no gate issue is raised (provenance still shows ``not supplied``).
+    ``Concurrency`` needs an explicit verified capacity: a missing/None
+    ``max_running`` (or missing metadata object) is fail-closed with a reason.
+    The CLI only invokes the gate when metadata was explicitly supplied, so
+    legacy runs without ``--server-meta`` are unchanged.
     """
     if not isinstance(server_meta, dict) or target_concurrency is None:
-        return []
+        return ["config gate: server metadata missing; refusing to assume "
+                f"capacity for target concurrency {target_concurrency}"]
+    if "max_running" not in server_meta or server_meta.get("max_running") is None:
+        return ["config gate: max_running not supplied; refusing to assume "
+                f"capacity for target concurrency {int(target_concurrency)}"]
     raw = server_meta.get("max_running")
-    if raw is None:
-        return []
     try:
         max_running = int(raw)
     except (TypeError, ValueError):

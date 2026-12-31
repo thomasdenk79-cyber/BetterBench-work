@@ -174,7 +174,8 @@ def test_concurrency_gate_pure_and_cli_fail_closed(server, tmp_path):
     assert concurrency_gate_issues({"max_running": 4}, 4) == []
     issues = concurrency_gate_issues({"max_running": 1}, 2)
     assert issues and "max_running=1" in issues[0] and "concurrency 2" in issues[0]
-    assert concurrency_gate_issues({}, 8) == []
+    assert concurrency_gate_issues({"max_running": None}, 8)
+    assert concurrency_gate_issues({}, 8)
     block = collect_machine({}, {"max_running": 1})
     assert block["server"]["values"]["max_running"] == 1
 

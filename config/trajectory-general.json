@@ -1,0 +1,14 @@
+{
+  "profile": "trajectory-general",
+  "cx": 4,
+  "blocks": ["prose", "struct", "conv", "raw"],
+  "block_increment_tokens": 50000,
+  "initial_context_tokens": 0,
+  "hard_limit_tokens": 262144,
+  "reserve_output_tokens": 16384,
+  "reserve_summary_tokens": 4096,
+  "requested_trigger_tokens": 200000,
+  "compact_to_tokens": 16384,
+  "max_cycles_per_agent": 2,
+  "seed": 42
+}

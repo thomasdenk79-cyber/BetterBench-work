@@ -376,8 +376,19 @@ async def run_growing(endpoint: str, model: str, stages: list[int],
                       measure_client_overhead: bool = False,
                       sampler=None,
                       rng: random.Random | None = None,
+                      trajectory: dict | None = None,
                       log=None) -> dict:
-    """Run the BBA-3 growing loop and return a ``smart-run/1`` document."""
+    """Run the BBA-3 growing loop and return a ``smart-run/1`` document.
+
+    With ``trajectory`` supplied this same runner path executes the B3
+    event-driven General/Standard trajectory (:mod:`betterbench.trajectory`).
+    """
+    if trajectory is not None:
+        from . import trajectory as trajectory_mod
+        options = dict(trajectory) if isinstance(trajectory, dict) else {}
+        if profile is not None and "profile" not in options:
+            options["profile"] = profile
+        return await trajectory_mod.run_trajectory(endpoint, model, **options)
     cats = list(categories or list(CATEGORY_TASKS))
     if not cats:
         raise ValueError("at least one category is required")
@@ -1007,3 +1018,8 @@ async def smart_run(endpoint: str, model: str, stages: list[int],
                     categories: list[str] | None = None, **kwargs) -> dict:
     """Alias used by the CLI subcommand ``smart-run``."""
     return await run_growing(endpoint, model, stages, categories, **kwargs)
+
+
+async def run_trajectory(endpoint: str, model: str, **kwargs) -> dict:
+    """B3 canonical General/Standard trajectory on the same runner path."""
+    return await run_growing(endpoint, model, [], None, trajectory=kwargs)
