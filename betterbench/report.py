@@ -1216,6 +1216,9 @@ def render_markdown(results: dict, detail: str | None = None,
     from .hardening import hardening_present, render_hardening_markdown
     from . import b4_report
     validate_envelope_schema(results)
+    if results.get("schema") == "peer-load/1":
+        from .peer_load import render_peer_load_markdown
+        return render_peer_load_markdown(results)
     resolved = resolve_detail(results, detail)
     prov = b4_report.load_provenance(source_path)
     if resolved == "full" and not hardening_present(results):

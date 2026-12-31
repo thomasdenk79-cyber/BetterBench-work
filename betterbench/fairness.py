@@ -953,3 +953,77 @@ def attach_fairness(doc: dict, *, power_series: dict | None = None) -> dict:
     if isinstance(doc.get("run"), dict):
         doc["run"]["fairness_denominators"] = fair["denominators"]
     return fair
+
+
+def peer_load_fairness(doc: dict, *,
+                       power_series: dict | None = None) -> dict:
+    """Fairness block for a ``peer-load/1`` document (client turns).
+
+    The peer-load driver has one turn per request and one agent per client
+    (``peer-client-<client>``).  Every request is projected to a productive
+    measurement; the peer-load schema carries no ``context_off_target``,
+    ``postflight_headroom_ok`` or ``quality_verified`` signal, so those stay
+    missing and every turn is honestly ``unknown`` (never verified).  No
+    ``session_admitted``/``session_ended`` events exist in ``peer-load/1``,
+    therefore per-agent active time and the useful-rate Jain index stay
+    ``None`` with a reason; the secondary TPOT Jain is computed from
+    per-request timing when present.  The original document is not mutated.
+    """
+    run = doc.get("run") if isinstance(doc.get("run"), dict) else {}
+    requests = doc.get("requests") if isinstance(doc.get("requests"), list) else []
+    measurements: list[dict] = []
+    for rec in requests:
+        if not isinstance(rec, dict):
+            continue
+        client = rec.get("client")
+        agent_id = f"peer-client-{client}" if client is not None else "peer-client-unknown"
+        ok = rec.get("ok")
+        status = "ok" if ok is True else ("error" if ok is False else None)
+        measurements.append({
+            "agent_id": agent_id,
+            "session_id": agent_id,
+            "kind": "productive",
+            "category": "peer",
+            "cycle": 0,
+            "block": 0,
+            "stage": run.get("stage"),
+            "status": status,
+            "finish_reason": rec.get("finish_reason"),
+            "prompt_tokens": rec.get("prompt_tokens"),
+            "completion_tokens": rec.get("completion_tokens"),
+            "ttft_ms": rec.get("ttft_ms"),
+            "wall_ms": rec.get("wall_ms"),
+            "source": "peer_load.requests[]",
+            # Deliberately no context_off_target / postflight_headroom_ok /
+            # quality_verified: peer-load does not measure or verify them.
+        })
+    view_run = dict(run)
+    if _num(view_run.get("duration_s")) is None:
+        wall_ms = _num(view_run.get("common_wall_ms"))
+        if wall_ms is not None and wall_ms >= 0:
+            view_run["duration_s"] = wall_ms / 1000.0
+    view = {
+        "schema": "peer-load/1",
+        "run": view_run,
+        "measurements": measurements,
+        "events": [],
+        "sessions": [],
+        "power_energy": doc.get("power_energy"),
+        "power_series": (power_series if power_series is not None
+                         else doc.get("power_series")),
+    }
+    fair = fairness_summary(
+        view, power_series=power_series if power_series is not None
+        else doc.get("power_series"))
+    fair["source_schema"] = "peer-load/1"
+    fair["mapping"] = {
+        "turns": ("peer_load.requests[] -> one productive turn per request; "
+                  "agent_id=peer-client-<client>, category=peer, cycle=0, block=0"),
+        "verification": ("peer-load/1 has no context_off_target/"
+                         "postflight_headroom_ok/quality_verified fields; "
+                         "missing signals stay missing -> usefulness unknown, "
+                         "never verified"),
+        "active_time": ("no session_admitted/session_ended events in "
+                        "peer-load/1; per-agent active time stays unknown"),
+    }
+    return fair

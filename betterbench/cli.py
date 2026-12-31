@@ -1522,6 +1522,68 @@ def _load_cells_input(path: str) -> list:
 
 
 
+def _finalize_peer_run(doc: dict, args, *, run_dir, out, run_id,
+                       gpu_start, server_meta, server_meta_field,
+                       doc_telemetry, power_groups, status: str,
+                       reason: str | None) -> tuple[str, str | None]:
+    """Attach power/telemetry/fairness, render full MD+HTML, write artifacts."""
+    from . import fairness, server_kv
+    doc["server_meta"] = server_meta_field
+    if server_meta is not None:
+        doc["server_adapter"] = server_meta
+    doc["status"] = status
+    doc["partial_reason"] = reason
+    storage.apply_report_metadata(
+        doc, run_id=run_id if run_dir is not None else None,
+        comment=getattr(args, "comment", None),
+        baseline_ref=getattr(args, "baseline_ref", None))
+    _attach_power(doc, args, power_groups)
+    if doc_telemetry is not None:
+        if run_dir is not None:
+            tel_path = run_dir / "telemetry.jsonl"
+            tel_label = "telemetry.jsonl"
+        else:
+            tel_path = Path(out).with_suffix(".telemetry.jsonl")
+            tel_label = tel_path.name
+        try:
+            artifact = server_kv.append_telemetry_jsonl(
+                tel_path, doc_telemetry, file_label=tel_label)
+            doc_telemetry["artifact"] = artifact
+            doc["telemetry_artifact"] = artifact
+        except Exception as exc:
+            doc_telemetry["artifact"] = {
+                "error": f"telemetry.jsonl write failed: {exc}"}
+        doc["telemetry"] = doc_telemetry
+    fair = fairness.peer_load_fairness(
+        doc, power_series=doc.get("power_series"))
+    doc["fairness"] = fair
+    if isinstance(doc.get("run"), dict):
+        doc["run"]["fairness_denominators"] = fair["denominators"]
+    md, html_text = _render_reports_timed(
+        doc, detail="full", markdown=True, html=True)
+    if run_dir is not None:
+        _write_default_run(
+            run_dir, run_id, doc, args=args, model=str(args.arm),
+            endpoint=args.targets, markdown=md, html_text=html_text,
+            server_meta=server_meta, gpu_start=gpu_start,
+            gpu_end=storage.capture_client_gpu_snapshot(
+                gpu_indices=_client_gpu_indices(args)),
+            status=status, reason=reason, power_groups=power_groups)
+        print(md)
+        return md, html_text
+    try:
+        _write_out_power_log(out, args)
+    except PowerLogError as exc:
+        sys.exit(f"--power-log: {exc}")
+    _atomic_write(out, json.dumps(doc, indent=2))
+    print(f"wrote {out}")
+    print(md)
+    _emit_html(doc, str(out), getattr(args, "html_out", None),
+               getattr(args, "no_html", False), detail="full",
+               html_text=html_text)
+    return md, html_text
+
+
 def cmd_peer_run(args):
     from .peer_load import normalize_targets, run_peer_load, validate_peer_load
     cfg = Config.load(args.config)
@@ -1558,7 +1620,30 @@ def cmd_peer_run(args):
             args, args.model if hasattr(args, "model") else "peer-run", targets)
         out = run_dir / "report.json"
     update.settle()
+    from . import server_kv
+    telemetry_provider = None
+    doc_telemetry = None
+    try:
+        first = targets[0] if targets else None
+        if first is not None:
+            telemetry_provider = server_kv.BasaltTelemetryProvider(
+                first["endpoint"], model=first["model"], timeout_s=2.0,
+                api_key=key,
+                clock_ns=lambda: int(round(time.monotonic() * 1e9)),
+                clock_id="monotonic_ns:seam",
+                expected_scope=(getattr(args, "telemetry_scope", None)
+                                or f"model:{first['model']}"))
+            telemetry_provider.start(int(round(time.monotonic() * 1e9)))
+    except Exception as exc:
+        print(f"warning: server-kv collector unavailable: {exc}")
+        telemetry_provider = None
+        doc_telemetry = {
+            "schema": server_kv.SCHEMA, "available": False,
+            "reason": f"server-kv collector unavailable: {exc}",
+            "samples": [], "probes": []}
     peer_started_wall = time.time()
+    doc = None
+    peer_error = None
     try:
         doc = asyncio.run(run_peer_load(
             targets,
@@ -1578,13 +1663,17 @@ def cmd_peer_run(args):
             log=print,
         ))
     except ValueError as e:
-        if run_dir is not None:
-            _write_partial_simple(
-                run_dir, run_id, {}, args=args, model="peer-run",
-                endpoint=args.targets, title="peer-run",
-                reason=str(e), gpu_start=gpu_start,
-                server_meta=server_meta, server_meta_field=server_meta_field)
-        sys.exit(f"peer-run: {e}")
+        peer_error = e
+    finally:
+        if telemetry_provider is not None:
+            try:
+                telemetry_provider.stop(int(round(time.monotonic() * 1e9)))
+                doc_telemetry = telemetry_provider.export_document()
+            except Exception as exc:
+                doc_telemetry = {
+                    "schema": server_kv.SCHEMA, "available": False,
+                    "reason": f"telemetry export error: {exc}",
+                    "samples": [], "probes": []}
     peer_finished_wall = time.time()
     peer_power_groups = {
         "phases": {"peer_run": {"start": peer_started_wall,
@@ -1593,37 +1682,43 @@ def cmd_peer_run(args):
         "total": {"start": peer_started_wall, "end": peer_finished_wall,
                   "tokens": None, "token_basis": None},
     }
+    if peer_error is not None:
+        reason = str(peer_error)
+        if run_dir is not None or args.out:
+            partial = {
+                "schema": "peer-load/1",
+                "run": {
+                    "peer_group": args.peer_group,
+                    "arm": args.arm,
+                    "pair_id": args.pair_id,
+                    "client_count": args.client_count,
+                    "stage": str(args.context),
+                    "context_tokens": None,
+                    "requests_per_client": args.requests_per_client,
+                },
+                "targets": targets,
+                "gpus": [],
+                "requests": [],
+                "summary": {
+                    "request_count": 0, "ok_count": 0, "error_count": 0,
+                    "agg_output_tps": None, "common_wall_ms": None,
+                    "ttft_ms": {"n": 0, "p95": "not_supplied"},
+                },
+            }
+            _finalize_peer_run(
+                partial, args, run_dir=run_dir, out=out, run_id=run_id,
+                gpu_start=gpu_start, server_meta=server_meta,
+                server_meta_field=server_meta_field,
+                doc_telemetry=doc_telemetry, power_groups=peer_power_groups,
+                status="partial", reason=reason)
+        sys.exit(f"peer-run: {peer_error}")
     for issue in validate_peer_load(doc):
         print(f"warning: peer-load — {issue}")
-    doc["server_meta"] = server_meta_field
-    if server_meta is not None:
-        doc["server_adapter"] = server_meta
-    if run_dir is not None:
-        md = _simple_run_markdown("peer-run", str(args.arm), args.comment,
-                                  "complete", None)
-        storage.apply_report_metadata(
-            doc, run_id=run_id, comment=args.comment,
-            baseline_ref=args.baseline_ref)
-        doc["status"] = "complete"
-        doc["partial_reason"] = None
-        _write_default_run(
-            run_dir, run_id, doc, args=args, model=str(args.arm),
-            endpoint=args.targets, markdown=md, server_meta=server_meta,
-            gpu_start=gpu_start, gpu_end=storage.capture_client_gpu_snapshot(gpu_indices=_client_gpu_indices(args)),
-            status="complete", power_groups=peer_power_groups)
-        print(md)
-        return
-    storage.apply_report_metadata(
-        doc, run_id=None, comment=getattr(args, "comment", None),
-        baseline_ref=getattr(args, "baseline_ref", None))
-    _attach_power(doc, args, peer_power_groups)
-    try:
-        _write_out_power_log(out, args)
-    except PowerLogError as exc:
-        sys.exit(f"--power-log: {exc}")
-    _atomic_write(out, json.dumps(doc, indent=2))
-    print(f"wrote {out}")
-
+    _finalize_peer_run(
+        doc, args, run_dir=run_dir, out=out, run_id=run_id,
+        gpu_start=gpu_start, server_meta=server_meta,
+        server_meta_field=server_meta_field, doc_telemetry=doc_telemetry,
+        power_groups=peer_power_groups, status="complete", reason=None)
 
 def cmd_plan(args):
     """Read-only cell planner (BBA-8): no engine/GPU/SSH/systemctl."""

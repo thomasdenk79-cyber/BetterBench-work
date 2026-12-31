@@ -847,3 +847,302 @@ def validate_peer_load(doc: Any) -> list[str]:
         if not isinstance(scaling, dict) or scaling.get("allowed") is not False:
             issues.append("queueing_expected must disable the scaling statement")
     return issues
+
+
+# --- report rendering (peer-load/1: markdown + standalone HTML) ------------ #
+
+def _peer_fmt_num(value, digits: int = 3) -> str:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return NOT_SUPPLIED if value is None else str(value)
+    try:
+        return f"{float(value):,.{digits}f}"
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def _peer_fairness_section(doc: dict) -> dict:
+    from . import fairness
+    fair = doc.get("fairness")
+    if not isinstance(fair, dict):
+        fair = fairness.peer_load_fairness(doc)
+    return fair
+
+
+def render_peer_load_markdown(doc: dict) -> str:
+    """Full Markdown report rendered from the ``peer-load/1`` document."""
+    from .b4_report import _fairness_md
+    doc = doc if isinstance(doc, dict) else {}
+    run = doc.get("run") if isinstance(doc.get("run"), dict) else {}
+    summary = doc.get("summary") if isinstance(doc.get("summary"), dict) else {}
+    md: list[str] = ["# BetterBench peer-run report", ""]
+    if doc.get("status") == "partial":
+        reason = doc.get("partial_reason") or "reason not recorded"
+        md += [f"> **⚠️ PARTIAL REPORT** — {reason}", ""]
+    md += [
+        f"- **schema**: `{doc.get('schema', SCHEMA_ID)}` · "
+        f"**status**: {doc.get('status') or 'complete'}",
+        f"- **arm**: `{run.get('arm', 'not_supplied')}` · "
+        f"**peer group**: `{run.get('peer_group', 'not_supplied')}` · "
+        f"**pair id**: `{run.get('pair_id', 'not_supplied')}`",
+        f"- **stage**: `{run.get('stage', 'not_supplied')}` · "
+        f"**client count**: {run.get('client_count', 'not_supplied')} · "
+        f"**requests/client**: {run.get('requests_per_client', 'not_supplied')}",
+        f"- **run_id**: `{doc.get('run_id', 'not_supplied')}` · "
+        f"**comment**: {doc.get('comment') or 'kein Kommentar angegeben'}",
+        "",
+        "## Summary",
+        "",
+        "| Feld | Wert |",
+        "|---|---:|",
+        f"| request_count | {summary.get('request_count', 0)} |",
+        f"| ok_count | {summary.get('ok_count', 0)} |",
+        f"| error_count | {summary.get('error_count', 0)} |",
+        f"| common_wall_ms | {_peer_fmt_num(summary.get('common_wall_ms'), 3)} |",
+        f"| agg_output_tps | {_peer_fmt_num(summary.get('agg_output_tps'), 3)} |",
+        f"| total_completion_tokens | {summary.get('total_completion_tokens', 0)} |",
+        f"| engine_mean_single_request_rate_tps | "
+        f"{_peer_fmt_num(summary.get('engine_mean_single_request_rate_tps'), 3)} |",
+        f"| total_slots | {summary.get('total_slots', 'not_supplied')} |",
+        f"| queueing_expected | {summary.get('queueing_expected', 'not_supplied')} |",
+        "",
+        f"- **agg_output_tps_definition**: {summary.get('agg_output_tps_definition', NOT_SUPPLIED)}",
+        f"- **engine_mean_single_request_rate_definition**: "
+        f"{summary.get('engine_mean_single_request_rate_definition', NOT_SUPPLIED)}",
+        "",
+    ]
+    ttft = summary.get("ttft_ms")
+    if isinstance(ttft, dict):
+        md += ["### TTFT (ms)", "",
+               f"- n={ttft.get('n')} · mean={_peer_fmt_num(ttft.get('mean'), 3)} · "
+               f"median={_peer_fmt_num(ttft.get('median'), 3)} · "
+               f"p95={ttft.get('p95')} (not supplied below n=100)", ""]
+    contribs = summary.get("target_contributions") or []
+    if contribs:
+        md += ["### Target contributions", "",
+               "| Target | Status | Req | OK | Err | Tokens | tok/s common wall | "
+               "mean req decode tok/s | engine single-request rate tok/s |",
+               "|---|---|---:|---:|---:|---:|---:|---:|---:|"]
+        for c in contribs:
+            if not isinstance(c, dict):
+                continue
+            md.append(
+                f"| {c.get('id')} | {c.get('status')} | {c.get('request_count')} | "
+                f"{c.get('ok_count')} | {c.get('error_count')} | "
+                f"{c.get('completion_tokens')} | "
+                f"{_peer_fmt_num(c.get('output_tps_common_wall'), 3)} | "
+                f"{_peer_fmt_num(c.get('mean_request_decode_tps'), 3)} | "
+                f"{_peer_fmt_num(c.get('engine_mean_single_request_rate_tps'), 3)} |")
+        md.append("")
+    targets = doc.get("targets") if isinstance(doc.get("targets"), list) else []
+    if targets:
+        md += ["## Targets", "",
+               "| id | endpoint | model | gpu_uuids | slots | queue_slots | weight | requests |",
+               "|---|---|---|---|---:|---:|---:|---:|"]
+        for t in targets:
+            if not isinstance(t, dict):
+                continue
+            md.append(
+                f"| {t.get('id')} | `{t.get('endpoint')}` | {t.get('model')} | "
+                f"{', '.join(str(x) for x in (t.get('gpu_uuids') or []))} | "
+                f"{t.get('slots')} | {t.get('queue_slots')} | {t.get('weight')} | "
+                f"{t.get('request_count', NOT_SUPPLIED)} |")
+        md.append("")
+    requests = doc.get("requests") if isinstance(doc.get("requests"), list) else []
+    if requests:
+        md += ["## Requests", "",
+               "| client | req | target | ok | error | prompt_tok | completion_tok | "
+               "ttft_ms | wall_ms | decode_tps | finish_reason |",
+               "|---:|---:|---|---|---|---:|---:|---:|---:|---:|---|"]
+        for r in requests:
+            if not isinstance(r, dict):
+                continue
+            md.append(
+                f"| {r.get('client')} | {r.get('request_index')} | "
+                f"{r.get('target_id')} | {r.get('ok')} | "
+                f"{r.get('error') or ''} | {r.get('prompt_tokens')} | "
+                f"{r.get('completion_tokens')} | {_peer_fmt_num(r.get('ttft_ms'), 3)} | "
+                f"{_peer_fmt_num(r.get('wall_ms'), 3)} | "
+                f"{_peer_fmt_num(r.get('decode_tps'), 3)} | "
+                f"{r.get('finish_reason') or ''} |")
+        md.append("")
+    fair = _peer_fairness_section(doc)
+    md.append(_fairness_md(fair))
+    tel = doc.get("telemetry") if isinstance(doc.get("telemetry"), dict) else {}
+    art = doc.get("telemetry_artifact") if isinstance(
+        doc.get("telemetry_artifact"), dict) else (tel.get("artifact") or {})
+    md += ["## Telemetry", "",
+           f"- **schema**: {tel.get('schema', NOT_SUPPLIED)} · "
+           f"**available**: {tel.get('available', NOT_SUPPLIED)} · "
+           f"**reason**: {tel.get('reason', NOT_SUPPLIED)}",
+           f"- **artifact**: file={art.get('file', NOT_SUPPLIED)} · "
+           f"sha256={art.get('sha256', NOT_SUPPLIED)} · "
+           f"bytes={art.get('bytes', NOT_SUPPLIED)} · "
+           f"lines={art.get('lines', NOT_SUPPLIED)} · append_only={art.get('append_only')}",
+           ""]
+    prov = tel.get("provider") if isinstance(tel.get("provider"), dict) else {}
+    if prov:
+        md.append(f"- **provider**: endpoint={prov.get('endpoint_base', NOT_SUPPLIED)} · "
+                  f"model={prov.get('model', NOT_SUPPLIED)} · "
+                  f"clock_id={prov.get('clock_id', NOT_SUPPLIED)}")
+        md.append("")
+    meta = doc.get("server_meta") if isinstance(doc.get("server_meta"), dict) else {}
+    if meta:
+        md += ["## Server metadata", "", "| Feld | Wert |", "|---|---|"]
+        for key in sorted(meta):
+            val = meta.get(key)
+            if isinstance(val, (dict, list)):
+                text = json.dumps(val, ensure_ascii=False, sort_keys=True)
+            else:
+                text = str(val)
+            md.append(f"| {key} | {text.replace('|', '\\|')} |")
+        md.append("")
+    return "\n".join(md).rstrip() + "\n"
+
+
+def render_peer_load_html(doc: dict) -> str:
+    """Standalone HTML report (inline CSS, no external references)."""
+    import html as _html
+    from .b4_report import _fairness_html
+    doc = doc if isinstance(doc, dict) else {}
+    esc = lambda v: _html.escape("" if v is None else str(v))
+    run = doc.get("run") if isinstance(doc.get("run"), dict) else {}
+    summary = doc.get("summary") if isinstance(doc.get("summary"), dict) else {}
+    parts: list[str] = []
+    if doc.get("status") == "partial":
+        parts.append('<p class="partial"><strong>⚠️ PARTIAL REPORT</strong> — '
+                     + esc(doc.get("partial_reason") or "reason not recorded")
+                     + "</p>")
+    parts.append(
+        "<ul class=\"meta\">"
+        f"<li><b>schema</b>: <code>{esc(doc.get('schema', SCHEMA_ID))}</code> · "
+        f"<b>status</b>: {esc(doc.get('status') or 'complete')}</li>"
+        f"<li><b>arm</b>: <code>{esc(run.get('arm', NOT_SUPPLIED))}</code> · "
+        f"<b>peer group</b>: <code>{esc(run.get('peer_group', NOT_SUPPLIED))}</code> · "
+        f"<b>pair id</b>: <code>{esc(run.get('pair_id', NOT_SUPPLIED))}</code></li>"
+        f"<li><b>stage</b>: <code>{esc(run.get('stage', NOT_SUPPLIED))}</code> · "
+        f"<b>client count</b>: {esc(run.get('client_count', NOT_SUPPLIED))} · "
+        f"<b>requests/client</b>: {esc(run.get('requests_per_client', NOT_SUPPLIED))}</li>"
+        f"<li><b>run_id</b>: <code>{esc(doc.get('run_id', NOT_SUPPLIED))}</code> · "
+        f"<b>comment</b>: {esc(doc.get('comment') or 'kein Kommentar angegeben')}</li>"
+        "</ul>")
+    rows = [
+        ("request_count", summary.get("request_count", 0)),
+        ("ok_count", summary.get("ok_count", 0)),
+        ("error_count", summary.get("error_count", 0)),
+        ("common_wall_ms", _peer_fmt_num(summary.get("common_wall_ms"), 3)),
+        ("agg_output_tps", _peer_fmt_num(summary.get("agg_output_tps"), 3)),
+        ("total_completion_tokens", summary.get("total_completion_tokens", 0)),
+        ("engine_mean_single_request_rate_tps",
+         _peer_fmt_num(summary.get("engine_mean_single_request_rate_tps"), 3)),
+        ("total_slots", summary.get("total_slots", NOT_SUPPLIED)),
+        ("queueing_expected", summary.get("queueing_expected", NOT_SUPPLIED)),
+    ]
+    parts.append('<section><h2>Summary</h2><table><tbody>'
+                 + "".join(f"<tr><th>{esc(k)}</th><td>{esc(v)}</td></tr>"
+                           for k, v in rows)
+                 + "</tbody></table>"
+                 + f'<p class="note">{esc(summary.get("agg_output_tps_definition", NOT_SUPPLIED))}</p>'
+                 + f'<p class="note">{esc(summary.get("engine_mean_single_request_rate_definition", NOT_SUPPLIED))}</p>'
+                 + "</section>")
+    ttft = summary.get("ttft_ms")
+    if isinstance(ttft, dict):
+        parts.append(
+            '<section><h3>TTFT (ms)</h3><p>'
+            f"n={esc(ttft.get('n'))} · mean={esc(_peer_fmt_num(ttft.get('mean'), 3))} · "
+            f"median={esc(_peer_fmt_num(ttft.get('median'), 3))} · "
+            f"p95={esc(ttft.get('p95'))} (not supplied below n=100)</p></section>")
+    contribs = summary.get("target_contributions") or []
+    if contribs:
+        body = "".join(
+            "<tr>"
+            f"<td>{esc(c.get('id'))}</td><td>{esc(c.get('status'))}</td>"
+            f"<td>{esc(c.get('request_count'))}</td><td>{esc(c.get('ok_count'))}</td>"
+            f"<td>{esc(c.get('error_count'))}</td><td>{esc(c.get('completion_tokens'))}</td>"
+            f"<td>{esc(_peer_fmt_num(c.get('output_tps_common_wall'), 3))}</td>"
+            f"<td>{esc(_peer_fmt_num(c.get('mean_request_decode_tps'), 3))}</td>"
+            f"<td>{esc(_peer_fmt_num(c.get('engine_mean_single_request_rate_tps'), 3))}</td>"
+            "</tr>"
+            for c in contribs if isinstance(c, dict))
+        parts.append(
+            '<section><h3>Target contributions</h3><table><thead><tr>'
+            "<th>Target</th><th>Status</th><th>Req</th><th>OK</th><th>Err</th>"
+            "<th>Tokens</th><th>tok/s common wall</th><th>mean req decode tok/s</th>"
+            "<th>engine single-request rate tok/s</th></tr></thead><tbody>"
+            + body + "</tbody></table></section>")
+    targets = doc.get("targets") if isinstance(doc.get("targets"), list) else []
+    if targets:
+        body = "".join(
+            "<tr>"
+            f"<td>{esc(t.get('id'))}</td><td><code>{esc(t.get('endpoint'))}</code></td>"
+            f"<td>{esc(t.get('model'))}</td>"
+            f"<td>{esc(', '.join(str(x) for x in (t.get('gpu_uuids') or [])))}</td>"
+            f"<td>{esc(t.get('slots'))}</td><td>{esc(t.get('queue_slots'))}</td>"
+            f"<td>{esc(t.get('weight'))}</td>"
+            f"<td>{esc(t.get('request_count', NOT_SUPPLIED))}</td></tr>"
+            for t in targets if isinstance(t, dict))
+        parts.append(
+            '<section><h2>Targets</h2><table><thead><tr><th>id</th><th>endpoint</th>'
+            "<th>model</th><th>gpu_uuids</th><th>slots</th><th>queue_slots</th>"
+            "<th>weight</th><th>requests</th></tr></thead><tbody>"
+            + body + "</tbody></table></section>")
+    requests = doc.get("requests") if isinstance(doc.get("requests"), list) else []
+    if requests:
+        body = "".join(
+            "<tr>"
+            f"<td>{esc(r.get('client'))}</td><td>{esc(r.get('request_index'))}</td>"
+            f"<td>{esc(r.get('target_id'))}</td><td>{esc(r.get('ok'))}</td>"
+            f"<td>{esc(r.get('error') or '')}</td><td>{esc(r.get('prompt_tokens'))}</td>"
+            f"<td>{esc(r.get('completion_tokens'))}</td>"
+            f"<td>{esc(_peer_fmt_num(r.get('ttft_ms'), 3))}</td>"
+            f"<td>{esc(_peer_fmt_num(r.get('wall_ms'), 3))}</td>"
+            f"<td>{esc(_peer_fmt_num(r.get('decode_tps'), 3))}</td>"
+            f"<td>{esc(r.get('finish_reason') or '')}</td></tr>"
+            for r in requests if isinstance(r, dict))
+        parts.append(
+            '<section><h2>Requests</h2><table><thead><tr><th>client</th><th>req</th>'
+            "<th>target</th><th>ok</th><th>error</th><th>prompt_tok</th>"
+            "<th>completion_tok</th><th>ttft_ms</th><th>wall_ms</th>"
+            "<th>decode_tps</th><th>finish_reason</th></tr></thead><tbody>"
+            + body + "</tbody></table></section>")
+    fair = _peer_fairness_section(doc)
+    parts.append(_fairness_html(fair))
+    tel = doc.get("telemetry") if isinstance(doc.get("telemetry"), dict) else {}
+    art = doc.get("telemetry_artifact") if isinstance(
+        doc.get("telemetry_artifact"), dict) else (tel.get("artifact") or {})
+    prov = tel.get("provider") if isinstance(tel.get("provider"), dict) else {}
+    parts.append(
+        "<section><h2>Telemetry</h2><ul>"
+        f"<li><b>schema</b>: {esc(tel.get('schema', NOT_SUPPLIED))} · "
+        f"<b>available</b>: {esc(tel.get('available', NOT_SUPPLIED))} · "
+        f"<b>reason</b>: {esc(tel.get('reason', NOT_SUPPLIED))}</li>"
+        f"<li><b>artifact</b>: file={esc(art.get('file', NOT_SUPPLIED))} · "
+        f"sha256=<code>{esc(art.get('sha256', NOT_SUPPLIED))}</code> · "
+        f"bytes={esc(art.get('bytes', NOT_SUPPLIED))} · "
+        f"lines={esc(art.get('lines', NOT_SUPPLIED))} · "
+        f"append_only={esc(art.get('append_only'))}</li>"
+        + (f"<li><b>provider</b>: endpoint={esc(prov.get('endpoint_base', NOT_SUPPLIED))} · "
+           f"model={esc(prov.get('model', NOT_SUPPLIED))} · "
+           f"clock_id={esc(prov.get('clock_id', NOT_SUPPLIED))}</li>" if prov else "")
+        + "</ul></section>")
+    meta = doc.get("server_meta") if isinstance(doc.get("server_meta"), dict) else {}
+    if meta:
+        body = "".join(
+            f"<tr><th>{esc(k)}</th><td>{esc(json.dumps(meta[k], ensure_ascii=False, sort_keys=True) if isinstance(meta[k], (dict, list)) else meta[k])}</td></tr>"
+            for k in sorted(meta))
+        parts.append("<section><h2>Server metadata</h2><table><tbody>"
+                     + body + "</tbody></table></section>")
+    title = f"BetterBench peer-run — {run.get('arm', 'run')}"
+    return (
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+        f"<title>{esc(title)}</title><style>"
+        "body{font-family:system-ui,sans-serif;max-width:1100px;margin:2rem auto;"
+        "padding:0 1rem;color:#16171c;background:#fff}h1{font-size:1.5rem}"
+        "table{border-collapse:collapse;width:100%;margin:.5rem 0;font-size:13px}"
+        "th,td{border:1px solid #d0d4dc;padding:4px 6px;text-align:left}"
+        "thead th{background:#f2f4f8}code{font-family:ui-monospace,monospace}"
+        ".note{font-size:12px;color:#555}.partial{background:#fff3cd;"
+        "border:1px solid #ffd166;padding:.6rem}.meta{font-size:13px}"
+        ".b4-fairness h3{margin-top:1.5rem}td.num{text-align:right}"
+        "</style></head><body>"
+        f"<h1>{esc(title)}</h1>" + "\n".join(parts) + "</body></html>\n"
+    )

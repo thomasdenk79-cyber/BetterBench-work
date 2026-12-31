@@ -846,7 +846,11 @@ def render_html(results: dict, detail: str | None = None,
                 source_path: str | None = None) -> str:
     from .hardening import (hardening_present,
                             render_hardening_markdown)
-    from .report import resolve_detail
+    from .report import resolve_detail, validate_envelope_schema
+    validate_envelope_schema(results)
+    if results.get("schema") == "peer-load/1":
+        from .peer_load import render_peer_load_html
+        return render_peer_load_html(results)
     resolved = resolve_detail(results, detail)
     prov = b4_report.load_provenance(source_path)
     if resolved != "full":
