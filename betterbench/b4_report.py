@@ -1285,11 +1285,25 @@ def build_comparison(runs: list) -> dict:
     else:
         pareto_metric = None
         pareto_y_kind = MISSING
+    # One X metric per Pareto plot: never fall back from missing prefill to
+    # decode on the same axis. Prefer prefill when at least one variant has
+    # it; variants lacking it are listed as missing instead of mixed in.
+    if any(rec.get("prefill_tps") is not None for rec in records):
+        pareto_x_metric, pareto_x_kind = "prefill_tps", "prefill tok/s"
+    elif any(rec.get("decode_tps") is not None for rec in records):
+        pareto_x_metric, pareto_x_kind = "decode_tps", "decode tok/s"
+    else:
+        pareto_x_metric, pareto_x_kind = None, MISSING
     pareto_points = []
+    pareto_missing: list[str] = []
     for rec in records:
-        pref = rec.get("prefill_tps")
-        speed = pref if pref is not None else rec.get("decode_tps")
-        speed_kind = "prefill tok/s" if pref is not None else "decode tok/s"
+        x = None
+        if pareto_x_metric == "prefill_tps":
+            x = rec.get("prefill_tps")
+        elif pareto_x_metric == "decode_tps":
+            x = rec.get("decode_tps")
+        if pareto_x_metric is not None and x is None:
+            pareto_missing.append(rec["label"])
         y = None
         if pareto_metric == "energy_per_token":
             y = rec.get("energy_per_token_j")
@@ -1297,17 +1311,29 @@ def build_comparison(runs: list) -> dict:
             total = ((rec.get("power") or {}).get("total") or {})
             y = total.get("mean_w")
         pareto_points.append({
-            "label": rec["label"], "x": speed, "y": y,
-            "speed_kind": speed_kind,
+            "label": rec["label"], "x": x, "y": y,
+            "speed_kind": pareto_x_kind,
             "y_kind": pareto_y_kind if y is not None else MISSING,
         })
-    pareto_caveat = (
-        "Pareto-Caveat: RAM/VRAM sind nicht Teil der Pareto-Achsen; es gibt "
-        "keine durchgehend vergleichbare VRAM-/RAM-Auslastung je Variante in "
-        "den Rohdaten (ehrlich keine zweite Achse/Filter). Gezeigt wird nur "
-        f"Speed × {pareto_y_kind}." if pareto_metric else
-        "Pareto-Caveat: keine gemeinsame Speed-/Energie- oder Leistungsmetrik; "
-        "RAM/VRAM werden nicht als Ersatzproxy verwendet.")
+    if pareto_metric and pareto_x_metric:
+        pareto_caveat = (
+            "Pareto-Caveat: RAM/VRAM sind nicht Teil der Pareto-Achsen; es "
+            "gibt keine durchgehend vergleichbare VRAM-/RAM-Auslastung je "
+            "Variante in den Rohdaten (ehrlich keine zweite Achse/Filter). "
+            f"Gezeigt wird nur {pareto_x_kind} × {pareto_y_kind}.")
+        if pareto_missing:
+            pareto_caveat += (
+                f" Nicht im Pareto-Plot (fehlende X-Metrik {pareto_x_kind}): "
+                + ", ".join(pareto_missing) + ".")
+    elif pareto_metric:
+        pareto_caveat = (
+            "Pareto-Caveat: keine Speed-X-Metrik (weder Prefill noch Decode) "
+            "je Variante vorhanden; RAM/VRAM werden nicht als Ersatzproxy "
+            "verwendet.")
+    else:
+        pareto_caveat = (
+            "Pareto-Caveat: keine gemeinsame Speed-/Energie- oder "
+            "Leistungsmetrik; RAM/VRAM werden nicht als Ersatzproxy verwendet.")
     return {
         "runs": records,
         "abba": abba,
@@ -1316,7 +1342,10 @@ def build_comparison(runs: list) -> dict:
         "levels": levels,
         "pareto": pareto_front(pareto_points),
         "pareto_metric": pareto_metric,
+        "pareto_x_metric": pareto_x_metric,
+        "pareto_x_kind": pareto_x_kind,
         "pareto_y_kind": pareto_y_kind,
+        "pareto_missing": pareto_missing,
         "pareto_caveat": pareto_caveat,
     }
 
@@ -1559,7 +1588,8 @@ def render_pareto_svg(points: list[dict], *,
     parts = [p.replace(f'>{_esc(xlabel)}</text>', f'>{_esc(xunit)}</text>')
              if "axtitle" in p and xlabel in p else p for p in parts]
     return ('<figure class="b4-chart-card"><figcaption><span class="t">'
-            'Pareto: Speed gegen Energie/Token (Punkt = Variante, ★ = Front)'
+            f'Pareto: {_esc(xlabel)} gegen {_esc(ylabel)} '
+            '(Punkt = Variante, ★ = Front)'
             '</span></figcaption>'
             '<div class="legend">' + "".join(legend) + "</div>"
             + "".join(parts) + "</figure>")
@@ -2128,14 +2158,19 @@ def render_comparison_markdown(model: dict) -> str:
                        f"{_fmt_opt(row.get('delta_abs'), 3)} | {pct} |")
         out.append("")
 
-    out += ["## Pareto-Front (Speed × Energie/Token)", ""]
-    out += ["| Variante | Speed | Energie/Token bzw. y | Auf Front | Dominiert von |",
+    x_kind = model.get("pareto_x_kind", MISSING)
+    y_kind = model.get("pareto_y_kind", MISSING)
+    out += [f"## Pareto-Front ({x_kind} × {y_kind})", ""]
+    out += [f"| Variante | {x_kind} | {y_kind} | Auf Front | Dominiert von |",
             "|---|---:|---:|---|---|"]
     for p in model.get("pareto") or []:
         out.append(f"| {p['label']} | {_fmt_opt(p.get('x'), 1)} | "
                    f"{_fmt_opt(p.get('y'), 4)} | "
                    f"{'ja' if p.get('on_front') else 'nein'} | "
                    f"{p.get('dominated_by') or '—'} |")
+    if model.get("pareto_missing"):
+        out += ["", f"**Nicht im Pareto-Plot (fehlende X-Metrik {x_kind}):** "
+                + ", ".join(model["pareto_missing"])]
     out += ["", f"*{model.get('pareto_caveat', MISSING)}*", ""]
 
     out += ["## Wattkurven je GPU (statische Entsprechung zur Animation)", ""]
@@ -2327,6 +2362,8 @@ def render_comparison_html(model: dict) -> str:
                    '<th>Letzte W</th><th>Peak W</th><th>Mittel W</th></tr></thead>'
                    '<tbody>' + "".join(power_rows) + "</tbody></table></div>")
 
+    x_kind = model.get("pareto_x_kind", MISSING)
+    y_kind = model.get("pareto_y_kind", MISSING)
     pareto_rows = []
     for p in model.get("pareto") or []:
         pareto_rows.append(
@@ -2335,11 +2372,19 @@ def render_comparison_html(model: dict) -> str:
             f"<td class=\"num\">{_esc(_fmt_opt(p.get('y'), 4))}</td>"
             f"<td>{'ja' if p.get('on_front') else 'nein'}</td>"
             f"<td>{_esc(p.get('dominated_by') or '—')}</td></tr>")
+    pareto_missing_html = ""
+    if model.get("pareto_missing"):
+        pareto_missing_html = (
+            f'<p class="note b4-pareto-missing"><strong>Nicht im Pareto-Plot '
+            f'(fehlende X-Metrik {_esc(x_kind)}):</strong> '
+            + _esc(", ".join(model["pareto_missing"])) + "</p>")
     pareto_table = ('<div class="tscroll"><table><caption>Pareto-Front '
-                    '(Speed × Energie/Token bzw. Leistung)</caption><thead><tr>'
-                    '<th>Variante</th><th>Speed</th><th>Energie/Token / y</th>'
+                    f'({_esc(x_kind)} × {_esc(y_kind)})</caption><thead><tr>'
+                    f'<th>Variante</th><th>{_esc(x_kind)}</th>'
+                    f'<th>{_esc(y_kind)}</th>'
                     '<th>Auf Front</th><th>Dominiert von</th></tr></thead><tbody>'
-                    + "".join(pareto_rows) + "</tbody></table></div>")
+                    + "".join(pareto_rows) + "</tbody></table></div>"
+                    + pareto_missing_html)
 
     series_rows = _power_series_rows(model)
     if series_rows:
@@ -2518,7 +2563,7 @@ def render_comparison_html(model: dict) -> str:
         + ov_table + "</section>"
         "<section><h2>Details: ABBA / Varianten-Diff</h2>"
         + abba_html + drift_html + "</section>"
-        "<section><h2>Details: Pareto (Speed × Energie)</h2>"
+        f"<section><h2>Details: Pareto ({_esc(x_kind)} × {_esc(y_kind)})</h2>"
         + f"<p class=\"note b4-caveat\">{_esc(model.get('pareto_caveat', MISSING))}</p>"
         + render_pareto_svg(model["pareto"]) + pareto_gif_html
         + pareto_table + "</section>"

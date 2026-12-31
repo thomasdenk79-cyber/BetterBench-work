@@ -440,3 +440,58 @@ def test_sol_single_decision_head_context_and_fields(tmp_path):
     assert "KV-/Expert-Residency-Volumen" in html
     assert "keine Server-KV-/Expert-Volumina" in html
     assert "Stock-Sample ist keine Demand-Hit-Rate" in md
+
+
+def test_sol_pareto_single_metric_never_mixes_prefill_and_decode(tmp_path):
+    meta = _meta_with_all_fields()
+    prov = {"server": machine.server_block({}, meta)}
+    docs = {}
+    for label, pref in (("A1", 4200.0), ("A2", None)):
+        doc = _simple_results()
+        doc["env"]["model"] = label
+        doc["energy_per_token_j"] = 2.42
+        if pref is None:
+            doc["prefill"] = [{"target_depth": 16000, "skipped": True,
+                               "skip_reason": "fixture: no prefill"}]
+            # remove the single-stream TTFT-based prefill fallback too
+            doc["single_stream"]["prose"][0].pop("pp_tps", None)
+        else:
+            doc["prefill"][0]["pp_tps"] = [pref]
+        d = tmp_path / label
+        d.mkdir()
+        (d / "report.json").write_text(json.dumps(doc))
+        (d / "provenance.json").write_text(json.dumps(prov))
+        docs[label] = str(d)
+    model = b4_report.build_comparison([docs["A1"], docs["A2"]])
+    assert model["pareto_x_metric"] == "prefill_tps"
+    assert model["pareto_x_kind"] == "prefill tok/s"
+    assert model["pareto_missing"] == ["A2"]
+    by = {p["label"]: p for p in model["pareto"]}
+    assert by["A1"]["x"] == 4200.0
+    # A2 has decode data but no prefill, so it must stay missing on the X axis.
+    assert model["runs"][1]["decode_tps"] is not None
+    assert by["A2"]["x"] is None
+    assert by["A2"]["on_front"] is False
+    assert by["A2"]["speed_kind"] == "prefill tok/s"
+    assert "Nicht im Pareto-Plot (fehlende X-Metrik prefill tok/s): A2" in \
+        model["pareto_caveat"]
+    html = b4_report.render_comparison_html(model)
+    md = b4_report.render_comparison_markdown(model)
+    assert "prefill tok/s" in html and "prefill tok/s" in md
+    assert "Nicht im Pareto-Plot" in html and "Nicht im Pareto-Plot" in md
+    assert "Details: Pareto (prefill tok/s" in html
+    assert "## Pareto-Front (prefill tok/s" in md
+    # Only when no variant has prefill may decode become the one X metric,
+    # and then every variant uses decode (never a per-variant fallback mix).
+    for label in ("A1", "A2"):
+        doc = json.loads((Path(docs[label]) / "report.json").read_text())
+        doc["prefill"] = [{"target_depth": 16000, "skipped": True}]
+        doc["single_stream"]["prose"][0].pop("pp_tps", None)
+        doc["energy_per_token_j"] = 2.42
+        (Path(docs[label]) / "report.json").write_text(json.dumps(doc))
+    model2 = b4_report.build_comparison([docs["A1"], docs["A2"]])
+    assert model2["pareto_x_metric"] == "decode_tps"
+    assert model2["pareto_x_kind"] == "decode tok/s"
+    assert model2["pareto_missing"] == []
+    assert all(p["x"] is not None and p["speed_kind"] == "decode tok/s"
+               for p in model2["pareto"])
