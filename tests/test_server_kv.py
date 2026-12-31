@@ -512,6 +512,18 @@ def test_cli_trajectory_writes_telemetry_jsonl_with_hash_ref(
     meas = report["measurements"][0]["telemetry"]
     assert meas["status"] == "ok"
     assert meas["kv_used"] == 120 and meas["kv_capacity"] == 200
+    # Default run-dir trajectory bundles render full HTML+MD with fairness and
+    # the renderer is covered by provenance artifact hashes.
+    assert (d / "report.html").is_file()
+    md = (d / "report.md").read_text()
+    html = (d / "report.html").read_text()
+    assert "Fairness, useful completions und Energie" in md
+    assert "Fairness, useful completions und Energie" in html
+    assert "Verified-Quelle (quality_verified)" in md
+    assert "Verified-Quelle (quality_verified)" in html
+    assert report["fairness"]["provenance"]["usefulness"]["verified_source"] == "none"
+    assert (prov["artifacts"]["report.html"]["sha256"]
+            == hashlib.sha256((d / "report.html").read_bytes()).hexdigest())
 
 
 

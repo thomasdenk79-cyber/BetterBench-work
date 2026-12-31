@@ -1218,18 +1218,21 @@ def _cmd_smart_trajectory(args, cfg, key) -> None:
         print(f"warning: schema — {issue}")
     status = doc.get("status") or "complete"
     if run_dir is not None:
-        md = _simple_run_markdown("trajectory", args.model, args.comment,
-                                  status, doc.get("partial_reason"))
+        doc["status"] = status
+        md, html_text = _render_reports_timed(
+            doc, detail="full", markdown=True,
+            html=not getattr(args, "no_html", False))
         storage.apply_report_metadata(
             doc, run_id=run_id, comment=args.comment,
             baseline_ref=args.baseline_ref)
         _write_default_run(
             run_dir, run_id, doc, args=args, model=args.model,
-            endpoint=args.endpoint, markdown=md, server_meta=meta,
-            gpu_start=gpu_start,
+            endpoint=args.endpoint, markdown=md, html_text=html_text,
+            server_meta=meta, gpu_start=gpu_start,
             gpu_end=storage.capture_client_gpu_snapshot(
                 gpu_indices=_client_gpu_indices(args)),
-            status=status, power_groups=power_groups)
+            status=status, reason=doc.get("partial_reason"),
+            power_groups=power_groups)
         print(md)
         return
     storage.apply_report_metadata(
