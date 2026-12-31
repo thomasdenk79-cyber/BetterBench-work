@@ -307,15 +307,35 @@ def _local_pools() -> list[dict]:
     return pools
 
 
+def is_synthetic_server_meta(server_meta: dict | None) -> bool:
+    """True when server metadata is explicitly marked as fixture/synthetic.
+
+    Fail-closed helper: a generator ``--from-fixture`` document carries
+    ``synthetic: true`` and ``source: fixture``; such metadata must never be
+    reported as a real server capture.
+    """
+    if not isinstance(server_meta, dict):
+        return False
+    if server_meta.get("synthetic") is True:
+        return True
+    source = server_meta.get("source")
+    return isinstance(source, str) and source.strip().lower() in (
+        "fixture", "synthetic")
+
+
 def server_block(notes: dict | None = None,
                  server_meta: dict | None = None) -> dict:
     """Resolve the server-adapter field block (shared by report+provenance).
 
     Values come only from structured ``--server-meta``/``--note`` inputs;
     every unresolved canonical field keeps the literal ``not supplied``.
+    Synthetic/fixture-marked metadata is rejected into the not-supplied path.
     """
     notes = notes or {}
     server_meta = server_meta if isinstance(server_meta, dict) else {}
+    synthetic_rejected = is_synthetic_server_meta(server_meta)
+    if synthetic_rejected:
+        server_meta = {}
     flat_notes = {str(k).strip(): v for k, v in notes.items()}
     server_values: dict[str, dict] = {}
     supplied: list[str] = []
@@ -354,6 +374,7 @@ def server_block(notes: dict | None = None,
     return {
         "source": "server_adapter",
         "meta_supplied": bool(server_meta),
+        "synthetic_rejected": synthetic_rejected,
         "meta_schema": (server_meta.get("meta_schema")
                         or server_meta.get("schema")),
         "fields": server_values,

@@ -407,6 +407,8 @@ def _collect_live(args: argparse.Namespace) -> dict:
         pack_sha = _hash_file(Path(args.pack_path))
     storage = _probe_storage(args.pack_path, pack_sha)
     return {
+        "source": "live",
+        "synthetic": False,
         "timestamp": args.timestamp or _now_iso(),
         "host": args.host_name or platform.node() or None,
         "guest_vm": args.guest_vm or _probe_guest_vm(),
@@ -531,6 +533,8 @@ def _collect_fixture(fixture: dict, args: argparse.Namespace) -> dict:
         "engine_flags": fixture.get("engine_flags") or fixture.get(
             "engine_args") or args.engine_args,
         "raw": raw,
+        "source": "fixture",
+        "synthetic": True,
         "cell_meta": fixture.get("cell_meta")
         if isinstance(fixture.get("cell_meta"), dict) else {},
         "unavailable": fixture.get("not_derivable"),
@@ -569,8 +573,12 @@ def _build_document(raw: dict) -> dict:
                             else "[N/A]"))
         return "; ".join(parts) + " (source=nvidia-smi)"
 
+    source = raw.get("source") or "live"
+    synthetic = bool(raw.get("synthetic")) or source == "fixture"
     doc: dict[str, Any] = {
         "meta_schema": META_SCHEMA,
+        "source": source,
+        "synthetic": synthetic,
         "timestamp": raw.get("timestamp"),
         "host": raw.get("host"),
         "guest_vm": raw.get("guest_vm"),

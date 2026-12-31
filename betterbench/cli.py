@@ -18,7 +18,8 @@ from .env import corpus_content_hash, derive_warm_cold, fingerprint
 from .engine_fields import summarize_engine_fields
 from .hardening import (DETAILS, analyze_cold_warm, build_cold_block,
                         normalize_detail)
-from .machine import collect_machine, concurrency_gate_issues
+from .machine import (collect_machine, concurrency_gate_issues,
+                      is_synthetic_server_meta)
 from .metrics import paired_compare, validate_conf
 from .atomic_io import _atomic_write
 from .html_report import render_html
@@ -426,6 +427,10 @@ def _load_server_meta(path):
         sys.exit(f"--server-meta: {e}")
     if not isinstance(data, dict):
         sys.exit("--server-meta JSON must be an object")
+    if is_synthetic_server_meta(data):
+        sys.exit("--server-meta: refusing synthetic fixture metadata "
+                 f"(source={data.get('source')!r}); "
+                 "collect live guest metadata for a real run")
     if _SERVER_ADAPTER_MARKERS & data.keys():
         issues = validate_server_adapter(data)
         if issues:

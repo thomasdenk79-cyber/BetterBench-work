@@ -10,8 +10,9 @@ import pytest
 
 from betterbench import storage
 from betterbench.cli import main
+from betterbench.cli import _load_server_meta
 from betterbench.machine import (SERVER_FIELDS, collect_machine,
-                                 concurrency_gate_issues)
+                                 concurrency_gate_issues, server_block)
 
 REPO = Path(__file__).resolve().parents[1]
 GENERATOR = REPO / "tools" / "g2" / "emit_guest_server_meta.py"
@@ -117,6 +118,11 @@ def test_generator_extracts_peer_and_graph_flags_only_when_present(tmp_path):
 def test_server_meta_wired_into_report_and_provenance(server, tmp_path,
                                                        monkeypatch):
     meta_path, _, doc = _emit(tmp_path)
+    # Simulate a live-generated document: the fixture marker is stripped so
+    # this test still covers genuine server metadata wiring.
+    doc["synthetic"] = False
+    doc["source"] = "live"
+    meta_path.write_text(json.dumps(doc))
     home = tmp_path / "bb"
     monkeypatch.setenv("BETTERBENCH_HOME", str(home))
     cfg = tmp_path / "cfg.json"
@@ -187,4 +193,70 @@ def test_concurrency_gate_pure_and_cli_fail_closed(server, tmp_path):
               "--config", str(cfg), "--server-meta", str(meta),
               "--out", str(out), "--no-html", "--comment", "gate fail"])
     assert "config gate" in str(exc.value)
+    assert not out.exists()
+
+
+def test_generator_fixture_marks_document_synthetic(tmp_path):
+    _, _, doc = _emit(tmp_path)
+    assert doc["synthetic"] is True
+    assert doc["source"] == "fixture"
+    assert doc["meta_schema"] == "guest-server-meta/1"
+
+
+def test_generator_live_source_is_not_synthetic():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "emit_guest_server_meta", GENERATOR)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    live = mod._build_document({
+        "source": "live", "synthetic": False, "timestamp": "2026-01-01T00:00:00+00:00",
+        "gpu_inventory": [], "cpu": {}, "ram": {}, "binary": {},
+        "storage": {}, "raw": {},
+    })
+    assert live["synthetic"] is False
+    assert live["source"] == "live"
+
+
+def test_synthetic_fixture_meta_is_rejected(server, tmp_path):
+    meta_path, _, doc = _emit(tmp_path)
+    with pytest.raises(SystemExit) as excinfo:
+        _load_server_meta(meta_path)
+    assert "synthetic fixture metadata" in str(excinfo.value.code)
+
+    # Defensive consumer path: synthetic metadata resolves as not supplied.
+    block = server_block({}, doc)
+    assert block["meta_supplied"] is False
+    assert block["synthetic_rejected"] is True
+    assert block["values"]["gpu_uuid"] == "not supplied"
+    assert block["values"]["max_running"] == "not supplied"
+    assert "max_running" in block["missing_fields"]
+
+    # Live-marked copy stays supplied.
+    live = dict(doc, synthetic=False, source="live")
+    live_block = server_block({}, live)
+    assert live_block["meta_supplied"] is True
+    assert live_block["synthetic_rejected"] is False
+    assert live_block["values"]["gpu_uuid"] == doc["gpu_uuid"]
+
+    # CLI run with synthetic fixture meta exits before writing output.
+    home = tmp_path / "bb"
+    cfg = tmp_path / "cfg.json"
+    cfg.write_text(json.dumps(FAST_PREFILL))
+    out = tmp_path / "out.json"
+    import os
+    old_home = os.environ.get("BETTERBENCH_HOME")
+    os.environ["BETTERBENCH_HOME"] = str(home)
+    try:
+        with pytest.raises(SystemExit) as excinfo:
+            main(["run", "--endpoint", server(), "--model", "mock",
+                  "--config", str(cfg), "--prefill", "--no-html",
+                  "--server-meta", str(meta_path), "--out", str(out),
+                  "--comment", "reject synthetic"])
+    finally:
+        if old_home is None:
+            os.environ.pop("BETTERBENCH_HOME", None)
+        else:
+            os.environ["BETTERBENCH_HOME"] = old_home
+    assert "synthetic fixture metadata" in str(excinfo.value.code)
     assert not out.exists()
