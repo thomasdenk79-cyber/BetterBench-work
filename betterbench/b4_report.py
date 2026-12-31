@@ -2170,7 +2170,9 @@ def render_comparison_markdown(model: dict) -> str:
             f"{_fmt_opt(r.get('prefill_tps'), 1)} | "
             f"{_fmt_opt(r.get('decode_tps'), 1)} | "
             f"{_fmt_opt(r.get('energy_per_token_j'), 4)} |")
-    out.append("")
+    out += ["", "*Hinweis: Tabellenkopf scrollt vertikal mit (Sticky-thead im "
+            "horizontalen Scrollcontainer nicht unterstützt); erste Spalte "
+            "bleibt beim horizontalen Scrollen fixiert.*", ""]
 
     out += ["## ABBA / Varianten-Diff (B − A)", ""]
     abba = model.get("abba") or {}
@@ -2329,7 +2331,11 @@ def render_comparison_html(model: dict) -> str:
         '<th>Decode tok/s</th><th>Energie/Token (J/tok)</th></tr></thead>'
         '<tbody>' + "".join(ov_rows) + "</tbody></table></div>"
         '<p class="note">Kurzform fuer den Tabellenscan; volle GPU-/Pfad-/SHA-/'
-        'Patch-Bezeichnungen stehen im Pflichtfeldblock je Variante.</p>')
+        'Patch-Bezeichnungen stehen im Pflichtfeldblock je Variante.</p>'
+        '<p class="note b4-table-sticky-note">Hinweis: Tabellenkopf scrollt '
+        'vertikal mit (Sticky-thead im horizontalen Scrollcontainer nicht '
+        'unterstützt); erste Spalte bleibt beim horizontalen Scrollen '
+        'fixiert.</p>')
     cards = "".join(
         f'<div class="b4-kpi"><span class="k">{_esc(k)}</span>'
         f'<strong>{_esc(v)}</strong></div>'

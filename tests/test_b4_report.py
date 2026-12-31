@@ -617,3 +617,9 @@ def test_sol_compare_table_scan_compact_caption_and_word_breaks(tmp_path):
     assert "word-break:normal}" in html
     assert "<th>Energie/Token (J/tok)</th>" in html
     assert ".b4-overview-table table{min-width:820px}" in html
+    hint = ("Hinweis: Tabellenkopf scrollt vertikal mit (Sticky-thead im "
+            "horizontalen Scrollcontainer nicht unterstützt); erste Spalte "
+            "bleibt beim horizontalen Scrollen fixiert.")
+    md = b4_report.render_comparison_markdown(model)
+    assert hint in html
+    assert hint in md
