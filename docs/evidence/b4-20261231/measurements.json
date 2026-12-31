@@ -200,8 +200,8 @@
     "http_literal_findings": [],
     "gif_count": 2,
     "synthetic_badge": true,
-    "filesize_text": "262,773 B",
-    "doc_height": 11823,
+    "filesize_text": "262,979 B",
+    "doc_height": 11853,
     "has_hardening_raw_dump": false,
     "has_c1_cx_chart": true,
     "has_pareto_legend": true,
@@ -253,8 +253,8 @@
     "http_literal_findings": [],
     "gif_count": 2,
     "synthetic_badge": true,
-    "filesize_text": "262,773 B",
-    "doc_height": 12338,
+    "filesize_text": "262,979 B",
+    "doc_height": 12368,
     "has_hardening_raw_dump": false,
     "has_c1_cx_chart": true,
     "has_pareto_legend": true,
@@ -337,8 +337,8 @@
     "http_literal_findings": [],
     "gif_count": 2,
     "synthetic_badge": true,
-    "filesize_text": "262,773 B",
-    "doc_height": 21955,
+    "filesize_text": "262,979 B",
+    "doc_height": 22021,
     "has_hardening_raw_dump": false,
     "has_c1_cx_chart": true,
     "has_pareto_legend": true,
@@ -423,17 +423,17 @@
   },
   "detail:detail-abba-1600.png": {
     "ok": true,
-    "window_scroll_y": 1574,
+    "window_scroll_y": 1604,
     "heading": "Details: ABBA / Varianten-Diff"
   },
   "detail:detail-pareto-static-1600.png": {
     "ok": true,
-    "window_scroll_y": 2139,
+    "window_scroll_y": 2169,
     "heading": "Details: Pareto (prefill tok/s × energy/token (J/tok))"
   },
   "detail:detail-energie-stufe-1600.png": {
     "ok": true,
-    "window_scroll_y": 7956,
+    "window_scroll_y": 7986,
     "heading": "Details: Energie/Token je Stufe"
   },
   "detail:detail-pflichtfelder-1024.png": {
@@ -457,7 +457,7 @@
     "anchor": "window.scrollTo(row KV-/Expert-Hit-Rate top - 150px)",
     "hit_text": "not supplied (keine verifizierte Server-Telemetrie; ein Stock-Sample ist keine Demand-Hit-Rate)",
     "residency_text": "not supplied (keine Server-KV-/Expert-Volumina im Rohergebnis; kein Client-History-/VRAM-Proxy)",
-    "window_scroll_y": 8877,
+    "window_scroll_y": 8907,
     "hit_visible": true
   },
   "detail:md-render-single-overview.png": {},
@@ -468,7 +468,70 @@
   },
   "detail:md-render-compare-watt-timeseries.png": {
     "ok": true,
-    "window_scroll_y": 2450,
+    "window_scroll_y": 2485,
     "heading": "Watt-Zeitreihe (1-Hz, t_rel_s / W)"
+  },
+  "b4b": {
+    "date": "2026-12-31",
+    "synthetic": true,
+    "render": {
+      "timing": "time.perf_counter",
+      "single": {
+        "render_ms": 159.948,
+        "render_gif_ms": 133.345,
+        "render_gif_reason": null,
+        "render_gif_calls": 1,
+        "render_channels": [
+          "markdown",
+          "html"
+        ],
+        "render_timing": "time.perf_counter",
+        "render_scope": "Report-Render gesamt (Markdown+HTML im Aufruf) und GIF-Pfad animated_watt_gif/animated_pareto_gif inkl. Frames + encode_gif (ein Timer je Aufruf, kein Per-Frame-Timer)"
+      },
+      "compare": {
+        "render_ms": 227.35,
+        "render_gif_ms": 224.934,
+        "render_gif_reason": null,
+        "render_gif_calls": 2,
+        "render_channels": [
+          "markdown",
+          "html"
+        ],
+        "render_timing": "time.perf_counter",
+        "render_scope": "Report-Render gesamt (Markdown+HTML im Aufruf) und GIF-Pfad animated_watt_gif/animated_pareto_gif inkl. Frames + encode_gif (ein Timer je Aufruf, kein Per-Frame-Timer)"
+      }
+    },
+    "peer_group_agg_output_tps": {
+      "A1_fixture": {
+        "peer_group_id": null,
+        "peer_group_agg_output_tps": null,
+        "peer_group_common_wall_ms": null,
+        "source": "peer_load.summary.target_contributions[].output_tps_common_wall",
+        "definition": "Summe output_tps_common_wall der target_contributions je Peer-Gruppe auf gemeinsamer Wall-Clock; kein Mittel aus Einzel-Request-Raten",
+        "missing": [
+          {
+            "field": "peer_group_id",
+            "reason": "run.peer_group fehlt oder ist leer"
+          },
+          {
+            "field": "peer_group_agg_output_tps",
+            "reason": "kein peer_load-summary.target_contributions vorhanden (kein Proxy aus Einzelwerten)"
+          },
+          {
+            "field": "peer_group_common_wall_ms",
+            "reason": "summary.common_wall_ms fehlt oder ist keine Zahl"
+          }
+        ]
+      },
+      "peer_load_fixture": {
+        "peer_group_id": "P_Pool",
+        "peer_group_agg_output_tps": 15.0,
+        "peer_group_common_wall_ms": 2000.0,
+        "source": "peer_load.summary.target_contributions[].output_tps_common_wall",
+        "definition": "Summe output_tps_common_wall der target_contributions je Peer-Gruppe auf gemeinsamer Wall-Clock; kein Mittel aus Einzel-Request-Raten",
+        "missing": []
+      },
+      "note": "A1 fixture has no peer_load summary -> None + missing reason; synthetic peer-load fixture (30 tokens / 2.0 s common wall) maps 5.0 + 10.0 = 15.0 output_tps auf gemeinsamer Wall-Clock."
+    }
   }
 }

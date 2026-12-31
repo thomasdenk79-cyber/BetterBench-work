@@ -1,4 +1,4 @@
-# B4 report evidence — 2026-12-31 (updated after Sol round 3 re-sight)
+# B4 report evidence — 2026-12-31 (updated after B4b fields + Sol round 4 sticky hint)
 
 Synthetic raw-data fixture report evidence (**no GPU/engine run**). All fixture
 documents in `fixture-data/` carry `"synthetic": true` in report and provenance;
@@ -13,7 +13,7 @@ dual-GPU 400/80 W series and B1 trapezoid stage energy.
 ## Artifacts
 
 - HTML/MD: `bb-b4-single.{html,md}` (218,676 B / 16,983 B),
-  `bb-b4-compare.{html,md}` (262,773 B / 18,774 B)
+  `bb-b4-compare.{html,md}` (262,979 B / 18,943 B)
 - Screenshots (Edge 159 headless/CDP, viewport captures; Playwright-MCP was
   blocked for `file://`/LAN, Edge/CDP is the honest fallback):
   `bb-b4-single-{1600,1024,390}.png`, `bb-b4-compare-{1600,1024,390}.png`
@@ -60,7 +60,7 @@ dual-GPU 400/80 W series and B1 trapezoid stage energy.
 - Layout/CDP metrics: `measurements.json` (`measure_cdp.py`, direct `file://`
   page, CDP Network/Runtime/Log enabled) and `detail_captures.json`:
   - page overflow 0 at all six viewports; visible header file size matches
-    actual UTF-8 bytes (218,676 B single / 262,773 B compare);
+    actual UTF-8 bytes (218,676 B single / 262,979 B compare);
   - first C1..CX chart top/bottom: single 461/820 @1600, 476/763 @1024,
     601/761 @390; compare 375/820 @1600, 430/771 @1024, 509/698 @390;
   - mobile axis readability: effective SVG tick font **10.36 px** (compare)
@@ -73,7 +73,10 @@ dual-GPU 400/80 W series and B1 trapezoid stage energy.
     true; `Pflichtfeld` reasons true;
   - overview table `caption_outside_scroll=true`, overflow 0 @1600/1024,
     472 @390; all other table scroll contained in `.tscroll` with visible
-    hint <=1100 px;
+    hint <=1100 px; the report itself (Compare HTML + MD at the wide variant
+    table) now carries the sticky-header note: "Tabellenkopf scrollt vertikal
+    mit (Sticky-thead im horizontalen Scrollcontainer nicht unterstuetzt);
+    erste Spalte bleibt beim horizontalen Scrollen fixiert." (P1-3);
   - raw hardening dump false; Pareto legend present; animation frame 1
     complete; `prefers-reduced-motion` hides GIFs with static SVG/table note.
 - Helper scripts: `generate_b4_evidence.py` (regenerate HTML/MD),
@@ -119,3 +122,29 @@ dual-GPU 400/80 W series and B1 trapezoid stage energy.
 - Independent visual re-sight by Sol is still pending after this evidence
   refresh; this folder does not self-approve visual criteria. Playwright-MCP
   remains unavailable for `file://`/LAN in this environment.
+
+
+## B4b fields visible in this evidence set (2026-12-31 refresh)
+
+- **Render timing:** `b4b_metadata.json` and `measurements.json["b4b"]` contain
+  real `time.perf_counter` values from `generate_b4_evidence.py`:
+  - single render: `render_ms=159.948`, `render_gif_ms=133.345`
+    (`render_gif_calls=1`)
+  - compare render: `render_ms=227.350`, `render_gif_ms=224.934`
+    (`render_gif_calls=2`)
+  - `render_gif_ms=None` with `render_gif_reason` when no GIF/HTML phase runs
+    (e.g. Markdown-only); metadata is attached to `report_meta` and mirrored in
+    the `measurement` block when present. No per-frame timer (one
+    `perf_counter` per `animated_watt_gif`/`animated_pareto_gif` call).
+- **Peer metric:** `b4b_metadata.json["peer_group_agg_output_tps"]` shows:
+  - `A1_fixture`: `peer_group_agg_output_tps=null` with explicit `missing[]`
+    reason "kein peer_load-summary.target_contributions vorhanden (kein Proxy
+    aus Einzelwerten)";
+  - `peer_load_fixture` (synthetic 30 tokens / 2.0 s common wall):
+    `peer_group_id="P_Pool"`, `peer_group_agg_output_tps=15.0`,
+    `peer_group_common_wall_ms=2000.0`, empty `missing[]` — mapped from
+    `summary.target_contributions[].output_tps_common_wall` (5.0 + 10.0),
+    never from a mean single-request rate.
+- HTML/MD layout visibility did not change for B4b fields (metadata is
+  JSON/report metadata, not rendered in HTML/MD); the only rendered change is
+  the previously approved P1-3 sticky-header note at the wide variant table.

@@ -36,6 +36,8 @@ Erzeugt aus gespeicherten Rohdaten (JSON + Geschwister-Provenienz + Roh-CSV). Da
 | B1 | B | B1 | NVIDIA RTX PRO 6000 Blackwell Workstation Edition | /srv/pack-ext4/qwen4-test/model.basalt | v0.12.0 (a6767556a3da) / d087ee01b82e7401c2395cd1df32add66d5318daa4a641138d519d1e9958a4af | PR-5134 kernel scheduling; PR-5328 parser | prefill median @ 16000 / single-stream token-weighted decode | 5,200.0 | 199.5 | 2.6220 |
 | B2 | B | B2 | NVIDIA RTX PRO 6000 Blackwell Workstation Edition | /srv/pack-ext4/qwen4-test/model.basalt | v0.12.0 (a6767556a3da) / d087ee01b82e7401c2395cd1df32add66d5318daa4a641138d519d1e9958a4af | PR-5134 kernel scheduling; PR-5328 parser | prefill median @ 16000 / single-stream token-weighted decode | 5,100.0 | 199.5 | 2.6220 |
 
+*Hinweis: Tabellenkopf scrollt vertikal mit (Sticky-thead im horizontalen Scrollcontainer nicht unterstützt); erste Spalte bleibt beim horizontalen Scrollen fixiert.*
+
 ## ABBA / Varianten-Diff (B − A)
 
 | Baseline | Kandidat | Metrik | n A/B | Mittel A | Mittel B | Δ abs | Δ % | Richtung |
