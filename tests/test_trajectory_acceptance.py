@@ -578,3 +578,83 @@ def test_t18_refusal_signal_precision():
     assert not trajectory._is_refusal(R(error="capacity"))
     assert trajectory._is_refusal(R(error="basalt_kv_refused_total{reason=admit}"))
     assert trajectory._is_refusal(R(status_code=507, error="x"))
+
+
+def test_t19_older_agent_compaction_does_not_trigger_admission(monkeypatch):
+    """Older agents compact while the most recently admitted agent has not:
+    admission of the next agent must still wait for the last-admitted agent's
+    FIRST successful compaction (seq-based overlap proof like T1)."""
+    a1c2_done = asyncio.Event()
+    a2c2_done = asyncio.Event()
+    seen = {"A1": set(), "A2": set(), "A3": set(), "A4": set()}
+    calls = []
+    state = {"compact_seen": 0}
+
+    def _pt(messages):
+        return max(1, sum(len(str(m.get("content", ""))) for m in messages) // 4)
+
+    async def fake(endpoint, model, messages, **kw):
+        pid = kw.get("prompt_id") or ""
+        calls.append(pid)
+        agent = pid.split("-", 1)[0]
+        compact = "-compact-" in pid
+        if compact:
+            state["compact_seen"] += 1
+            if agent == "A2" and "-compact-1-" in pid:
+                # A1 is older; its second compaction must not admit A3.
+                await asyncio.wait_for(a1c2_done.wait(), timeout=10)
+            if agent == "A3" and "-compact-1-" in pid:
+                # A1/A2 are older; A2's second compaction must not admit A4.
+                await asyncio.wait_for(a2c2_done.wait(), timeout=10)
+            if agent in ("A1", "A2") and "-compact-2-" in pid:
+                seen[agent].add(2)
+            return Result(text=f"summary-{len(calls)}", completion_tokens=4,
+                          prompt_tokens=_pt(messages))
+        if agent == "A1" and 2 in seen["A1"]:
+            a1c2_done.set()
+        if agent == "A2" and 2 in seen["A2"]:
+            a2c2_done.set()
+        return Result(text=f"answer-{len(calls)}", prompt_tokens=_pt(messages))
+
+    monkeypatch.setattr(growing, "stream_chat", fake)
+    cfg = dict(MINI, cx=4, max_running=4)
+    doc = _run(trajectory.run_trajectory("http://x", "m", **cfg), timeout=20)
+    assert validate_smart_run(doc) == []
+    assert doc["status"] == "complete"
+    events = doc["events"]
+    by_seq = {e["seq"]: e for e in events}
+    admits = [e for e in events if e["event"] == "session_admitted"]
+    assert [e["agent_id"] for e in admits] == ["A1", "A2", "A3", "A4"]
+    assert all(by_seq[e["seq"]]["event"] == "session_admitted" for e in admits)
+
+    # Find the two "older agent compacts while a different agent is last
+    # admitted" events and prove they did not trigger an admission.
+    older = [e for e in events
+             if e["event"] == "compaction_succeeded"
+             and e.get("generation") == 2
+             and e["agent_id"] in ("A1", "A2")]
+    assert {e["agent_id"] for e in older} == {"A1", "A2"}
+    c1g2 = next(e for e in older if e["agent_id"] == "A1")
+    c2g2 = next(e for e in older if e["agent_id"] == "A2")
+    # A1's second compaction happened after A2 was admitted (older than the
+    # then last-admitted A2) and before A3 existed.
+    assert admits[1]["seq"] < c1g2["seq"] < admits[2]["seq"]
+    assert all(e.get("trigger_event_seq") != c1g2["seq"] for e in admits[1:])
+    # A2's second compaction happened after A3 was admitted (older than the
+    # then last-admitted A3) and before A4 was admitted.
+    assert admits[2]["seq"] < c2g2["seq"] < admits[3]["seq"]
+    assert all(e.get("trigger_event_seq") != c2g2["seq"] for e in admits[1:])
+
+    # Only the last-admitted agents' first compactions open the next slots.
+    c3g1 = next(e for e in events if e["event"] == "compaction_succeeded"
+                and e["agent_id"] == "A3" and e.get("generation") == 1)
+    assert admits[3]["trigger_event_seq"] == c3g1["seq"]
+    assert admits[3]["trigger_agent_id"] == "A3"
+    assert by_seq[admits[3]["seq"]]["event"] == "session_admitted"
+    assert c2g2["seq"] < c3g1["seq"] < admits[3]["seq"]
+    # A2/A3 were admitted only by the previous last-admitted agent's first
+    # successful compaction, never by an older generation-2 compaction.
+    for idx, prev in ((1, "A1"), (2, "A2")):
+        trig = by_seq[admits[idx]["trigger_event_seq"]]
+        assert trig["event"] == "compaction_succeeded"
+        assert trig["agent_id"] == prev and trig.get("generation") == 1
