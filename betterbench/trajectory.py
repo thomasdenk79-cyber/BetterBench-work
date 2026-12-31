@@ -24,6 +24,7 @@ import time
 from pathlib import Path
 
 from . import growing
+from .prefill import _filler
 from .client import is_context_length_error
 from .corpus import nonce as make_nonce
 from .smart_schema import new_document, RC_FILL_SENTINEL
@@ -223,12 +224,14 @@ def _result_error(result) -> str:
 
 
 def _is_refusal(result) -> bool:
+    """Explicit admission/pressure refusal signals only (never generic text)."""
     code = _get(result, "status_code")
     if code in (429, 503, 507):
         return True
     text = _result_error(result).lower()
-    return any(tok in text for tok in ("refus", "oom", "out of memory",
-                                       "capacity", "507", "429"))
+    return any(tok in text for tok in (
+        "refus", "oom", "out of memory", "out_of_memory", "overloaded",
+        "too many requests", "basalt_kv_refused", "507", "429"))
 
 
 def _capability(capability_provider, category: str) -> dict:
@@ -260,6 +263,10 @@ def _capability(capability_provider, category: str) -> dict:
     if state not in ("verified", "unsupported", "unknown"):
         state = "unknown"
         reason = reason or "capability state missing"
+    if state == "verified" and raw.get("verified") is not True \
+            and raw.get("spec_off_verified") is not True:
+        state = "unknown"
+        reason = "unverified capability claim (verified=true missing)"
     if category != "raw":
         spec_mode = "default"
     elif state == "verified":
@@ -693,6 +700,15 @@ async def run_trajectory(endpoint: str, model: str, *,
         session_id = f"{agent_id}-session-{seed}"
         nonce = make_nonce(random.Random(f"{seed}:{agent_id}:{recorder.now_ns()}"))
         plan = _plan_for_agent(cfg, ordinal)
+        sys_text = f"Agent {agent_id} trajectory session."
+        seed_msgs = [{"role": "system", "content": sys_text}]
+        if initial_ctx > 0:
+            seed_chars = max(0, int(round(initial_ctx * 4.0)) - len(sys_text))
+            if seed_chars > 0:
+                seed_msgs.append({
+                    "role": "user",
+                    "content": _filler(seed_chars, f"{seed}:{agent_id}:seed"),
+                })
         session = {
             "session_id": session_id,
             "agent_id": agent_id,
@@ -712,12 +728,9 @@ async def run_trajectory(endpoint: str, model: str, *,
             "status": "active",
             "started_event_seq": None,
             "_generation": 0,
-            "_messages": (
-                [{"role": "system", "content": f"Agent {agent_id} trajectory session."}]
-                + ([{"role": "user", "content": _filler_text(initial_ctx, f"{agent_id}-seed")}]
-                   if initial_ctx > 0 else [])
-            ),
+            "_messages": seed_msgs,
             "_context_tokens": max(0, initial_ctx),
+            "_chars_per_token": 4.0,
             "_plan_index": 0,
             "_turn": 0,
             "_last_prompt_tokens": None,
@@ -780,8 +793,10 @@ async def run_trajectory(endpoint: str, model: str, *,
                         # retry deferred block exactly once against old history
                     else:
                         session["_compactions_failed_once"] = False
-                        # after first successful compaction the next agent is admitted
-                        if session["_generation"] == 1:
+                        # Only the first successful compaction of the most
+                        # recently admitted agent opens the next admission.
+                        if (session["_generation"] == 1 and admitted
+                                and agent_id == admitted[-1]):
                             if len(admitted) < cx:
                                 admit_agent(trigger_event=recorder.events[-1],
                                             reason="first_compaction_of_last_admitted")
@@ -801,8 +816,13 @@ async def run_trajectory(endpoint: str, model: str, *,
                 ctx_before = session["_context_tokens"]
                 target_tokens = max(1, ctx_before + block_inc)
                 messages = list(session["_messages"])
-                user_text = (f"[{agent_id} c{cycle} b{block_no} {category}] "
-                             + _filler_text(block_inc, f"{agent_id}-{cycle}-{block_no}"))
+                prefix = f"[{agent_id} c{cycle} b{block_no} {category}] "
+                existing_chars = growing._content_chars(messages)
+                target_chars = int(round(target_tokens * session["_chars_per_token"]))
+                need_chars = max(0, target_chars - existing_chars - len(prefix))
+                user_text = prefix + _filler(
+                    need_chars,
+                    f"{seed}:{agent_id}:{cycle}:{block_no}:{session['_turn'] + 1}")
                 messages.append({"role": "user", "content": user_text})
                 prompt_id = f"{agent_id}-{category}-c{cycle}-b{block_no}-t{turn_no}"
                 capability = _capability(capability_provider, category)
@@ -810,7 +830,7 @@ async def run_trajectory(endpoint: str, model: str, *,
                 if is_cancelled():
                     end_session(session, "cancelled")
                     return
-                result, tele = await _measured_call(
+                result, tele, meas = await _measured_call(
                     session, messages, prompt_id=prompt_id, category=category,
                     kind="productive", target_tokens=target_tokens,
                     cycle=cycle, block=block_no, turn=turn_no,
@@ -835,16 +855,35 @@ async def run_trajectory(endpoint: str, model: str, *,
                     else:
                         end_session(session, "error")
                     return
-                # commit history and planned context counters
+                # commit history and use server-reported token usage postflight
                 ans = _get(result, "text")
                 if not isinstance(ans, str):
                     ans = ""
                 session["_messages"] = messages + [{"role": "assistant", "content": ans}]
-                session["_context_tokens"] = ctx_before + block_inc
                 pt = growing._valid_int(_get(result, "prompt_tokens"))
+                ct = growing._valid_int(_get(result, "completion_tokens"))
+                if pt is not None and pt > 0:
+                    rendered_chars = growing._content_chars(messages)
+                    observed = rendered_chars / pt
+                    if 0.5 <= observed <= 20.0:
+                        session["_chars_per_token"] = observed
+                    session["_context_tokens"] = pt + (ct or 0)
+                else:
+                    session["_context_tokens"] = ctx_before + block_inc
                 session["_last_prompt_tokens"] = pt
                 session["_deferred_pending"] = False
-                stats["total_tokens"] += (growing._valid_int(_get(result, "completion_tokens")) or 0)
+                if meas.get("context_off_target"):
+                    recorder.emit("context_off_target", agent_id=agent_id,
+                                  session_id=session_id, prompt_id=prompt_id,
+                                  target_tokens=target_tokens, prompt_tokens=pt)
+                if not meas.get("postflight_headroom_ok", True):
+                    recorder.emit("postflight_headroom_violation",
+                                  agent_id=agent_id, session_id=session_id,
+                                  prompt_id=prompt_id, prompt_tokens=pt,
+                                  completion_tokens=ct, hard_limit=H)
+                    end_session(session, "postflight_headroom_violation")
+                    return
+                stats["total_tokens"] += (ct or 0)
                 if is_cancelled():
                     end_session(session, "cancelled")
                     return
@@ -889,7 +928,7 @@ async def run_trajectory(endpoint: str, model: str, *,
                 temperature=temperature, top_p=top_p, top_k=top_k,
                 seed=seed, timeout=timeout, api_key=api_key,
                 category=category, prompt_id=prompt_id,
-                extra_body=extra_body)
+                extra_body=extra_body, capture_text=True)
         except asyncio.CancelledError:
             recorder.active_decode -= 1
             raise
@@ -909,6 +948,15 @@ async def run_trajectory(endpoint: str, model: str, *,
             result = _Err()
         end_ms = recorder.now_ms()
         recorder.active_decode = max(0, recorder.active_decode - 1)
+        actual_pt = growing._valid_int(_get(result, "prompt_tokens"))
+        actual_ct = growing._valid_int(_get(result, "completion_tokens"))
+        context_off_target = bool(
+            actual_pt is not None and target_tokens > 0
+            and abs(actual_pt - target_tokens) / target_tokens
+            > growing._CONTEXT_OFF_TARGET_LIMIT)
+        postflight_headroom_ok = bool(
+            actual_pt is None
+            or (actual_pt <= H and actual_pt + (actual_ct or 0) <= H))
         prefix_state = "cold" if gen == 0 and kind == "productive" and turn == 1 else (
             "incremental" if gen > 0 or kind == "productive" else "unknown")
         measurement = _valid_measurement(
@@ -927,6 +975,8 @@ async def run_trajectory(endpoint: str, model: str, *,
             extra_missing=(["prompt_tokens"] if _get(result, "prompt_tokens") is None else []))
         measurement["prompt_id"] = prompt_id
         measurement["category"] = category
+        measurement["context_off_target"] = context_off_target
+        measurement["postflight_headroom_ok"] = postflight_headroom_ok
         session["measurements"].append(measurement)
         measurements_root.append(measurement)
         cells_map.setdefault((category, measurement["stage"]), []).append(measurement)
@@ -938,11 +988,13 @@ async def run_trajectory(endpoint: str, model: str, *,
                       prompt_tokens=measurement["prompt_tokens"],
                       completion_tokens=measurement["completion_tokens"],
                       wall_ms=measurement["wall_ms"],
+                      context_off_target=context_off_target,
+                      postflight_headroom_ok=postflight_headroom_ok,
                       active_decode=recorder.active_decode,
                       peak_active_decode=peak,
                       telemetry_status=tele.get("status"),
                       telemetry_reason=tele.get("reason"))
-        return result, tele
+        return result, tele, measurement
 
     async def _do_compaction(session: dict, turn_no: int) -> bool:
         agent_id = session["agent_id"]
@@ -967,7 +1019,7 @@ async def run_trajectory(endpoint: str, model: str, *,
                 "reason": "cancelled", "prompt_id": prompt_id})
             end_session(session, "cancelled")
             return False
-        result, tele = await _measured_call(
+        result, tele, meas = await _measured_call(
             session, compact_messages, prompt_id=prompt_id,
             category="compaction", kind="compaction",
             target_tokens=max(1, pre_tokens), cycle=0, block=0,
@@ -975,9 +1027,13 @@ async def run_trajectory(endpoint: str, model: str, *,
             temperature=temperature, top_p=top_p, top_k=top_k,
             timeout=timeout, api_key=api_key, extra_body=extra_body,
             seed=seed, endpoint=endpoint, model=model)
-        ok = bool(_get(result, "ok")) and not _is_refusal(result)
+        summary = _get(result, "text")
+        ok = (bool(_get(result, "ok")) and not _is_refusal(result)
+              and isinstance(summary, str) and bool(summary.strip()))
         if not ok:
-            reason = _result_error(result) or "compaction failed"
+            reason = _result_error(result) or (
+                "empty summary from model" if _get(result, "ok")
+                else "compaction failed")
             session["compactions"].append({
                 "generation_before": gen_before,
                 "generation_after": gen_before,
@@ -998,9 +1054,8 @@ async def run_trajectory(endpoint: str, model: str, *,
                               reason=reason)
                 recorder.emit("admission_stopped", reason="refusal")
             return False
-        summary = _get(result, "text")
-        if not isinstance(summary, str) or not summary:
-            summary = f"Summary of {agent_id} context"
+        if not isinstance(summary, str) or not summary.strip():
+            raise RuntimeError("compaction summary validated empty after ok")
         system_msgs = [m for m in pre_history if m.get("role") == "system"]
         session["_messages"] = system_msgs + [{
             "role": "user",
@@ -1070,6 +1125,10 @@ async def run_trajectory(endpoint: str, model: str, *,
     if is_cancelled() or any(s.get("stop_reason") == "cancelled" for s in sessions):
         doc["status"] = "partial"
         doc["partial_reason"] = doc.get("partial_reason") or "cancelled"
+    if doc.get("status") == "complete" and any(
+            s.get("stop_reason") == "postflight_headroom_violation" for s in sessions):
+        doc["status"] = "partial"
+        doc["partial_reason"] = "postflight_headroom_violation"
     # root measurements echo in chronological start order
     measurements_root.sort(key=lambda m: (m.get("start_monotonic_ms") or 0,
                                           m.get("session_id") or ""))

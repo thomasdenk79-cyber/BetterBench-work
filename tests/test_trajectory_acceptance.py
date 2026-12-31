@@ -48,20 +48,26 @@ def _mini_fake(monkeypatch, *, fail_compaction_calls=None, cancel_on=None,
     compaction_failures = set(fail_compaction_calls or ())
     state = {"compact_seen": 0}
 
+    def _prompt_tokens(messages):
+        return max(1, sum(len(str(m.get("content", ""))) for m in messages) // 4)
+
     async def fake(endpoint, model, messages, **kw):
         prompt_id = kw.get("prompt_id") or ""
         calls.append({"prompt_id": prompt_id, "messages": list(messages), **kw})
         if "-compact-" in prompt_id:
             state["compact_seen"] += 1
             if state["compact_seen"] in compaction_failures:
-                return Result(ok=False, error="summary failed")
+                return Result(ok=False, error="summary failed",
+                              prompt_tokens=_prompt_tokens(messages))
             return Result(text=f"summary-{len(calls)}",
-                          completion_tokens=4)
+                          completion_tokens=4,
+                          prompt_tokens=_prompt_tokens(messages))
         if barrier is not None:
             await barrier(prompt_id, calls)
         if cancel_event is not None and cancel_on is not None and cancel_on(prompt_id):
             cancel_event.set()
-        return Result(text=f"answer-{len(calls)}", prompt_tokens=48)
+        return Result(text=f"answer-{len(calls)}",
+                      prompt_tokens=_prompt_tokens(messages))
 
     monkeypatch.setattr(growing, "stream_chat", fake)
     return calls
@@ -302,13 +308,15 @@ def test_t8_raw_spec_capability_honest_tri_state(monkeypatch):
         assert all(m["spec_mode"] == "unknown" for m in raw_ms)
     assert doc["run"]["capability_decision"]["state"] == "unknown"
     assert doc["run"]["raw_spec_mode"] != "spec_off_verified"
-    for state, expected in (("unsupported", "unsupported"),
-                            ("verified", "spec_off_verified"),
-                            ("unknown", "unknown")):
+    for state, expected, extra in (
+            ("unsupported", "unsupported", {}),
+            ("verified", "spec_off_verified", {"verified": True}),
+            ("unknown", "unknown", {})):
         _mini_fake(monkeypatch)
         d = _run(trajectory.run_trajectory(
             "http://x", "m", **dict(MINI, cx=1, max_cycles_per_agent=1),
-            capability_provider={"raw": state, "reason": f"probe {state}"}))
+            capability_provider={"raw": state, "reason": f"probe {state}",
+                                 **extra}))
         raw_m = [m for m in d["measurements"]
                  if m["kind"] == "productive" and m["category"] == "raw"]
         assert d["run"]["capability_decision"]["state"] == state
@@ -318,6 +326,14 @@ def test_t8_raw_spec_capability_honest_tri_state(monkeypatch):
         non_raw = [m for m in d["measurements"]
                    if m["kind"] == "productive" and m["category"] != "raw"]
         assert all(m["spec_mode"] == "default" for m in non_raw)
+    # An unverified claim is downgraded honestly (never spec_off_verified).
+    _mini_fake(monkeypatch)
+    d = _run(trajectory.run_trajectory(
+        "http://x", "m", **dict(MINI, cx=1, max_cycles_per_agent=1),
+        capability_provider={"raw": "verified", "reason": "claim only"}))
+    assert d["run"]["capability_decision"]["state"] == "unknown"
+    assert "unverified" in d["run"]["capability_decision"]["reason"]
+    assert d["run"]["raw_spec_mode"] != "spec_off_verified"
 
 
 def test_t9_telemetry_unit_scope_capacity_rules(monkeypatch):
@@ -419,3 +435,146 @@ def test_t13_report_parity_and_screenshot_evidence_gate(monkeypatch):
     assert (ev / "measurements.json").is_file()
     assert len(list(ev.glob("bb-b4-*.png"))) == 10
     assert (ev / "README.md").is_file()
+
+
+def test_t14_real_transport_capture_text_and_byte_replay(server, monkeypatch):
+    base = server(ttft_ms=1.0, itl_ms=0.0, tokens=4, timings_tokens=True,
+                  prefix_cache=True)
+    from betterbench.client import stream_chat as real_stream_chat
+    calls = []
+
+    async def spy(endpoint, model, messages, **kw):
+        res = await real_stream_chat(endpoint, model, messages, **kw)
+        calls.append((kw.get("prompt_id"), [dict(m) for m in messages],
+                      getattr(res, "text", None), kw.get("capture_text")))
+        return res
+
+    monkeypatch.setattr(growing, "stream_chat", spy)
+    doc = _run(trajectory.run_trajectory(
+        base, "mock", **dict(MINI, cx=1, max_cycles_per_agent=1,
+                             output_tokens=4)), timeout=20)
+    assert validate_smart_run(doc) == []
+    assert calls and all(c[3] is True for c in calls)
+    assert all(isinstance(c[2], str) and c[2] for c in calls)
+    # byte-exact replay: later prompts carry the exact assistant answer text
+    answers = [c[2] for c in calls]
+    assert any(ans in "\n".join(str(m.get("content", "")) for m in c[1])
+               for c in calls[1:] for ans in answers if "compact" not in (c[0] or ""))
+    # summary swap uses real model text, never a placeholder
+    for c in calls:
+        for m in c[1]:
+            assert "Summary of A" not in str(m.get("content", ""))
+    # real server prompt tokens are in the measurement (not a constant fake)
+    assert doc["measurements"]
+    assert any(m.get("prompt_tokens") is not None for m in doc["measurements"])
+
+
+def test_t15_empty_summary_fails_compaction_without_placeholder(monkeypatch):
+    async def fake(endpoint, model, messages, **kw):
+        pid = kw.get("prompt_id") or ""
+        pt = max(1, sum(len(str(m.get("content", ""))) for m in messages) // 4)
+        if "-compact-" in pid:
+            return Result(ok=True, text="", prompt_tokens=pt,
+                          completion_tokens=2)
+        return Result(text="real-answer", prompt_tokens=pt)
+
+    monkeypatch.setattr(growing, "stream_chat", fake)
+    doc = _run(trajectory.run_trajectory(
+        "http://x", "m", **dict(MINI, cx=1, max_cycles_per_agent=1)))
+    assert validate_smart_run(doc) == []
+    failed = [e for e in doc["events"] if e["event"] == "compaction_failed"]
+    assert failed and "empty summary" in failed[0]["reason"]
+    assert not [e for e in doc["events"] if e["event"] == "compaction_succeeded"]
+    sess = doc["sessions"][0]
+    assert sess["generation_final"] == 0
+    assert all(c.get("status") == "failed" for c in sess["compactions"])
+
+
+def test_t16_cli_trajectory_entry_gates_cx_and_runs(server, tmp_path):
+    from betterbench.cli import main
+    profile = tmp_path / "trajectory-mini.json"
+    profile.write_text(json.dumps({
+        **MINI, "profile": "trajectory-mini", "cx": 2,
+        "output_tokens": 4}))
+    base = server(ttft_ms=1.0, itl_ms=0.0, tokens=4,
+                  timings_tokens=True)
+    out = tmp_path / "traj.json"
+    with pytest.raises(SystemExit) as exc:
+        main(["smart-run", "--endpoint", base, "--model", "mock",
+              "--trajectory", str(profile), "--out", str(out)])
+    assert "--server-meta" in str(exc.value)
+    meta = tmp_path / "meta.json"
+    meta.write_text(json.dumps({"max_running": 1}))
+    with pytest.raises(SystemExit) as exc:
+        main(["smart-run", "--endpoint", base, "--model", "mock",
+              "--trajectory", str(profile), "--server-meta", str(meta),
+              "--out", str(out)])
+    assert "config gate" in str(exc.value) and "CX=2" in str(exc.value)
+    assert not out.exists()
+    meta.write_text(json.dumps({"max_running": 2}))
+    main(["smart-run", "--endpoint", base, "--model", "mock",
+          "--trajectory", str(profile), "--server-meta", str(meta),
+          "--out", str(out)])
+    doc = json.loads(out.read_text())
+    assert validate_smart_run(doc) == []
+    assert doc["run"]["cx"] == 2
+    assert doc["run"]["max_running"] == 2
+    assert doc["run"]["admitted_agents"][:1] == ["A1"]
+
+
+def test_t17_last_admitted_guard_and_context_flags(monkeypatch):
+    calls = _mini_fake(monkeypatch)
+    doc = _run(trajectory.run_trajectory(
+        "http://x", "m", **dict(MINI, cx=3, max_cycles_per_agent=2)))
+    admits = [e for e in doc["events"] if e["event"] == "session_admitted"]
+    for prev, ev in zip(("A1", "A2"), admits[1:]):
+        assert ev["trigger_agent_id"] == prev
+        trig = next(e for e in doc["events"] if e["seq"] == ev["trigger_event_seq"])
+        assert trig["event"] == "compaction_succeeded"
+        assert trig["agent_id"] == prev
+    # compact prompt includes full retained history and targets pre_tokens
+    comp_ms = [m for m in doc["measurements"] if m["kind"] == "compaction"]
+    assert comp_ms
+    for m in comp_ms:
+        sess = next(s for s in doc["sessions"] if s["agent_id"] == m["agent_id"])
+        entry = next(c for c in sess["compactions"]
+                     if c.get("prompt_id") == m["prompt_id"])
+        assert m["target_context_tokens"] == entry["pre_tokens"] >= 1
+        call = next(c for c in calls if c["prompt_id"] == m["prompt_id"])
+        assert any(msg.get("role") == "assistant" for msg in call["messages"])
+    # flags exist on all measurements
+    assert all("context_off_target" in m for m in doc["measurements"])
+    assert all("postflight_headroom_ok" in m for m in doc["measurements"])
+    # off-target fake triggers the explicit flag/event
+    async def off_fake(endpoint, model, messages, **kw):
+        pid = kw.get("prompt_id") or ""
+        if "-compact-" in pid:
+            return Result(text="summary", prompt_tokens=20,
+                          completion_tokens=2)
+        return Result(text="answer", prompt_tokens=7,
+                      completion_tokens=2)
+    monkeypatch.setattr(growing, "stream_chat", off_fake)
+    d = _run(trajectory.run_trajectory(
+        "http://x", "m", **dict(MINI, cx=1, max_cycles_per_agent=1)))
+    assert any(m["context_off_target"] for m in d["measurements"])
+    assert any(e["event"] == "context_off_target" for e in d["events"])
+    # postflight headroom violation stops the session honestly
+    async def huge(endpoint, model, messages, **kw):
+        return Result(text="answer", prompt_tokens=200, completion_tokens=4)
+    monkeypatch.setattr(growing, "stream_chat", huge)
+    d2 = _run(trajectory.run_trajectory(
+        "http://x", "m", **dict(MINI, cx=1, max_cycles_per_agent=1)))
+    assert d2["status"] == "partial"
+    assert any(e["event"] == "postflight_headroom_violation"
+               for e in d2["events"])
+    assert d2["sessions"][0]["stop_reason"] == "postflight_headroom_violation"
+
+
+def test_t18_refusal_signal_precision():
+    class R:
+        def __init__(self, error=None, status_code=None):
+            self.error = error
+            self.status_code = status_code
+    assert not trajectory._is_refusal(R(error="capacity"))
+    assert trajectory._is_refusal(R(error="basalt_kv_refused_total{reason=admit}"))
+    assert trajectory._is_refusal(R(status_code=507, error="x"))

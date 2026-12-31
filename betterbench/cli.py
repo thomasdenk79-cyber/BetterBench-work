@@ -1007,6 +1007,85 @@ def _smart_power_groups(doc: dict, started: float, finished: float,
     }
 
 
+def _trajectory_profile_path(value: str) -> str:
+    if value in (None, "general", "trajectory-general"):
+        p = Path(__file__).resolve().parents[1] / "config" / "trajectory-general.json"
+    else:
+        p = Path(value)
+    if not p.is_file():
+        sys.exit(f"smart-run trajectory: profile not found: {p}")
+    return str(p)
+
+
+def _cmd_smart_trajectory(args, cfg, key) -> None:
+    """Run the B3 General/Standard trajectory from the smart-run CLI."""
+    from . import checkpoint as checkpoint_mod, growing, storage, trajectory
+    from .smart_schema import validate_smart_run
+    profile_path = _trajectory_profile_path(getattr(args, "trajectory", None))
+    meta_path = getattr(args, "server_meta", None)
+    if not meta_path:
+        sys.exit("smart-run trajectory: --server-meta with verified max_running "
+                 "is required (fail-closed)")
+    meta = _load_server_meta(meta_path)
+    resolved = trajectory.resolve_trajectory_config(profile_path, {})
+    cx = int(resolved["cx"])
+    gate_issues = concurrency_gate_issues(meta, cx)
+    if gate_issues:
+        sys.exit(f"smart-run trajectory (CX={cx}): " + "; ".join(gate_issues))
+    max_running = int(meta["max_running"])
+    run_dir = run_id = gpu_start = None
+    if args.out:
+        out = _resolve_out(args.out, args.model, args.name, "trajectory.json")
+        print(f"output: {out}")
+    else:
+        run_dir, run_id, gpu_start = _open_default_run(
+            args, args.model, args.endpoint)
+        out = run_dir / "report.json"
+    update.settle()
+    started_wall = time.time()
+    wall_offset = started_wall - time.monotonic()
+    doc = asyncio.run(growing.run_trajectory(
+        args.endpoint, args.model, profile=profile_path,
+        output_tokens=args.output_tokens,
+        temperature=0.0, top_p=cfg.top_p, top_k=cfg.top_k, seed=cfg.seed,
+        timeout=cfg.timeout_s, api_key=key,
+        extra_body=cfg.extra_body() or None,
+        max_running=max_running,
+        engine_instance_id=getattr(args, "engine_instance_id", "unknown"),
+    ))
+    finished_wall = time.time()
+    power_groups = _smart_power_groups(doc, started_wall, finished_wall,
+                                       wall_offset)
+    for issue in validate_smart_run(doc):
+        print(f"warning: schema — {issue}")
+    status = doc.get("status") or "complete"
+    if run_dir is not None:
+        md = _simple_run_markdown("trajectory", args.model, args.comment,
+                                  status, doc.get("partial_reason"))
+        storage.apply_report_metadata(
+            doc, run_id=run_id, comment=args.comment,
+            baseline_ref=args.baseline_ref)
+        _write_default_run(
+            run_dir, run_id, doc, args=args, model=args.model,
+            endpoint=args.endpoint, markdown=md, server_meta=meta,
+            gpu_start=gpu_start,
+            gpu_end=storage.capture_client_gpu_snapshot(
+                gpu_indices=_client_gpu_indices(args)),
+            status=status, power_groups=power_groups)
+        print(md)
+        return
+    storage.apply_report_metadata(
+        doc, run_id=None, comment=getattr(args, "comment", None),
+        baseline_ref=getattr(args, "baseline_ref", None))
+    _attach_power(doc, args, power_groups)
+    try:
+        _write_out_power_log(out, args)
+    except PowerLogError as exc:
+        sys.exit(f"--power-log: {exc}")
+    checkpoint_mod.write_document(out, doc)
+    print(f"wrote {out}")
+
+
 def cmd_smart_run(args):
     from .growing import (
         CATEGORY_TASKS, ResumeWarmupFailed, canonical_engine_instance_id,
@@ -1023,6 +1102,10 @@ def cmd_smart_run(args):
     _apply_client_gpu_pin(args, cfg)
     _validate_power_log(args)
     key = _api_key(args.api_key)
+    if getattr(args, "trajectory", None) is not None:
+        return _cmd_smart_trajectory(args, cfg, key)
+    if not args.stages:
+        sys.exit("smart-run: --stages is required unless --trajectory is used")
     stages = [parse_stage_tokens(s) for s in args.stages]
     cats = list(args.categories or CATEGORY_TASKS)
     profile_label, profile_obj = _load_profile_arg(args.profile)
@@ -1573,8 +1656,14 @@ def main(argv=None):
     sr.add_argument("--endpoint", required=True,
                     help="OpenAI-compatible base, e.g. http://host:8080/v1")
     sr.add_argument("--model", required=True)
-    sr.add_argument("--stages", nargs="+", required=True,
-                    help="ascending context targets, e.g. 1k 4k 16k or token counts")
+    sr.add_argument("--stages", nargs="+", required=False, default=None,
+                    help="ascending context targets, e.g. 1k 4k 16k or token counts "
+                         "(required unless --trajectory is used)")
+    sr.add_argument("--trajectory", nargs="?", const="general", default=None,
+                    metavar="PROFILE",
+                    help="run the General/Standard trajectory profile (default: "
+                         "config/trajectory-general.json); requires --server-meta "
+                         "with verified max_running >= CX")
     sr.add_argument("--categories", nargs="+", default=None,
                     help="category order (default: prose conv struct raw)")
     sr.add_argument("--replicates", type=_positive_int, default=1)
