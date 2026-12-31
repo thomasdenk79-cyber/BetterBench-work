@@ -16,6 +16,8 @@ METRICS_JS = r"""
   }));
   const top = sel => { const e = document.querySelector(sel);
     return e ? Math.round(e.getBoundingClientRect().top + window.scrollY) : null; };
+  const bottom = sel => { const e = document.querySelector(sel);
+    return e ? Math.round(e.getBoundingClientRect().bottom + window.scrollY) : null; };
   const fs = sel => { const e = document.querySelector(sel);
     return e ? parseFloat(getComputedStyle(e).fontSize) : null; };
   const ext = [...document.querySelectorAll('*')].filter(e => {
@@ -33,6 +35,12 @@ METRICS_JS = r"""
     tables_over: tables.filter(t => t.ov > 0).map(t => ({ov: t.ov, cw: t.cw, sw: t.sw, cap: t.cap.slice(0, 60)})),
     first_tile_top: top('.tile'), b4_overview_top: top('.b4-overview'),
     b4_kpis_top: top('.b4-kpis'), first_chart_top: top('.b4-chart-card'),
+    first_chart_bottom: bottom('.b4-chart-card'),
+    h1: (document.querySelector('h1') || {}).textContent || '',
+    has_english_throughput_finding: texts.includes('Total throughput peaked'),
+    has_decision_context: !!document.querySelector('.decision-context'),
+    has_conclusion: !!document.querySelector('.b4-conclusion') || texts.includes('Fazit:'),
+    has_pflichtfeld_reasons: texts.includes('keine verifizierte Server-Telemetrie') && texts.includes('keine Server-KV-/Expert-Volumina'),
     overview_table_top: top('.b4-overview-table'),
     fonts: {body: fs('body'), td: fs('td'), th: fs('thead th'), tick: fs('.tick')},
     external_refs: ext, http_literal_findings: httpLiteral,

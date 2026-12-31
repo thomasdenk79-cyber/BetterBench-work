@@ -1,0 +1,68 @@
+{
+  "detail-wide-table-end-1024.png": {
+    "ok": true,
+    "anchor": "section.b4-overview-table .tscroll (scrollLeft=max)",
+    "scroll_left": 65,
+    "scroll_width": 990,
+    "client_width": 925,
+    "overflow": 65,
+    "window_scroll_y": 1171,
+    "first_col_sticky_visible": true,
+    "sample_num_texts": [
+      "4,200.0",
+      "199.5",
+      "2.4200",
+      "4,100.0",
+      "199.5",
+      "2.4200"
+    ]
+  },
+  "detail-wide-table-end-390.png": {
+    "ok": true,
+    "anchor": "section.b4-overview-table .tscroll (scrollLeft=max)",
+    "scroll_left": 612,
+    "scroll_width": 960,
+    "client_width": 348,
+    "overflow": 612,
+    "window_scroll_y": 1076,
+    "first_col_sticky_visible": true,
+    "sample_num_texts": [
+      "4,200.0",
+      "199.5",
+      "2.4200",
+      "4,100.0",
+      "199.5",
+      "2.4200"
+    ]
+  },
+  "detail-pflichtfelder-1024.png": {
+    "ok": true,
+    "anchor": "window.scrollTo(row KV-/Expert-Hit-Rate top - 150px)",
+    "hit_text": "not supplied (keine verifizierte Server-Telemetrie; ein Stock-Sample ist keine Demand-Hit-Rate)",
+    "residency_text": "not supplied (keine Server-KV-/Expert-Volumina im Rohergebnis; kein Client-History-/VRAM-Proxy)",
+    "window_scroll_y": 2887,
+    "hit_visible": true
+  },
+  "detail-pflichtfelder-390.png": {
+    "ok": true,
+    "anchor": "window.scrollTo(row KV-/Expert-Hit-Rate top - 150px)",
+    "hit_text": "not supplied (keine verifizierte Server-Telemetrie; ein Stock-Sample ist keine Demand-Hit-Rate)",
+    "residency_text": "not supplied (keine Server-KV-/Expert-Volumina im Rohergebnis; kein Client-History-/VRAM-Proxy)",
+    "window_scroll_y": 4332,
+    "hit_visible": true
+  },
+  "detail-pflichtfelder-compare-1024.png": {
+    "ok": true,
+    "anchor": "window.scrollTo(row KV-/Expert-Hit-Rate top - 150px)",
+    "hit_text": "not supplied (keine verifizierte Server-Telemetrie; ein Stock-Sample ist keine Demand-Hit-Rate)",
+    "residency_text": "not supplied (keine Server-KV-/Expert-Volumina im Rohergebnis; kein Client-History-/VRAM-Proxy)",
+    "window_scroll_y": 10328,
+    "hit_visible": true
+  },
+  "md-render-single-overview.png": {},
+  "md-render-compare-watt-timeseries.png": {
+    "ok": true,
+    "window_scroll_y": 2450,
+    "heading": "Watt-Zeitreihe (1-Hz, t_rel_s / W)"
+  }
+}

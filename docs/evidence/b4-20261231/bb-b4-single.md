@@ -12,6 +12,14 @@
 
 **Urteil / Kurzfassung:** Prefill 4,200.0 tok/s · Decode 199.5 tok/s · Energie 2.4200 J/tok — Einschränkung: Datenstatus: synthetisch / kein Hardwarelauf (Fixture-Daten)
 
+**Modell:** A1 · **GPU:** NVIDIA RTX PRO 6000 Blackwell Workstation Edition · NVIDIA RTX 3500 Ada Generation Laptop GPU · **Engine/Patch:** binary_path=/srv/llm-tools/basalt-qwen4-ada/bin/basalt · binary_version=v0.12.0 (a6767556a3da) · build_commit=a6767556a3da886d63cc9bfe3f8f0f07e57dd751; PR-5134 kernel scheduling; PR-5328 parser · **Methode:** client_http_stream (HTTP-Stream, inkl. Netz/Parse) · Tokenisierung: server_usage · Prefix-Cache kalt (Nonce je Lauf)
+
+| Headline | Wert | Quelle |
+|---|---:|---|
+| Prefill tok/s (Headline) | 4,200.0 | prefill median @ 16000 |
+| Decode tok/s | 199.5 | single-stream token-weighted decode |
+| Energie / Token | 2.4200 J/tok | sum of stages |
+
 ### C1..CX gesamt (Aggregat tok/s)
 
 | Level | Aggregat tok/s |
@@ -31,17 +39,11 @@
 | Methode | client_http_stream (HTTP-Stream, inkl. Netz/Parse) · Tokenisierung: server_usage · Prefix-Cache kalt (Nonce je Lauf) |
 | Host / Zeit | p16-ubuntu2604 · 2026-12-31T13:00:00Z |
 
-| Headline | Wert | Quelle |
-|---|---:|---|
-| Prefill tok/s (Headline) | 4,200.0 | prefill median @ 16000 |
-| Decode tok/s | 199.5 | single-stream token-weighted decode |
-| Energie / Token | 2.4200 J/tok | sum of stages |
-
 **Wichtigste Einschränkungen / Urteil:**
 
 - Datenstatus: synthetisch / kein Hardwarelauf (Fixture-Daten)
 - SSD-Leserate nicht geliefert (not supplied)
-- 1 Pflichtfelder fehlen: SSD-Leserate
+- 3 Pflichtfelder fehlen: SSD-Leserate, KV-/Expert-Hit-Rate, KV-/Expert-Residency-Volumen
 - kein Client-System-Sampler im Rohergebnis
 
 ### Pflichtfelder je Lauf
@@ -58,6 +60,8 @@
 | CPU-Last | loadavg_1m=0.42, loadavg_5m=0.35, loadavg_15m=0.3, logical_cpus=32 |
 | SSD-Typ / Größe | ext4 on ssd (/dev/nvme0n1p2) · ext4 · size not supplied (not in guest meta) |
 | SSD-Leserate | not supplied (not derivable from guest meta) |
+| KV-/Expert-Hit-Rate | not supplied (keine verifizierte Server-Telemetrie; ein Stock-Sample ist keine Demand-Hit-Rate) |
+| KV-/Expert-Residency-Volumen | not supplied (keine Server-KV-/Expert-Volumina im Rohergebnis; kein Client-History-/VRAM-Proxy) |
 | Checkpoint-Pfad | /srv/pack-ext4/qwen4-test/model.basalt |
 | Checkpoint-Größe / Quantisierung | 32.0 GiB (34,359,738,368 B) · quant NVFP4 |
 | Checkpoint-SHA-256 | e8b3afdd3494e4b6230fe15e627bda6fdac972787de7110701f55f3fce307052 |

@@ -8,6 +8,10 @@ Erzeugt aus gespeicherten Rohdaten (JSON + Geschwister-Provenienz + Roh-CSV). Da
 
 **Urteil / Kurzfassung:** schnellste Variante nach Prefill: B1 (5,200.0 tok/s Headline) · sparsamste Variante: A1 (2.4200 J/tok) — Einschränkung: Datenstatus: synthetisch / kein Hardwarelauf (A1, A2, B1, B2)
 
+**Modell:** A1 · **GPU:** NVIDIA RTX PRO 6000 Blackwell Workstation Edition · NVIDIA RTX 3500 Ada Generation Laptop GPU · **Engine/Patch:** binary_path=/srv/llm-tools/basalt-qwen4-ada/bin/basalt · binary_version=v0.12.0 (a6767556a3da) · build_commit=a6767556a3da886d63cc9bfe3f8f0f07e57dd751; PR-5134 kernel scheduling; PR-5328 parser · **Methode:** client_http_stream (HTTP-Stream, inkl. Netz/Parse) · Tokenisierung: server_usage · Prefix-Cache kalt (Nonce je Lauf)
+
+**Fazit:** Pareto-Gewinner (schnellste Front): B1 (5,200.0 tok/s, 2.6220 J/tok) · ABBA-Drift: A1→A2: Prefill -2.4%, Decode +0.0%, Energie/Tok +0.0% · B1→B2: Prefill -1.9%, Decode +0.0%, Energie/Tok +0.0%
+
 ### C1..CX gesamt (Aggregat tok/s)
 
 | Variante | C1 | C2 | C4 | C8 |
@@ -60,6 +64,8 @@ Erzeugt aus gespeicherten Rohdaten (JSON + Geschwister-Provenienz + Roh-CSV). Da
 | B1 | 5,200.0 | 2.6220 | ja | — |
 | B2 | 5,100.0 | 2.6220 | nein | B1 |
 
+*Pareto-Caveat: RAM/VRAM sind nicht Teil der Pareto-Achsen; es gibt keine durchgehend vergleichbare VRAM-/RAM-Auslastung je Variante in den Rohdaten (ehrlich keine zweite Achse/Filter). Gezeigt wird nur Speed × energy/token (J/tok).*
+
 ## Wattkurven je GPU (statische Entsprechung zur Animation)
 
 | Variante | GPU | Proben | Letzte W | Peak W | Mittel W |
@@ -72,6 +78,107 @@ Erzeugt aus gespeicherten Rohdaten (JSON + Geschwister-Provenienz + Roh-CSV). Da
 | B1 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 12 | 440.0 | 440.0 | 398.8 |
 | B2 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 12 | 80.0 | 80.0 | 71.7 |
 | B2 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 12 | 440.0 | 440.0 | 398.8 |
+
+### Watt-Zeitreihe (1-Hz, t_rel_s / W)
+
+| Variante | GPU | t_rel_s | Leistung W |
+|---|---|---:|---:|
+| A1 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 0.0 | 40.0 |
+| A1 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 1.0 | 50.0 |
+| A1 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 2.0 | 60.0 |
+| A1 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 3.0 | 70.0 |
+| A1 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 4.0 | 80.0 |
+| A1 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 5.0 | 80.0 |
+| A1 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 6.0 | 80.0 |
+| A1 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 7.0 | 80.0 |
+| A1 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 8.0 | 80.0 |
+| A1 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 9.0 | 80.0 |
+| A1 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 10.0 | 80.0 |
+| A1 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 11.0 | 80.0 |
+| A1 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 0.0 | 220.0 |
+| A1 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 1.0 | 265.0 |
+| A1 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 2.0 | 310.0 |
+| A1 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 3.0 | 355.0 |
+| A1 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 4.0 | 400.0 |
+| A1 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 5.0 | 400.0 |
+| A1 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 6.0 | 400.0 |
+| A1 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 7.0 | 400.0 |
+| A1 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 8.0 | 400.0 |
+| A1 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 9.0 | 400.0 |
+| A1 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 10.0 | 400.0 |
+| A1 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 11.0 | 400.0 |
+| A2 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 0.0 | 40.0 |
+| A2 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 1.0 | 50.0 |
+| A2 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 2.0 | 60.0 |
+| A2 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 3.0 | 70.0 |
+| A2 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 4.0 | 80.0 |
+| A2 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 5.0 | 80.0 |
+| A2 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 6.0 | 80.0 |
+| A2 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 7.0 | 80.0 |
+| A2 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 8.0 | 80.0 |
+| A2 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 9.0 | 80.0 |
+| A2 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 10.0 | 80.0 |
+| A2 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 11.0 | 80.0 |
+| A2 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 0.0 | 220.0 |
+| A2 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 1.0 | 265.0 |
+| A2 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 2.0 | 310.0 |
+| A2 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 3.0 | 355.0 |
+| A2 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 4.0 | 400.0 |
+| A2 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 5.0 | 400.0 |
+| A2 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 6.0 | 400.0 |
+| A2 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 7.0 | 400.0 |
+| A2 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 8.0 | 400.0 |
+| A2 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 9.0 | 400.0 |
+| A2 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 10.0 | 400.0 |
+| A2 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 11.0 | 400.0 |
+| B1 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 0.0 | 40.0 |
+| B1 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 1.0 | 50.0 |
+| B1 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 2.0 | 60.0 |
+| B1 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 3.0 | 70.0 |
+| B1 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 4.0 | 80.0 |
+| B1 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 5.0 | 80.0 |
+| B1 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 6.0 | 80.0 |
+| B1 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 7.0 | 80.0 |
+| B1 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 8.0 | 80.0 |
+| B1 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 9.0 | 80.0 |
+| B1 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 10.0 | 80.0 |
+| B1 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 11.0 | 80.0 |
+| B1 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 0.0 | 242.0 |
+| B1 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 1.0 | 291.5 |
+| B1 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 2.0 | 341.0 |
+| B1 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 3.0 | 390.5 |
+| B1 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 4.0 | 440.0 |
+| B1 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 5.0 | 440.0 |
+| B1 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 6.0 | 440.0 |
+| B1 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 7.0 | 440.0 |
+| B1 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 8.0 | 440.0 |
+| B1 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 9.0 | 440.0 |
+| B1 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 10.0 | 440.0 |
+| B1 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 11.0 | 440.0 |
+| B2 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 0.0 | 40.0 |
+| B2 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 1.0 | 50.0 |
+| B2 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 2.0 | 60.0 |
+| B2 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 3.0 | 70.0 |
+| B2 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 4.0 | 80.0 |
+| B2 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 5.0 | 80.0 |
+| B2 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 6.0 | 80.0 |
+| B2 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 7.0 | 80.0 |
+| B2 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 8.0 | 80.0 |
+| B2 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 9.0 | 80.0 |
+| B2 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 10.0 | 80.0 |
+| B2 | GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b | 11.0 | 80.0 |
+| B2 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 0.0 | 242.0 |
+| B2 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 1.0 | 291.5 |
+| B2 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 2.0 | 341.0 |
+| B2 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 3.0 | 390.5 |
+| B2 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 4.0 | 440.0 |
+| B2 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 5.0 | 440.0 |
+| B2 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 6.0 | 440.0 |
+| B2 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 7.0 | 440.0 |
+| B2 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 8.0 | 440.0 |
+| B2 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 9.0 | 440.0 |
+| B2 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 10.0 | 440.0 |
+| B2 | GPU-780d3589-9811-40ec-db66-93a9146697f3 | 11.0 | 440.0 |
 
 ## Energie/Token je Stufe (J/tok)
 
@@ -100,6 +207,8 @@ Erzeugt aus gespeicherten Rohdaten (JSON + Geschwister-Provenienz + Roh-CSV). Da
 | CPU-Last | loadavg_1m=0.42, loadavg_5m=0.35, loadavg_15m=0.3, logical_cpus=32 |
 | SSD-Typ / Größe | ext4 on ssd (/dev/nvme0n1p2) · ext4 · size not supplied (not in guest meta) |
 | SSD-Leserate | not supplied (not derivable from guest meta) |
+| KV-/Expert-Hit-Rate | not supplied (keine verifizierte Server-Telemetrie; ein Stock-Sample ist keine Demand-Hit-Rate) |
+| KV-/Expert-Residency-Volumen | not supplied (keine Server-KV-/Expert-Volumina im Rohergebnis; kein Client-History-/VRAM-Proxy) |
 | Checkpoint-Pfad | /srv/pack-ext4/qwen4-test/model.basalt |
 | Checkpoint-Größe / Quantisierung | 32.0 GiB (34,359,738,368 B) · quant NVFP4 |
 | Checkpoint-SHA-256 | e8b3afdd3494e4b6230fe15e627bda6fdac972787de7110701f55f3fce307052 |
@@ -123,6 +232,8 @@ Erzeugt aus gespeicherten Rohdaten (JSON + Geschwister-Provenienz + Roh-CSV). Da
 | CPU-Last | loadavg_1m=0.42, loadavg_5m=0.35, loadavg_15m=0.3, logical_cpus=32 |
 | SSD-Typ / Größe | ext4 on ssd (/dev/nvme0n1p2) · ext4 · size not supplied (not in guest meta) |
 | SSD-Leserate | not supplied (not derivable from guest meta) |
+| KV-/Expert-Hit-Rate | not supplied (keine verifizierte Server-Telemetrie; ein Stock-Sample ist keine Demand-Hit-Rate) |
+| KV-/Expert-Residency-Volumen | not supplied (keine Server-KV-/Expert-Volumina im Rohergebnis; kein Client-History-/VRAM-Proxy) |
 | Checkpoint-Pfad | /srv/pack-ext4/qwen4-test/model.basalt |
 | Checkpoint-Größe / Quantisierung | 32.0 GiB (34,359,738,368 B) · quant NVFP4 |
 | Checkpoint-SHA-256 | e8b3afdd3494e4b6230fe15e627bda6fdac972787de7110701f55f3fce307052 |
@@ -146,6 +257,8 @@ Erzeugt aus gespeicherten Rohdaten (JSON + Geschwister-Provenienz + Roh-CSV). Da
 | CPU-Last | loadavg_1m=0.42, loadavg_5m=0.35, loadavg_15m=0.3, logical_cpus=32 |
 | SSD-Typ / Größe | ext4 on ssd (/dev/nvme0n1p2) · ext4 · size not supplied (not in guest meta) |
 | SSD-Leserate | not supplied (not derivable from guest meta) |
+| KV-/Expert-Hit-Rate | not supplied (keine verifizierte Server-Telemetrie; ein Stock-Sample ist keine Demand-Hit-Rate) |
+| KV-/Expert-Residency-Volumen | not supplied (keine Server-KV-/Expert-Volumina im Rohergebnis; kein Client-History-/VRAM-Proxy) |
 | Checkpoint-Pfad | /srv/pack-ext4/qwen4-test/model.basalt |
 | Checkpoint-Größe / Quantisierung | 32.0 GiB (34,359,738,368 B) · quant NVFP4 |
 | Checkpoint-SHA-256 | e8b3afdd3494e4b6230fe15e627bda6fdac972787de7110701f55f3fce307052 |
@@ -169,6 +282,8 @@ Erzeugt aus gespeicherten Rohdaten (JSON + Geschwister-Provenienz + Roh-CSV). Da
 | CPU-Last | loadavg_1m=0.42, loadavg_5m=0.35, loadavg_15m=0.3, logical_cpus=32 |
 | SSD-Typ / Größe | ext4 on ssd (/dev/nvme0n1p2) · ext4 · size not supplied (not in guest meta) |
 | SSD-Leserate | not supplied (not derivable from guest meta) |
+| KV-/Expert-Hit-Rate | not supplied (keine verifizierte Server-Telemetrie; ein Stock-Sample ist keine Demand-Hit-Rate) |
+| KV-/Expert-Residency-Volumen | not supplied (keine Server-KV-/Expert-Volumina im Rohergebnis; kein Client-History-/VRAM-Proxy) |
 | Checkpoint-Pfad | /srv/pack-ext4/qwen4-test/model.basalt |
 | Checkpoint-Größe / Quantisierung | 32.0 GiB (34,359,738,368 B) · quant NVFP4 |
 | Checkpoint-SHA-256 | e8b3afdd3494e4b6230fe15e627bda6fdac972787de7110701f55f3fce307052 |

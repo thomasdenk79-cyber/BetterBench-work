@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>BetterBench — A1</title>
+<title>BetterBench Laufbericht — A1</title>
 <style>
   :root {
     color-scheme:light;
@@ -167,7 +167,8 @@
   th, td { padding:7px 12px 7px 0; text-align:right; white-space:normal;
            overflow-wrap:anywhere; vertical-align:middle; }
   td.num, th.num { white-space:nowrap; overflow-wrap:normal; }
-  th:first-child, td:first-child { text-align:left; }
+  th:first-child, td:first-child { text-align:left; position:sticky; left:0;
+                                   z-index:1; background:var(--surface); }
   .file-size { white-space:nowrap; }
   .data-status { font-size:12px; color:var(--muted); margin:2px 0 6px; }
   .data-status.synth { color:var(--s1); font-weight:600; }
@@ -193,7 +194,8 @@
                        padding:2px 0 6px; position:sticky; left:0; }
   }
   @media (max-width: 899px) {
-    th, td { white-space:nowrap; }
+    /* Only numeric cells stay nowrap; text cells wrap so mobile tables do not
+       grow to multi-screen widths. Sticky first column stays visible. */
     td:first-child, th:first-child { position:sticky; left:0; z-index:1;
                                      background:var(--surface); }
   }
@@ -203,6 +205,8 @@
   .b4 h2 { font:600 19px/1.3 var(--display); margin:0 0 8px; }
   .b4 h3 { font:600 15px/1.3 var(--sans); margin:12px 0 6px; }
   .b4 .finding { margin:6px 0 10px; }
+  .decision-context { font-size:12px; line-height:1.4; color:var(--ink-2); margin:2px 0 6px; }
+  .b4 table.kv td:first-child, .b4 table.kv th:first-child { min-width:110px; }
   .b4-kpis { display:flex; flex-wrap:wrap; gap:10px; margin:10px 0 12px; }
   .b4-kpi { flex:1 1 190px; min-width:0; border:1px solid var(--border);
             border-radius:10px; padding:11px 13px; background:var(--surface-2); }
@@ -236,10 +240,17 @@
     .finding { margin:8px 0 2px; font-size:13px; line-height:1.4; }
     .b4 { padding:10px; }
     .b4 h2 { font-size:17px; margin:0 0 4px; }
-    .b4-kpis { gap:6px; margin:6px 0 8px; }
-    .b4-kpi { padding:7px 9px; }
-    .b4-kpi strong { font-size:17px; }
-    .b4-chart-card { padding:8px; margin:6px 0 8px; }
+    .decision-context { font-size:10px; line-height:1.3; margin:2px 0 4px; }
+    .b4-kpis { display:grid; grid-template-columns:repeat(3,minmax(0,1fr));
+               gap:5px; margin:6px 0 8px; }
+    .b4-kpi { padding:5px 6px; }
+    .b4-kpi .k { font-size:10px; }
+    .b4-kpi strong { font-size:14px; }
+    .b4-kpi small { font-size:9px; }
+    .b4-chart-card { padding:6px; margin:4px 0 6px; }
+    .b4-chart .tick { font-size:20px; }
+    .b4-chart .axtitle { font-size:18px; }
+    .b4-chart .lab { font-size:18px; }
     .tile { padding:10px; }
     .tile .val { font-size:22px; }
     figure { padding:12px 10px 10px; }
@@ -268,7 +279,7 @@
           <svg viewBox="0 0 32 24" aria-hidden="true"><path d="M0 21 4 11H10L6 21ZM9 21 15 6H21L15 21ZM18 21 26 1H32L24 21Z"/></svg>
           BetterBench <small>v26.12.3.0</small>
         </div>
-        <div class="origin"><span>Run from · hp</span><span class="file-size">Dateigröße: 214,053 B</span><span class="date">31 Dec 2026 · 13:00</span></div>
+        <div class="origin"><span>Lauf von · hp</span><span class="file-size">Dateigröße: 215,872 B</span><span class="date">31 Dec 2026 · 13:00</span></div>
         <button hidden id="theme" type="button" aria-label="Switch to light mode">
           <svg aria-hidden="true" viewBox="0 0 24 24">
             <g class="sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></g>
@@ -276,11 +287,11 @@
           </svg>
         </button>
       </div>
-      <h1>A1</h1>
-    <div class="runbar"><span class="chip"><span class="swatch" style="background:var(--s1)"></span>Datenstatus: synthetisch / kein Hardwarelauf</span><span class="chip"><code>http://127.0.0.1:18099/v1</code></span><span class="chip">corpus v1.0</span><span class="chip">3 passes/cat</span><span class="chip">greedy</span><span class="chip">corpus prefix cache: cold (nonce)</span><span class="chip">prefill: intended cold (fresh nonce per pass)</span><span class="chip">comment: repo:BetterBench branch:bench/bba-smartrun commit:b8f8682 patch:PR-5134</span></div>
-    <p class="finding">Total throughput peaked at <strong>369.6 tok/s</strong> with <strong>8</strong> concurrent requests.</p>
+      <h1>BetterBench Laufbericht — A1</h1>
+    <div class="runbar"><span class="chip"><span class="swatch" style="background:var(--s1)"></span>Datenstatus: synthetisch / kein Hardwarelauf</span><span class="chip"><code>http://127.0.0.1:18099/v1</code></span><span class="chip">Korpus v1.0</span><span class="chip">3 Durchläufe/Kat.</span><span class="chip">greedy</span><span class="chip">Korpus-Prefix-Cache: kalt (Nonce)</span><span class="chip">Prefill: beabsichtigt kalt (frische Nonce je Pass)</span><span class="chip">comment: repo:BetterBench branch:bench/bba-smartrun commit:b8f8682 patch:PR-5134</span></div>
+    
   </header>
-<section class="b4 b4-overview"><h2>Überblick: was wurde gemessen</h2><p class="data-status synth"><strong>Datenstatus:</strong> synthetisch / kein Hardwarelauf</p><p class="finding b4-verdict">Prefill 4,200.0 tok/s · Decode 199.5 tok/s · Energie 2.4200 J/tok — Einschränkung: Datenstatus: synthetisch / kein Hardwarelauf (Fixture-Daten)</p><div class="b4-kpis"><div class="b4-kpi"><span class="k">Prefill tok/s (Headline)</span><strong>4,200.0</strong><small>prefill median @ 16000</small></div><div class="b4-kpi"><span class="k">Decode tok/s</span><strong>199.5</strong><small>single-stream token-weighted decode</small></div><div class="b4-kpi"><span class="k">Energie / Token</span><strong>2.4200 J/tok</strong><small>sum of stages</small></div></div><figure class="b4-chart-card"><figcaption><span class="t">C1..CX Gesamt-Diagramm (Aggregat tok/s)</span></figcaption><div class="legend"><span><span class="swatch" style="background:var(--s1)"></span>Lauf</span></div><svg class="b4-chart" viewBox="0 0 860 250" width="100%" height="250" role="img" aria-label="Parallelität Cx (C1..CX) gegen Aggregat tok/s"><line class="gridline" x1="62" x2="844" y1="208.0" y2="208.0"/><text class="tick" x="56" y="212.0" text-anchor="end">62</text><line class="gridline" x1="62" x2="844" y1="163.0" y2="163.0"/><text class="tick" x="56" y="167.0" text-anchor="end">145</text><line class="gridline" x1="62" x2="844" y1="118.0" y2="118.0"/><text class="tick" x="56" y="122.0" text-anchor="end">227</text><line class="gridline" x1="62" x2="844" y1="73.0" y2="73.0"/><text class="tick" x="56" y="77.0" text-anchor="end">310</text><line class="gridline" x1="62" x2="844" y1="28.0" y2="28.0"/><text class="tick" x="56" y="32.0" text-anchor="end">392</text><text class="tick" x="62.0" y="225" text-anchor="middle">C1</text><text class="tick" x="173.7" y="225" text-anchor="middle">C2</text><text class="tick" x="397.1" y="225" text-anchor="middle">C4</text><text class="tick" x="844.0" y="225" text-anchor="middle">C8</text><text class="axtitle" x="844" y="244" text-anchor="end">Parallelität Cx (C1..CX)</text><text class="axtitle" x="62" y="14">Aggregat tok/s</text><polyline fill="none" stroke="var(--s1)" stroke-width="2" points="62.0,195.6 173.7,159.2 397.1,105.6 844.0,40.4"/><circle cx="62.0" cy="195.6" r="3" fill="var(--s1)"/><circle cx="173.7" cy="159.2" r="3" fill="var(--s1)"/><circle cx="397.1" cy="105.6" r="3" fill="var(--s1)"/><circle cx="844.0" cy="40.4" r="3" fill="var(--s1)"/></svg></figure><div class="tscroll"><table class="kv"><caption>Messgegenstand</caption><thead><tr><th>Feld</th><th>Wert</th></tr></thead><tbody><tr><td>Modell</td><td>A1</td></tr><tr><td>GPU</td><td>NVIDIA RTX PRO 6000 Blackwell Workstation Edition · NVIDIA RTX 3500 Ada Generation Laptop GPU</td></tr><tr><td>Checkpoint</td><td>/srv/pack-ext4/qwen4-test/model.basalt · SHA e8b3afdd3494e4b6230fe15e627bda6fdac972787de7110701f55f3fce307052</td></tr><tr><td>Engine</td><td>binary_path=/srv/llm-tools/basalt-qwen4-ada/bin/basalt · binary_version=v0.12.0 (a6767556a3da) · build_commit=a6767556a3da886d63cc9bfe3f8f0f07e57dd751 · SHA d087ee01b82e7401c2395cd1df32add66d5318daa4a641138d519d1e9958a4af</td></tr><tr><td>Getestete PR-Patches</td><td>PR-5134 kernel scheduling; PR-5328 parser</td></tr><tr><td>Methode</td><td>client_http_stream (HTTP-Stream, inkl. Netz/Parse) · Tokenisierung: server_usage · Prefix-Cache kalt (Nonce je Lauf)</td></tr><tr><td>Host / Zeit</td><td>p16-ubuntu2604 · 2026-12-31T13:00:00Z</td></tr></tbody></table></div><div class="b4-limits"><h3>Wichtigste Einschränkungen / Urteil</h3><ul><li>Datenstatus: synthetisch / kein Hardwarelauf (Fixture-Daten)</li><li>SSD-Leserate nicht geliefert (not supplied)</li><li>1 Pflichtfelder fehlen: SSD-Leserate</li><li>kein Client-System-Sampler im Rohergebnis</li></ul></div></section>
+<section class="b4 b4-overview"><h2>Überblick: was wurde gemessen</h2><p class="data-status synth"><strong>Datenstatus:</strong> synthetisch / kein Hardwarelauf</p><p class="finding b4-verdict">Prefill 4,200.0 tok/s · Decode 199.5 tok/s · Energie 2.4200 J/tok — Einschränkung: Datenstatus: synthetisch / kein Hardwarelauf (Fixture-Daten)</p><p class="decision-context"><strong>Modell:</strong> A1 · <strong>GPU:</strong> NVIDIA RTX PRO 6000 Blackwell Workstation Edition · NVIDIA RTX 3500 Ada Generation Laptop GPU · <strong>Engine/Patch:</strong> binary_path=/srv/llm-tools/basalt-qwen4-ada/bin/basalt · binary_version=v0.12.0 (a6767556a3da) · build_commit=a6767556a3da886d63cc9bfe3f8f0f07e57dd751; PR-5134 kernel scheduling; PR-5328 parser · <strong>Methode:</strong> client_http_stream (HTTP-Stream, inkl. Netz/Parse) · Tokenisierung: server_usage · Prefix-Cache kalt (Nonce je Lauf)</p><div class="b4-kpis"><div class="b4-kpi"><span class="k">Prefill tok/s (Headline)</span><strong>4,200.0</strong><small>prefill median @ 16000</small></div><div class="b4-kpi"><span class="k">Decode tok/s</span><strong>199.5</strong><small>single-stream token-weighted decode</small></div><div class="b4-kpi"><span class="k">Energie / Token</span><strong>2.4200 J/tok</strong><small>sum of stages</small></div></div><figure class="b4-chart-card"><figcaption><span class="t">C1..CX Gesamt-Diagramm (Aggregat tok/s)</span></figcaption><div class="legend"><span><span class="swatch" style="background:var(--s1)"></span>Lauf</span></div><svg class="b4-chart" viewBox="0 0 860 190" width="100%" height="190" role="img" aria-label="Parallelität Cx (C1..CX) gegen Aggregat tok/s"><line class="gridline" x1="62" x2="844" y1="148.0" y2="148.0"/><text class="tick" x="56" y="152.0" text-anchor="end">62</text><line class="gridline" x1="62" x2="844" y1="111.3" y2="111.3"/><text class="tick" x="56" y="115.3" text-anchor="end">172</text><line class="gridline" x1="62" x2="844" y1="74.7" y2="74.7"/><text class="tick" x="56" y="78.7" text-anchor="end">282</text><line class="gridline" x1="62" x2="844" y1="38.0" y2="38.0"/><text class="tick" x="56" y="42.0" text-anchor="end">392</text><text class="tick" x="62.0" y="165" text-anchor="middle">C1</text><text class="tick" x="173.7" y="165" text-anchor="middle">C2</text><text class="tick" x="397.1" y="165" text-anchor="middle">C4</text><text class="tick" x="844.0" y="165" text-anchor="middle">C8</text><text class="axtitle" x="844" y="184" text-anchor="end">Parallelität Cx (C1..CX)</text><text class="axtitle" x="62" y="14">Aggregat tok/s</text><polyline fill="none" stroke="var(--s1)" stroke-width="2" points="62.0,140.4 173.7,118.2 397.1,85.4 844.0,45.6"/><circle cx="62.0" cy="140.4" r="3" fill="var(--s1)"/><circle cx="173.7" cy="118.2" r="3" fill="var(--s1)"/><circle cx="397.1" cy="85.4" r="3" fill="var(--s1)"/><circle cx="844.0" cy="45.6" r="3" fill="var(--s1)"/></svg></figure><div class="tscroll"><table><caption>C1..CX Werte (Aggregat tok/s)</caption><thead><tr><th>Level</th><th>Aggregat tok/s</th></tr></thead><tbody><tr><td>C1</td><td class="num">85.0</td></tr><tr><td>C2</td><td class="num">151.8</td></tr><tr><td>C4</td><td class="num">250.0</td></tr><tr><td>C8</td><td class="num">369.6</td></tr></tbody></table></div><div class="tscroll"><table class="kv"><caption>Messgegenstand</caption><thead><tr><th>Feld</th><th>Wert</th></tr></thead><tbody><tr><td>Modell</td><td>A1</td></tr><tr><td>GPU</td><td>NVIDIA RTX PRO 6000 Blackwell Workstation Edition · NVIDIA RTX 3500 Ada Generation Laptop GPU</td></tr><tr><td>Checkpoint</td><td>/srv/pack-ext4/qwen4-test/model.basalt · SHA e8b3afdd3494e4b6230fe15e627bda6fdac972787de7110701f55f3fce307052</td></tr><tr><td>Engine</td><td>binary_path=/srv/llm-tools/basalt-qwen4-ada/bin/basalt · binary_version=v0.12.0 (a6767556a3da) · build_commit=a6767556a3da886d63cc9bfe3f8f0f07e57dd751 · SHA d087ee01b82e7401c2395cd1df32add66d5318daa4a641138d519d1e9958a4af</td></tr><tr><td>Getestete PR-Patches</td><td>PR-5134 kernel scheduling; PR-5328 parser</td></tr><tr><td>Methode</td><td>client_http_stream (HTTP-Stream, inkl. Netz/Parse) · Tokenisierung: server_usage · Prefix-Cache kalt (Nonce je Lauf)</td></tr><tr><td>Host / Zeit</td><td>p16-ubuntu2604 · 2026-12-31T13:00:00Z</td></tr></tbody></table></div><div class="b4-limits"><h3>Wichtigste Einschränkungen / Urteil</h3><ul><li>Datenstatus: synthetisch / kein Hardwarelauf (Fixture-Daten)</li><li>SSD-Leserate nicht geliefert (not supplied)</li><li>3 Pflichtfelder fehlen: SSD-Leserate, KV-/Expert-Hit-Rate, KV-/Expert-Residency-Volumen</li><li>kein Client-System-Sampler im Rohergebnis</li></ul></div></section>
   <section class="tiles">
       <div class="tile">
         <span class="label">Combined decode</span>
@@ -370,6 +381,8 @@
 <tr><td>CPU-Last</td><td>loadavg_1m=0.42, loadavg_5m=0.35, loadavg_15m=0.3, logical_cpus=32</td></tr>
 <tr><td>SSD-Typ / Größe</td><td>ext4 on ssd (/dev/nvme0n1p2) · ext4 · size not supplied (not in guest meta)</td></tr>
 <tr><td>SSD-Leserate</td><td class="missing">not supplied (not derivable from guest meta)</td></tr>
+<tr><td>KV-/Expert-Hit-Rate</td><td class="missing">not supplied (keine verifizierte Server-Telemetrie; ein Stock-Sample ist keine Demand-Hit-Rate)</td></tr>
+<tr><td>KV-/Expert-Residency-Volumen</td><td class="missing">not supplied (keine Server-KV-/Expert-Volumina im Rohergebnis; kein Client-History-/VRAM-Proxy)</td></tr>
 <tr><td>Checkpoint-Pfad</td><td>/srv/pack-ext4/qwen4-test/model.basalt</td></tr>
 <tr><td>Checkpoint-Größe / Quantisierung</td><td>32.0 GiB (34,359,738,368 B) · quant NVFP4</td></tr>
 <tr><td>Checkpoint-SHA-256</td><td>e8b3afdd3494e4b6230fe15e627bda6fdac972787de7110701f55f3fce307052</td></tr>
