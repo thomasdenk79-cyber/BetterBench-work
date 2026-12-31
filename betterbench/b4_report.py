@@ -793,6 +793,46 @@ def render_run_overview_md(model: dict) -> str:
     return "\n".join(out)
 
 
+def _power_series_rows_from_power(pm: dict, label: str) -> list[tuple]:
+    rows = []
+    if not isinstance(pm, dict) or not pm.get("available"):
+        return rows
+    for key, g in (pm.get("gpus") or {}).items():
+        for sample in g.get("samples") or []:
+            t = _num(sample.get("t_rel_s"))
+            w = _num(sample.get("power_w"))
+            if t is not None and w is not None:
+                rows.append((label, key, t, w))
+    return rows
+
+
+def _power_series_table_html(rows: list[tuple]) -> str:
+    if rows:
+        ts_rows = "".join(
+            f"<tr><td>{_esc(lbl)}</td><td>{_esc(gpu)}</td>"
+            f"<td class=\"num\">{t:.1f}</td>"
+            f"<td class=\"num\">{w:.1f}</td></tr>"
+            for lbl, gpu, t, w in rows)
+        return ('<div class="tscroll"><table><caption>Watt-Zeitreihe '
+                '(1-Hz, t_rel_s / W)</caption><thead><tr><th>Variante</th>'
+                '<th>GPU</th><th>t_rel_s</th><th>Leistung W</th></tr></thead>'
+                '<tbody>' + ts_rows + "</tbody></table></div>")
+    return f'<p class="note">Watt-Zeitreihe: {MISSING}.</p>'
+
+
+def _power_series_table_md(rows: list[tuple]) -> str:
+    out = ["### Watt-Zeitreihe (1-Hz, t_rel_s / W)", ""]
+    if rows:
+        out += ["| Variante | GPU | t_rel_s | Leistung W |",
+                "|---|---|---:|---:|"]
+        for label, gpu, t, w in rows:
+            out.append(f"| {label} | {gpu} | {t:.1f} | {w:.1f} |")
+    else:
+        out.append(f"Keine Watt-Zeitreihe ({MISSING}).")
+    out.append("")
+    return "\n".join(out)
+
+
 def render_run_b4_html(results: dict, provenance: dict | None = None) -> str:
     """Combined owner-fields + power/energy HTML section (details area)."""
     model = build_run_b4(results, provenance)
@@ -814,6 +854,9 @@ def render_run_b4_html(results: dict, provenance: dict | None = None) -> str:
     else:
         parts.append(f'<p class="note">Wattkurve: {MISSING} '
                      f'({_esc(pm.get("reason") or "kein Power-Log geliefert")}).</p>')
+    single_label = str((model.get("overview") or {}).get("model") or "Lauf")
+    parts.append(_power_series_table_html(
+        _power_series_rows_from_power(pm, single_label)))
     parts.append(energy_table_html(model))
     parts.append("</section>")
     return "\n".join(parts)
@@ -832,6 +875,9 @@ def render_run_b4_markdown(results: dict, provenance: dict | None = None) -> str
                     f"{g['mean_w']:.1f} W\n")
     else:
         out += f"- Wattkurve: {MISSING} ({pm.get('reason')})\n"
+    single_label = str((model.get("overview") or {}).get("model") or "Lauf")
+    out += "\n" + _power_series_table_md(
+        _power_series_rows_from_power(pm, single_label))
     out += "\n" + energy_table_md(model)
     return out
 

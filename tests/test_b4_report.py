@@ -495,3 +495,35 @@ def test_sol_pareto_single_metric_never_mixes_prefill_and_decode(tmp_path):
     assert model2["pareto_missing"] == []
     assert all(p["x"] is not None and p["speed_kind"] == "decode tok/s"
                for p in model2["pareto"])
+
+
+def test_single_md_and_html_include_watt_timeseries_before_energy():
+    csv_text, base = _dual_gpu_csv()
+    series = power.parse_power_csv(csv_text)
+    energy = power.energy_windows(series, {
+        "1k": {"start": base, "end": base + 7, "tokens": 100,
+               "token_basis": "completion_tokens"}})
+    results = _simple_results()
+    results["env"]["model"] = "A1"
+    results["power_series"] = series
+    results["power_energy"] = {"available": True, "stages": energy,
+                               "total": energy["1k"]}
+    md = render_markdown(results)
+    html = render_html(results)
+    assert "### Watt-Zeitreihe (1-Hz, t_rel_s / W)" in md
+    assert "Watt-Zeitreihe (1-Hz, t_rel_s / W)" in html
+    assert "| Variante | GPU | t_rel_s | Leistung W |" in md
+    assert "| A1 | GPU-A | 0.0 | 400.0 |" in md
+    assert "| A1 | GPU-B | 7.0 | 80.0 |" in md
+    assert "<td>A1</td><td>GPU-A</td>" in html
+    assert '<td class="num">400.0</td>' in html
+    # HTML and MD keep the same power order: summary/chart -> time series ->
+    # energy per stage.
+    md_ts = md.index("### Watt-Zeitreihe")
+    md_en = md.index("| Stufe | Energie (J) | Tokens | Energie/Token (J) |")
+    assert md_ts < md_en
+    html_ts = html.index("Watt-Zeitreihe (1-Hz, t_rel_s / W)")
+    html_en = html.index("Energie je Stufe (Trapez-Integration")
+    assert html_ts < html_en
+    assert "Leistung, Wattkurve und Energie" in md
+    assert "Leistung, Wattkurve und Energie" in html
