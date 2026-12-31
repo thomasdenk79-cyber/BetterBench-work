@@ -43,6 +43,13 @@ DEFAULT_CLOCK_ID = "unix_epoch_ns:client"
 UNIT_TOKENS = "tokens"
 CAPACITY_MISSING_REASON = "engine does not implement kv_ceiling()"
 REPLICA_REASON = "replica cannot speak for whole pool"
+REPLICA_MARKER_ABSENT_REASON = (
+    "replica marker absent: capacity cannot be verified as primary over HTTP")
+EPOCH_DOMAIN = "server_unix_epoch_s"
+T_NS_DOMAIN_NOTE = (
+    "t_ns is in the clock_id domain with measured_gap_ns; epoch/process_start "
+    "are server Unix epoch seconds from /v1/status.started and are a separate "
+    "domain (never subtract t_ns from epoch)")
 SOURCE_JSON = "metrics-json:/metrics"
 SOURCE_PROM = "prometheus:/metrics?format=prometheus"
 SOURCE_HEALTH = "health:/health"
@@ -77,17 +84,41 @@ def _bool_or_none(value: Any) -> bool | None:
     return value if isinstance(value, bool) else None
 
 
-def _replica_flag(doc: Any) -> bool:
-    """Explicit replica/pool markers only; never guessed from slot counts."""
+def _replica_marker(doc: Any) -> bool | None:
+    """Explicit replica/pool marker: True/False when present, None when absent.
+
+    Never guessed from slot counts; an absent marker is reported honestly as
+    ``replica_marker="absent"`` and capacity is not silently trusted.
+    """
     if not isinstance(doc, dict):
-        return False
+        return None
     for key in ("replica", "replica_pool", "replica_service"):
-        if doc.get(key) is True:
-            return True
-    reps = doc.get("replicas")
-    if isinstance(reps, list) and len(reps) > 1:
-        return True
-    return False
+        if key in doc and isinstance(doc.get(key), bool):
+            return bool(doc[key])
+    if "replicas" in doc and isinstance(doc.get("replicas"), list):
+        return len(doc["replicas"]) > 1
+    return None
+
+
+def _replica_flag(doc: Any) -> bool:
+    return _replica_marker(doc) is True
+
+
+def _first_bool_marker(*markers: bool | None) -> bool | None:
+    """True if any explicit marker says replica, False if any says not, else None."""
+    known = [m for m in markers if isinstance(m, bool)]
+    if not known:
+        return None
+    return True if any(known) else False
+
+
+def _time_domain(clock_id: str | None) -> str:
+    cid = (clock_id or "").lower()
+    if "monotonic" in cid:
+        return "monotonic"
+    if "unix" in cid or "epoch" in cid:
+        return "unix_epoch"
+    return "custom"
 
 
 def _server_id_from(doc: Any) -> str | None:
@@ -315,8 +346,12 @@ def parse_metrics_json(doc: dict) -> dict:
         "model": engine.get("model") or doc.get("model"),
         "state": (live.get("state")
                   if isinstance(live.get("state"), str) else None),
-        "replica": (_replica_flag(doc) or _replica_flag(live)
-                    or _replica_flag(engine)),
+        "replica": (_replica_marker(doc) is True
+                    or _replica_marker(live) is True
+                    or _replica_marker(engine) is True),
+        "replica_marker": _first_bool_marker(
+            _replica_marker(doc), _replica_marker(live),
+            _replica_marker(engine)),
         "max_context": _first_number(engine.get("max_context"),
                                      doc.get("max_context")),
         "kv_used_tokens": used,
@@ -465,6 +500,7 @@ def parse_prometheus_text(text: str, *, model: str | None = None) -> dict:
         "model": detected_model,
         "state": None,
         "replica": False,
+        "replica_marker": None,
         "max_context": None,
         "kv_used_tokens": used,
         "kv_capacity_tokens": capacity,
@@ -495,7 +531,8 @@ def parse_health(doc: dict) -> dict:
         "loaded": _bool_or_none(doc.get("loaded")),
         "loading": _bool_or_none(doc.get("loading")),
         "asleep": _bool_or_none(doc.get("asleep")),
-        "replica": _replica_flag(doc),
+        "replica": _replica_marker(doc) is True,
+        "replica_marker": _replica_marker(doc),
         "server_id": _server_id_from(doc),
         "context_limited": ctx if isinstance(ctx, bool) else None,
     }
@@ -517,7 +554,8 @@ def parse_v1_status(doc: dict) -> dict:
         "loaded": _bool_or_none(doc.get("loaded")),
         "loading": _bool_or_none(doc.get("loading")),
         "asleep": _bool_or_none(doc.get("asleep")),
-        "replica": _replica_flag(doc),
+        "replica": _replica_marker(doc) is True,
+        "replica_marker": _replica_marker(doc),
         "server_id": _server_id_from(doc),
         "process_start": process_start,
         "started": started,
@@ -635,11 +673,17 @@ def normalize_sample(metrics: dict | None, *, t_ns: int, model: str | None = Non
             "t_ns": int(t_ns), "source": source, "unit": unit, "scope": scope,
             "interval_ns": interval_ns, "provider_version": PROVIDER_VERSION,
             "clock_id": clock_id,
+            "t_ns_domain": _time_domain(clock_id),
+            "interval_ns_kind": "configured",
+            "measured_gap_ns": None,
             "server_id": server_id,
             "server_id_source": server_id_source,
             "server_id_reason": server_id_reason,
             "epoch": epoch, "process_start": process_start,
             "epoch_reason": epoch_reason,
+            "epoch_domain": EPOCH_DOMAIN,
+            "replica_marker": "unknown",
+            "capacity_trust": None,
             "status": "unknown", "validity": "unknown", "reason": reason,
             "available": False, "endpoint_error": error,
             "stale": False, "stale_age_s": None, "stale_reason": None,
@@ -672,9 +716,28 @@ def normalize_sample(metrics: dict | None, *, t_ns: int, model: str | None = Non
         if raw_elastic is not None:
             elastic_source = SOURCE_STATUS
 
-    replica = (bool(metrics.get("replica"))
-               or bool(isinstance(health, dict) and health.get("replica"))
-               or bool(isinstance(status, dict) and status.get("replica")))
+    def _marker_of(doc: Any) -> bool | None:
+        # Parsed probe docs carry replica_marker explicitly (None when the
+        # HTTP source had no marker); only raw dicts fall back to scanning.
+        if not isinstance(doc, dict):
+            return None
+        if "replica_marker" in doc:
+            val = doc.get("replica_marker")
+            return val if isinstance(val, bool) else None
+        return _replica_marker(doc)
+
+    marker_values = [
+        _marker_of(metrics),
+        _marker_of(health),
+        _marker_of(status),
+    ]
+    marker_bool = _first_bool_marker(*marker_values)
+    if marker_bool is True:
+        replica, replica_marker = True, "present_true"
+    elif marker_bool is False:
+        replica, replica_marker = False, "present_false"
+    else:
+        replica, replica_marker = False, "absent"
     engine_state = _engine_state(metrics, health, status)
     gated_reason = _state_gate_reason(engine_state)
 
@@ -699,15 +762,39 @@ def normalize_sample(metrics: dict | None, *, t_ns: int, model: str | None = Non
 
     reported_capacity = None
     reported_elastic = None
+    capacity_trust = None
     if gated_reason:
         used_eff, cap_eff, elastic_eff, ctx_eff = None, None, None, None
         used_reason = cap_reason = elastic_reason = ctx_reason = gated_reason
+        capacity_trust = f"state_gated:{engine_state}"
     elif replica:
         used_eff = used_raw
         cap_eff, elastic_eff, ctx_eff = None, None, None
         used_reason = None
         cap_reason = elastic_reason = ctx_reason = REPLICA_REASON
+        capacity_trust = "replica_pool_unknown"
+        if raw_capacity is not None:
+            reported_capacity = raw_capacity
+        if raw_elastic is not None:
+            reported_elastic = raw_elastic
+    elif replica_marker == "absent" and (
+            raw_capacity is not None or raw_elastic is not None):
+        # No HTTP replica marker: do not silently trust capacity as a primary
+        # pool reading.  Keep the reported numbers as reported_* evidence and
+        # return unknown + explicit reason (no free derivation).
+        used_eff = used_raw
+        used_reason = None
+        cap_eff, elastic_eff, ctx_eff = None, None, None
+        cap_reason = elastic_reason = ctx_reason = REPLICA_MARKER_ABSENT_REASON
+        capacity_trust = "marker_absent_unknown"
+        if raw_capacity is not None:
+            reported_capacity = raw_capacity
+        if raw_elastic is not None:
+            reported_elastic = raw_elastic
     else:
+        capacity_trust = ("verified_primary_marker"
+                          if replica_marker == "present_false"
+                          else "marker_absent_unknown")
         used_eff = used_raw
         used_reason = (None if used_eff is not None else
                        f"not emitted in {source} (no used-tokens series/counter)")
@@ -801,6 +888,10 @@ def normalize_sample(metrics: dict | None, *, t_ns: int, model: str | None = Non
     elif replica:
         status_label = "unknown"
         reason = REPLICA_REASON
+    elif (replica_marker == "absent"
+          and (raw_capacity is not None or raw_elastic is not None)):
+        status_label = "unknown"
+        reason = REPLICA_MARKER_ABSENT_REASON
     elif gated_reason:
         status_label = "unknown"
         reason = gated_reason
@@ -817,13 +908,17 @@ def normalize_sample(metrics: dict | None, *, t_ns: int, model: str | None = Non
 
     sample = {
         "t_ns": int(t_ns), "source": source, "unit": unit, "scope": scope,
-        "interval_ns": interval_ns, "provider_version": PROVIDER_VERSION,
+        "interval_ns": interval_ns, "interval_ns_kind": "configured",
+        "measured_gap_ns": None,
+        "provider_version": PROVIDER_VERSION,
         "clock_id": clock_id,
+        "t_ns_domain": _time_domain(clock_id),
         "server_id": server_id,
         "server_id_source": server_id_source,
         "server_id_reason": server_id_reason,
         "epoch": epoch, "process_start": process_start,
         "epoch_reason": epoch_reason,
+        "epoch_domain": EPOCH_DOMAIN,
         "status": status_label, "validity": status_label, "reason": reason,
         "available": True,
         "stale": False, "stale_age_s": None, "stale_reason": None,
@@ -831,6 +926,8 @@ def normalize_sample(metrics: dict | None, *, t_ns: int, model: str | None = Non
         "engine_state": engine_state,
         "engine_state_reason": gated_reason,
         "replica": replica,
+        "replica_marker": replica_marker,
+        "capacity_trust": capacity_trust,
         "kv_used_tokens": used_eff,
         "kv_capacity_tokens": cap_eff,
         "reported_kv_capacity_tokens": reported_capacity,
@@ -925,6 +1022,15 @@ class BasaltTelemetryProvider:
             "poll_interval_s": self.poll_interval_s,
             "stale_after_s": self.stale_after_s,
             "clock_id": self.clock_id,
+            "clock_domains": {
+                "t_ns": T_NS_DOMAIN_NOTE,
+                "epoch_process_start": EPOCH_DOMAIN,
+            },
+            "field_notes": {
+                "interval_ns": "configured poll interval echo (interval_ns_kind=configured)",
+                "measured_gap_ns": "measured t_ns difference to previous poll sample in the same clock_id domain",
+                "replica_marker": "present_true | present_false | absent (absent => capacity not trusted as primary)",
+            },
             "expected_unit": self.expected_unit,
             "expected_scope": self.expected_scope,
             "metrics": "/metrics JSON first, /metrics?format=prometheus fallback",
@@ -1067,6 +1173,15 @@ class BasaltTelemetryProvider:
             clock_id=cid, **identity)
         sample["endpoint"] = self.base_url
         with self._lock:
+            prev = self._last_fresh
+            gap_ns = None
+            if (isinstance(prev, dict)
+                    and prev.get("clock_id") == cid
+                    and isinstance(prev.get("t_ns"), int)
+                    and int(t_ns) >= int(prev["t_ns"])):
+                gap_ns = int(t_ns) - int(prev["t_ns"])
+            sample["measured_gap_ns"] = gap_ns
+            sample["interval_ns_kind"] = "configured"
             self._samples.append(sample)
             self._last_fresh = sample
             self._stale_logged_for = None
@@ -1112,6 +1227,9 @@ class BasaltTelemetryProvider:
             "scope": sample["scope"],
             "t_ns": sample["t_ns"],
             "clock_id": sample.get("clock_id"),
+            "t_ns_domain": sample.get("t_ns_domain"),
+            "interval_ns_kind": sample.get("interval_ns_kind"),
+            "measured_gap_ns": sample.get("measured_gap_ns"),
             "server_id": sample.get("server_id"),
             "epoch": sample.get("epoch"),
             "process_start": sample.get("process_start"),
@@ -1133,6 +1251,8 @@ class BasaltTelemetryProvider:
             "elastic_kv_ceiling": sample["elastic_kv_ceiling"],
             "engine_state": sample.get("engine_state"),
             "replica": sample.get("replica"),
+            "replica_marker": sample.get("replica_marker"),
+            "capacity_trust": sample.get("capacity_trust"),
             "stale": stale,
             "stale_reason": sample.get("stale_reason"),
             "stale_age_s": sample.get("stale_age_s"),
@@ -1160,6 +1280,24 @@ class BasaltTelemetryProvider:
                 fresh = self._last_fresh
             if fresh is None:
                 latest = self.poll_once(t_ns, clock_id=cid)
+            elif (clock_id is not None and fresh.get("clock_id") not in (None, cid)):
+                # Never compute age/staleness across clock domains.
+                latest = dict(fresh)
+                reason = (f"clock domain mismatch: cached sample "
+                          f"clock_id={fresh.get('clock_id')!r}, caller "
+                          f"clock_id={cid!r}; age cannot be computed across "
+                          "domains")
+                latest.update({
+                    "t_ns": t_ns, "clock_id": cid,
+                    "t_ns_domain": _time_domain(cid),
+                    "status": "unknown", "validity": "unknown",
+                    "reason": reason, "available": False, "stale": False,
+                    "stale_reason": None, "measured_gap_ns": None})
+                missing = [dict(m) for m in (fresh.get("missing") or [])]
+                for field in ("kv_used_tokens", "kv_capacity_tokens",
+                              "kv_free_tokens"):
+                    _missing(missing, field, reason)
+                latest["missing"] = missing
             else:
                 stale = self._stale_view(fresh, t_ns, cid)
                 if stale is not None:
@@ -1172,6 +1310,7 @@ class BasaltTelemetryProvider:
                     latest = dict(fresh)
                     if clock_id:
                         latest["clock_id"] = clock_id
+                        latest["t_ns_domain"] = _time_domain(clock_id)
         else:
             latest = self.poll_once(t_ns, clock_id=cid)
         return self._provider_payload(latest)
@@ -1224,6 +1363,7 @@ class BasaltTelemetryProvider:
         anomaly_samples: list[int] = []
         stale_samples: list[int] = []
         epochs = set()
+        spacing_gaps: dict[str, list[int]] = {}
         for sample in samples:
             st = sample.get("status") or "unknown"
             status_counts[st] = status_counts.get(st, 0) + 1
@@ -1235,6 +1375,10 @@ class BasaltTelemetryProvider:
                 stale_samples.append(sample.get("t_ns"))
             if isinstance(sample.get("epoch"), int) and not isinstance(sample.get("epoch"), bool):
                 epochs.add(sample["epoch"])
+            gap = sample.get("measured_gap_ns")
+            cid = sample.get("clock_id") or "unknown"
+            if isinstance(gap, (int, float)) and not isinstance(gap, bool) and gap >= 0:
+                spacing_gaps.setdefault(str(cid), []).append(int(gap))
             for entry in sample.get("missing") or []:
                 field = entry.get("field") or "unknown"
                 missing_counts[field] = missing_counts.get(field, 0) + 1
@@ -1261,6 +1405,19 @@ class BasaltTelemetryProvider:
                 "stale_samples": stale_samples,
                 "stale_count": len(stale_samples),
                 "epochs": sorted(epochs),
+                "measured_spacing_by_clock_id": {
+                    cid: {
+                        "count": len(gaps),
+                        "mean_ns": sum(gaps) / len(gaps),
+                        "median_ns": sorted(gaps)[len(gaps) // 2] if len(gaps) % 2
+                        else (sorted(gaps)[len(gaps) // 2 - 1]
+                              + sorted(gaps)[len(gaps) // 2]) / 2.0,
+                        "min_ns": min(gaps),
+                        "max_ns": max(gaps),
+                        "basis": ("measured t_ns differences of consecutive "
+                                  "poll samples in this clock_id domain"),
+                    } for cid, gaps in spacing_gaps.items() if gaps
+                },
                 "probe_count": len(probes),
                 "last_reason": last_reason,
             },

@@ -295,7 +295,8 @@ def test_stale_sample_is_marked_unknown_and_not_recycled(server):
     t0 = 1_000_000_000_000
     p = server_kv.BasaltTelemetryProvider(
         url, model="mock", timeout_s=2.0, stale_after_s=3.0,
-        poll_interval_s=60.0, clock_ns=lambda: t0)
+        poll_interval_s=60.0, clock_ns=lambda: t0,
+        clock_id="monotonic_ns:test")
     p.start(t0)
     try:
         fresh = p.sample(t0 + 2_000_000_000)
@@ -309,7 +310,7 @@ def test_stale_sample_is_marked_unknown_and_not_recycled(server):
         assert stale["stale_age_s"] == pytest.approx(4.0)
         # the trajectory seam marks the stale sample unknown too
         rec = _Recorder(t0 + 4_000_000_000)
-        rec.clock_id = "monotonic_ns:seam"
+        rec.clock_id = "monotonic_ns:test"
         tele = trajectory._observe_telemetry(p, rec)
         assert tele["status"] == "unknown"
         assert "stale" in tele["reason"] and tele["stale"] is True
@@ -443,7 +444,12 @@ def test_provenance_fields_clock_epoch_and_mock_time_spacing(
     assert s1["server_id_source"] == "v1-status:/v1/status"
     assert s1["epoch"] == 1700000000 and s1["process_start"] == 1700000000
     assert s1["interval_ns"] == 1_000_000_000
+    assert s1["interval_ns_kind"] == "configured"
+    assert s1["t_ns_domain"] == "monotonic"
+    assert s1["epoch_domain"] == server_kv.EPOCH_DOMAIN
     assert s2["t_ns"] - s1["t_ns"] == 1_000_000_000
+    assert s2["measured_gap_ns"] == 1_000_000_000
+    assert p.describe()["clock_domains"]["epoch_process_start"] == "server_unix_epoch_s"
     assert p.describe()["poll_interval_s"] == 1.0
     assert p.describe()["stale_after_s"] == server_kv.DEFAULT_STALE_AFTER_S
 
@@ -506,3 +512,95 @@ def test_cli_trajectory_writes_telemetry_jsonl_with_hash_ref(
     meas = report["measurements"][0]["telemetry"]
     assert meas["status"] == "ok"
     assert meas["kv_used"] == 120 and meas["kv_capacity"] == 200
+
+
+
+def test_explicit_replica_marker_provenance(server):
+    url = _full_mock(server)
+    p = server_kv.BasaltTelemetryProvider(url, model="mock", timeout_s=2.0)
+    s = p.poll_once(now_ns=10_000_000_000)
+    assert s["replica_marker"] == "present_false"
+    assert s["capacity_trust"] == "verified_primary_marker"
+    assert s["kv_capacity_tokens"] == 200
+
+    url_r = _full_mock(server, replica=True)
+    pr = server_kv.BasaltTelemetryProvider(url_r, model="mock", timeout_s=2.0)
+    sr = pr.poll_once(now_ns=10_000_000_000)
+    assert sr["replica_marker"] == "present_true"
+    assert sr["capacity_trust"] == "replica_pool_unknown"
+    assert sr["kv_capacity_tokens"] is None
+
+
+def test_absent_replica_marker_does_not_silently_trust_capacity(server):
+    url = _full_mock(server, omit_replica_marker=True)
+    p = server_kv.BasaltTelemetryProvider(url, model="mock", timeout_s=2.0)
+    s = p.poll_once(now_ns=10_000_000_000)
+    assert s["replica_marker"] == "absent"
+    assert s["capacity_trust"] == "marker_absent_unknown"
+    assert s["status"] == "unknown"
+    assert "replica marker absent" in s["reason"]
+    assert s["kv_capacity_tokens"] is None
+    assert s["reported_kv_capacity_tokens"] == 200
+    assert s["elastic_kv_ceiling"] is None
+    assert s["reported_elastic_kv_ceiling"] == 200
+    assert s["kv_free_tokens"] is None and s["kv_free_derived"] is False
+    assert s["ratio"] is None
+    miss = {m["field"]: m["reason"] for m in s["missing"]}
+    assert "replica marker absent" in miss["kv_capacity_tokens"]
+    assert "replica marker absent" in miss["kv_free_tokens"]
+
+
+def test_background_poller_real_wallclock_spacing(server):
+    """Real wall-clock test (small 0.05 s interval, no injected now_ns)."""
+    url = _full_mock(server)
+    interval_s = 0.05
+    p = server_kv.BasaltTelemetryProvider(
+        url, model="mock", timeout_s=2.0, poll_interval_s=interval_s)
+    started = time.monotonic()
+    p.start()
+    try:
+        deadline = time.monotonic() + 3.0
+        while len(p.export_document()["samples"]) < 4 \
+                and time.monotonic() < deadline:
+            time.sleep(0.01)
+    finally:
+        p.stop()
+    elapsed = time.monotonic() - started
+    doc = p.export_document()
+    samples = doc["samples"]
+    assert len(samples) >= 4
+    gaps = [s["measured_gap_ns"] for s in samples
+            if isinstance(s.get("measured_gap_ns"), int)]
+    assert len(gaps) >= 3
+    assert all(g > 0 for g in gaps)
+    mean_gap_s = sum(gaps) / len(gaps) / 1e9
+    assert 0.02 <= mean_gap_s <= max(0.5, interval_s * 10)
+    assert elapsed >= mean_gap_s
+    assert all(s["interval_ns"] == int(interval_s * 1e9)
+               and s["interval_ns_kind"] == "configured" for s in samples)
+    spacing = doc["summary"]["measured_spacing_by_clock_id"]
+    assert spacing
+    detail = next(iter(spacing.values()))
+    assert detail["count"] == len(gaps)
+    assert detail["mean_ns"] == pytest.approx(sum(gaps) / len(gaps))
+    assert detail["min_ns"] > 0 and detail["max_ns"] >= detail["min_ns"]
+    assert "measured" in detail["basis"]
+
+
+def test_clock_domain_mismatch_is_unknown_not_mixed(server):
+    url = _full_mock(server)
+    t0 = 1_000_000_000_000
+    p = server_kv.BasaltTelemetryProvider(
+        url, model="mock", timeout_s=2.0, poll_interval_s=60.0,
+        clock_ns=lambda: t0, clock_id="unix_epoch_ns:test")
+    p.start(t0)
+    try:
+        fresh = p.sample(t0 + 1_000_000_000)  # same clock domain via provider
+        assert fresh["telemetry_status"] == "ok"
+        mism = p.sample(t0 + 2_000_000_000, clock_id="monotonic_ns:other")
+        assert mism["telemetry_status"] == "unknown"
+        assert "clock domain mismatch" in mism["reason"]
+        assert mism["t_ns_domain"] == "monotonic"
+        assert mism["stale"] is False
+    finally:
+        p.stop(t0 + 2_000_000_000)

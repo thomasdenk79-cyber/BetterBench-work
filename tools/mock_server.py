@@ -66,7 +66,8 @@ def make_handler(ttft_ms: float, itl_ms: float, tokens: int, max_ctx: int = 0, *
                  process_start: int | None = None,
                  engine_loaded: bool | None = None,
                  engine_loading: bool | None = None,
-                 engine_asleep: bool | None = None):
+                 engine_asleep: bool | None = None,
+                 omit_replica_marker: bool = False):
     """Build the request handler.
 
     Beyond the fixed-timing defaults (one token per chunk, which is what the
@@ -116,6 +117,8 @@ def make_handler(ttft_ms: float, itl_ms: float, tokens: int, max_ctx: int = 0, *
                           makes the collector reject pool capacity
       engine_loaded/_loading/_asleep   /health + /v1/status + live.state
                           state flags for asleep/loading/unloaded gating
+      omit_replica_marker omit the explicit replica boolean marker to
+                          simulate a server without the HTTP marker
     """
     seen: list[list[tuple[str, str]]] = []   # past requests, as (role, content)
     created_start = int(time.time())
@@ -187,8 +190,9 @@ def make_handler(ttft_ms: float, itl_ms: float, tokens: int, max_ctx: int = 0, *
                     health["context_limited"] = bool(context_limited)
                 if max_ctx:
                     health["max_context"] = max_ctx
+                if not omit_replica_marker:
+                    health["replica"] = bool(replica)
                 if replica:
-                    health["replica"] = True
                     health["replicas"] = [{"gpu": 0}, {"gpu": 1}]
                 if server_id is not None:
                     health["server_id"] = server_id
@@ -217,8 +221,9 @@ def make_handler(ttft_ms: float, itl_ms: float, tokens: int, max_ctx: int = 0, *
                         "preemptions": preemptions,
                     },
                 }
+                if not omit_replica_marker:
+                    status["replica"] = bool(replica)
                 if replica:
-                    status["replica"] = True
                     status["replicas"] = [{"gpu": 0}, {"gpu": 1}]
                 if server_id is not None:
                     status["server_id"] = server_id
@@ -326,8 +331,9 @@ def make_handler(ttft_ms: float, itl_ms: float, tokens: int, max_ctx: int = 0, *
                                 gpus.append(g)
                             doc = {"service": "basalt", "engine": engine,
                                    "live": live, "hardware": {"gpus": gpus}}
+                            if not omit_replica_marker:
+                                doc["replica"] = bool(replica)
                             if replica:
-                                doc["replica"] = True
                                 doc["replicas"] = [{"gpu": 0}, {"gpu": 1}]
                             if expert_lookups is not None:
                                 doc["expert_lookups"] = expert_lookups
@@ -632,6 +638,7 @@ def main():
     ap.add_argument("--engine-asleep", action="store_true", default=None)
     ap.add_argument("--server-id", default=None)
     ap.add_argument("--process-start", type=int, default=None)
+    ap.add_argument("--omit-replica-marker", action="store_true")
     a = ap.parse_args()
     srv = ThreadingHTTPServer(("127.0.0.1", a.port),
                               make_handler(a.ttft_ms, a.itl_ms, a.tokens,
@@ -658,7 +665,8 @@ def main():
                                            server_id=a.server_id,
                                            process_start=a.process_start,
                                            engine_loading=a.engine_loading,
-                                           engine_asleep=a.engine_asleep))
+                                           engine_asleep=a.engine_asleep,
+                                           omit_replica_marker=a.omit_replica_marker))
     print(f"mock server on http://127.0.0.1:{a.port}  ttft={a.ttft_ms}ms itl={a.itl_ms}ms")
     srv.serve_forever()
 
