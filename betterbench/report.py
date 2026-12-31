@@ -8,6 +8,28 @@ from .client import (MEASUREMENT_SCHEMA_VERSION, classify_chunking,
                      raw_delivery_gaps, validate_measurement_schema)
 from .metrics import (Dist, enough_samples_for_percentile, itl_to_rate_samples,
                       summarize, tpot_ms, tpot_samples)
+from .storage import COMMENT_MISSING_TEXT, comment_missing
+
+
+def comment_header_lines(results: dict) -> list[str]:
+    """Markdown header comment line/warning for v4-run envelopes only.
+
+    Legacy reports without schema_version/run_id/comment stay byte-for-byte
+    unchanged (the golden fixture relies on that).
+    """
+    if not ("comment" in results or results.get("run_id") is not None
+            or results.get("schema_version") == MEASUREMENT_SCHEMA_VERSION):
+        return []
+    comment = results.get("comment")
+    if comment_missing(comment):
+        return [f"- **⚠️ comment**: {COMMENT_MISSING_TEXT}"]
+    return [f"- **comment**: {comment}"]
+
+
+def validate_envelope_schema(results: dict) -> None:
+    """Reject a foreign top-level schema_version; legacy (absent) is accepted."""
+    if isinstance(results, dict) and "schema_version" in results:
+        validate_measurement_schema(results)
 
 
 def run_gaps_ms(r: dict) -> list[float]:
@@ -768,6 +790,8 @@ def _render_native_markdown(results: dict) -> str:
     notes = fp.get("notes") or {}
     if notes:
         L.append("- **notes**: " + "  ·  ".join(f"`{k}={v}`" for k, v in notes.items()))
+    for line in comment_header_lines(results):
+        L.append(line)
     L.append(f"- **hardware**: {fp.get('hardware_source', 'unlabelled')} "
              "(client machine; server hardware only via --note)")
     m = results.get("measurement")
@@ -1101,11 +1125,14 @@ def render_abba_markdown(ab: dict) -> str:
 
 
 def render_ab_markdown(ab: dict) -> str:
+    validate_envelope_schema(ab)
     if ab.get("mode") == "abba" or "blocks" in ab and ab.get("order"):
         return render_abba_markdown(ab)
     L = ["# BetterBench — paired A/B\n"]
     L.append(f"- **A**: `{ab['endpoint_a']}`  vs  **B**: `{ab['endpoint_b']}`  ·  "
              f"model `{ab['model']}`  ·  **{ab['pairs']}** interleaved pairs")
+    for line in comment_header_lines(ab):
+        L.append(line)
     effort = (ab.get("config") or {}).get("reasoning_effort")
     if effort is not None:
         L.append(f"- **requested reasoning effort**: {effort}")
@@ -1187,12 +1214,21 @@ def render_markdown(results: dict, detail: str | None = None,
     rows plus the full-report pointer.
     """
     from .hardening import hardening_present, render_hardening_markdown
+    validate_envelope_schema(results)
     resolved = resolve_detail(results, detail)
     if resolved == "full" and not hardening_present(results):
-        return _render_native_markdown(results)
-    hard = render_hardening_markdown(results, resolved, source_path=source_path)
-    if resolved == "full":
-        # Native report first keeps the historical header at the top for
-        # downstream parsers/tests; the hardening §1–§6 pattern follows it.
-        return _render_native_markdown(results) + "\n\n---\n\n" + hard
-    return hard
+        out = _render_native_markdown(results)
+    else:
+        hard = render_hardening_markdown(results, resolved, source_path=source_path)
+        if resolved == "full":
+            # Native report first keeps the historical header at the top for
+            # downstream parsers/tests; the hardening §1–§6 pattern follows it.
+            out = _render_native_markdown(results) + "\n\n---\n\n" + hard
+        else:
+            out = hard
+    if results.get("status") == "partial":
+        reason = results.get("partial_reason") or "reason not recorded"
+        banner = f"> **⚠️ PARTIAL REPORT** — {reason}\n\n"
+        if not out.startswith(banner):
+            out = banner + out
+    return out

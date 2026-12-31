@@ -33,6 +33,7 @@ from .prefill import prefill_descriptor
 from .runs import allocate_run_dir, betterbench_home, RUNS_SUBDIR
 from .sysmetrics import SystemSampler
 from . import update
+from . import storage
 
 
 # `--quick` preset: a short smoke run, not a publishable measurement.
@@ -98,6 +99,115 @@ def _load(cfg_path, overrides: dict) -> Config:
 
 def _html_path(out: str, html_out: str | None) -> Path:
     return Path(html_out) if html_out else Path(out).with_suffix(".html")
+
+
+def _hash_sources(args, server_meta: dict | None = None) -> tuple[str | None, str | None]:
+    note = dict(getattr(args, "note", None) or [])
+    meta = server_meta if isinstance(server_meta, dict) else {}
+    binary = (getattr(args, "binary_sha256", None) or meta.get("binary_sha256")
+              or note.get("binary_sha256"))
+    pack = (getattr(args, "pack_sha256", None) or meta.get("pack_sha256")
+            or note.get("pack_sha256"))
+    return binary, pack
+
+
+def _power_log_source(args) -> str | None:
+    direct = getattr(args, "power_log", None)
+    if direct:
+        return direct
+    return dict(getattr(args, "note", None) or []).get("power_log")
+
+
+def _open_default_run(args, model: str, endpoint, *,
+                      server_meta: dict | None = None) -> tuple[Path | None, str | None, dict | None]:
+    """Allocate and index a v2 run dir for commands without explicit --out.
+
+    Returns ``(run_dir, run_id, gpu_start_snapshot)``; explicit --out keeps the
+    legacy file contract and returns ``(None, None, None)`` here.
+    """
+    if getattr(args, "out", None):
+        return None, None, None
+    root = storage.results_root()
+    storage.recover_orphans(root)
+    run_dir, run_id = storage.allocate_results_run(
+        model, getattr(args, "name", None), endpoint=endpoint,
+        argv=getattr(args, "_argv", None), comment=getattr(args, "comment", None))
+    binary, pack = _hash_sources(args, server_meta)
+    storage.index_started(
+        root, run_id=run_id, model=model,
+        binary_sha256=binary, pack_sha256=pack,
+        comment=getattr(args, "comment", None), endpoint=endpoint)
+    print(f"output: {run_dir}")
+    return run_dir, run_id, storage.capture_gpu_snapshot()
+
+
+def _write_default_run(run_dir: Path, run_id: str, report: dict, *,
+                       args, model: str, endpoint, markdown: str,
+                       html_text: str | None = None,
+                       server_meta: dict | None = None,
+                       gpu_start: dict | None = None,
+                       gpu_end: dict | None = None,
+                       status: str = "complete",
+                       reason: str | None = None) -> dict:
+    storage.apply_report_metadata(
+        report, run_id=run_id, comment=getattr(args, "comment", None),
+        baseline_ref=getattr(args, "baseline_ref", None))
+    report["status"] = status
+    report["partial_reason"] = reason
+    binary, pack = _hash_sources(args, server_meta)
+    prov = storage.build_provenance(
+        run_id, model=model, endpoint=endpoint,
+        argv=getattr(args, "_argv", None),
+        comment=getattr(args, "comment", None),
+        binary_sha256=binary, pack_sha256=pack,
+        baseline_ref=getattr(args, "baseline_ref", None),
+        server_meta=server_meta, note=dict(getattr(args, "note", None) or []),
+        gpu_snapshot_start=gpu_start, gpu_snapshot_end=gpu_end,
+        results=report, status=status, reason=reason)
+    for issue in storage.validate_provenance(prov):
+        print(f"warning: provenance — {issue}")
+    written = storage.write_run_bundle(
+        run_dir, report=report, markdown=markdown, provenance=prov,
+        html_text=html_text, power_log_source=_power_log_source(args))
+    storage.index_finished(
+        storage.results_root(), run_id=run_id, status=status, reason=reason,
+        model=model, comment=getattr(args, "comment", None),
+        comment_keys=storage.parse_comment_keys(getattr(args, "comment", None)),
+        report_dir=run_id, artifacts=written.get("artifacts"))
+    print(f"\nwrote {run_dir / 'report.json'}")
+    return written
+
+
+def _partial_markdown(report: dict, reason: str) -> str:
+    model = (report.get("env") or {}).get("model", "?")
+    lines = ["# BetterBench report (PARTIAL)", "",
+             f"- **status**: partial — {reason}",
+             f"- **model**: `{model}`"]
+    comment = report.get("comment")
+    if storage.comment_missing(comment):
+        lines.append(f"- **⚠️ comment**: {storage.COMMENT_MISSING_TEXT}")
+    else:
+        lines.append(f"- **comment**: {comment}")
+    return "\n".join(lines) + "\n"
+
+
+def _add_storage_flags(parser, *, has_hash_flags: bool = True) -> None:
+    parser.add_argument("--comment", default=None, metavar="TEXT",
+                        help="free-text comment stored verbatim in provenance, "
+                             "report header and index.jsonl (prefix convention "
+                             "url:/repo:/branch:/commit:/patch: is extracted "
+                             "as comment_keys side fields, never validated)")
+    parser.add_argument("--baseline-ref", default=None, metavar="REF",
+                        help="optional verbatim baseline reference (run id, "
+                             "commit, patch) recorded in provenance")
+    parser.add_argument("--power-log", default=None, metavar="PATH",
+                        help="power log file copied into the run directory raw/ "
+                             "with sha256; without it power-log-ref is unavailable")
+    if has_hash_flags:
+        parser.add_argument("--binary-sha256", default=None,
+                            help="engine binary SHA-256 for provenance (never guessed)")
+        parser.add_argument("--pack-sha256", default=None,
+                            help="model pack SHA-256 for provenance (never guessed)")
 
 
 def _emit_html(results: dict, out: str, html_out: str | None, disabled: bool,
@@ -326,8 +436,14 @@ def cmd_run(args):
     # unwritable $BETTERBENCH_HOME or a full disk was discovered only once the
     # measurement was done and no longer recoverable, and the directory's
     # timestamp recorded when a run finished rather than when it started.
-    out = _resolve_out(args.out, args.model, args.name, "results.json")
-    print(f"output: {out}")
+    run_dir = run_id = gpu_start = None
+    if args.out:
+        out = _resolve_out(args.out, args.model, args.name, "results.json")
+        print(f"output: {out}")
+    else:
+        run_dir, run_id, gpu_start = _open_default_run(
+            args, args.model, args.endpoint, server_meta=server_meta)
+        out = run_dir / "report.json"
 
     # Pre-flight liveness: /models first, origin /health as fallback, so a
     # server behind a gateway that 401s /models is not declared dead. A miss
@@ -345,6 +461,7 @@ def cmd_run(args):
                             enabled=cfg.system_sampling)
     sampler.start()
     cold_samples: dict = {}
+    measure_error: BaseException | None = None
     try:
         if cfg.run_single_stream:
             sampler.set_phase("single_stream")
@@ -368,9 +485,33 @@ def cmd_run(args):
             results["cache"] = asyncio.run(
                 cache_sweep(args.endpoint, args.model, cfg, max_ctx=max_ctx,
                             api_key=api_key))
+    except BaseException as exc:      # partial report is written below
+        measure_error = exc
     finally:
         summary = sampler.stop()
     results["system"] = summary
+    if measure_error is not None:
+        if run_dir is not None:
+            reason = f"{type(measure_error).__name__}: {measure_error}"
+            storage.apply_report_metadata(
+                results, run_id=run_id, comment=args.comment,
+                baseline_ref=args.baseline_ref)
+            results["status"] = "partial"
+            results["partial_reason"] = reason
+            try:
+                md = render_markdown(results, detail=cfg.report_detail)
+            except Exception:
+                md = _partial_markdown(results, reason)
+            gpu_end = storage.capture_gpu_snapshot()
+            try:
+                _write_default_run(
+                    run_dir, run_id, results, args=args, model=args.model,
+                    endpoint=args.endpoint, markdown=md, html_text=None,
+                    server_meta=server_meta, gpu_start=gpu_start,
+                    gpu_end=gpu_end, status="partial", reason=reason)
+            except Exception as write_exc:
+                print(f"warning: partial report write failed: {write_exc}")
+        raise measure_error
 
     # Persist which percentiles are under-sampled, so the report's footnote is
     # a recorded fact rather than a claim recomputed at render time.
@@ -427,6 +568,29 @@ def cmd_run(args):
     for issue in validate_results(results):
         print(f"warning: schema — {issue}")
 
+    if run_dir is not None:
+        storage.apply_report_metadata(
+            results, run_id=run_id, comment=args.comment,
+            baseline_ref=args.baseline_ref)
+        results["status"] = "complete"
+        results["partial_reason"] = None
+        md = render_markdown(results, detail=cfg.report_detail,
+                             source_path=str(run_dir / "report.json"))
+        html_text = (None if args.no_html else
+                     render_html(results, detail=cfg.report_detail,
+                                 source_path=str(run_dir / "report.json")))
+        gpu_end = storage.capture_gpu_snapshot()
+        _write_default_run(
+            run_dir, run_id, results, args=args, model=args.model,
+            endpoint=args.endpoint, markdown=md, html_text=html_text,
+            server_meta=server_meta, gpu_start=gpu_start, gpu_end=gpu_end,
+            status="complete")
+        print(md)
+        return
+
+    storage.apply_report_metadata(
+        results, run_id=None, comment=getattr(args, "comment", None),
+        baseline_ref=getattr(args, "baseline_ref", None))
     _atomic_write(out, json.dumps(results, indent=2))
     print(f"\nwrote {out}")
     print(render_markdown(results, detail=cfg.report_detail,
@@ -477,21 +641,58 @@ def cmd_ab(args):
                       command=getattr(args, "_argv", None),
                       warm_cold=derive_warm_cold(cfg))
     # Settle the destination before measuring — see cmd_run.
-    out = _resolve_out(args.out, args.model, args.name, "ab.json")
-    print(f"output: {out}")
-    update.settle()                      # see cmd_run
-    if getattr(args, "abba", False):
-        max_cycles = int(getattr(args, "abba_max_cycles", 1) or 1)
-        if max_cycles < 1 or max_cycles > 3:
-            raise SystemExit("--abba-max-cycles must be between 1 and 3")
-        ci_width_pct = getattr(args, "abba_ci_width_pct", None)
-        ab = asyncio.run(abba_ab_extended(
-            args.endpoint_a, args.endpoint_b, args.model,
-            corpus, cfg, api_key_a=key_a, api_key_b=key_b,
-            max_cycles=max_cycles, ci_width_pct=ci_width_pct))
+    run_dir = run_id = gpu_start = None
+    if args.out:
+        out = _resolve_out(args.out, args.model, args.name, "ab.json")
+        print(f"output: {out}")
     else:
-        ab = asyncio.run(paired_ab(args.endpoint_a, args.endpoint_b, args.model,
-                                   corpus, cfg, api_key_a=key_a, api_key_b=key_b))
+        run_dir, run_id, gpu_start = _open_default_run(
+            args, args.model, [args.endpoint_a, args.endpoint_b])
+        out = run_dir / "report.json"
+    update.settle()                      # see cmd_run
+    ab: dict = {}
+    measure_error: BaseException | None = None
+    try:
+        if getattr(args, "abba", False):
+            max_cycles = int(getattr(args, "abba_max_cycles", 1) or 1)
+            if max_cycles < 1 or max_cycles > 3:
+                raise SystemExit("--abba-max-cycles must be between 1 and 3")
+            ci_width_pct = getattr(args, "abba_ci_width_pct", None)
+            ab = asyncio.run(abba_ab_extended(
+                args.endpoint_a, args.endpoint_b, args.model,
+                corpus, cfg, api_key_a=key_a, api_key_b=key_b,
+                max_cycles=max_cycles, ci_width_pct=ci_width_pct))
+        else:
+            ab = asyncio.run(paired_ab(args.endpoint_a, args.endpoint_b, args.model,
+                                       corpus, cfg, api_key_a=key_a, api_key_b=key_b))
+    except BaseException as exc:
+        measure_error = exc
+    if measure_error is not None:
+        if run_dir is not None:
+            reason = f"{type(measure_error).__name__}: {measure_error}"
+            ab = {"schema": RESULTS_SCHEMA, "betterbench_version": __version__,
+                  "corpus_version": CORPUS_VERSION, "config": cfg.as_dict(),
+                  "env": env, **ab}
+            storage.apply_report_metadata(
+                ab, run_id=run_id, comment=args.comment,
+                baseline_ref=args.baseline_ref)
+            ab["status"] = "partial"
+            ab["partial_reason"] = reason
+            md = f"# BetterBench — paired A/B (PARTIAL)\n\n- **status**: partial — {reason}\n"
+            if storage.comment_missing(args.comment):
+                md += f"- **⚠️ comment**: {storage.COMMENT_MISSING_TEXT}\n"
+            else:
+                md += f"- **comment**: {args.comment}\n"
+            try:
+                _write_default_run(
+                    run_dir, run_id, ab, args=args, model=args.model,
+                    endpoint=[args.endpoint_a, args.endpoint_b], markdown=md,
+                    server_meta=None, gpu_start=gpu_start,
+                    gpu_end=storage.capture_gpu_snapshot(),
+                    status="partial", reason=reason)
+            except Exception as write_exc:
+                print(f"warning: partial report write failed: {write_exc}")
+        raise measure_error
     ab = {"schema": RESULTS_SCHEMA, "betterbench_version": __version__,
           "corpus_version": CORPUS_VERSION, "config": cfg.as_dict(),
           "env": env, **ab}
@@ -501,9 +702,59 @@ def cmd_ab(args):
     ab["measurement"] = build_measurement(ab)
     for issue in validate_results(ab):
         print(f"warning: schema — {issue}")
+    if run_dir is not None:
+        storage.apply_report_metadata(
+            ab, run_id=run_id, comment=args.comment,
+            baseline_ref=args.baseline_ref)
+        ab["status"] = "complete"
+        ab["partial_reason"] = None
+        md = render_ab_markdown(ab)
+        _write_default_run(
+            run_dir, run_id, ab, args=args, model=args.model,
+            endpoint=[args.endpoint_a, args.endpoint_b], markdown=md,
+            server_meta=None, gpu_start=gpu_start,
+            gpu_end=storage.capture_gpu_snapshot(), status="complete")
+        print(md)
+        return
+    storage.apply_report_metadata(
+        ab, run_id=None, comment=getattr(args, "comment", None),
+        baseline_ref=getattr(args, "baseline_ref", None))
     _atomic_write(out, json.dumps(ab, indent=2))
     print(f"wrote {out}")
     print(render_ab_markdown(ab))
+
+
+def _simple_run_markdown(title: str, model: str, comment: str | None,
+                         status: str, reason: str | None) -> str:
+    lines = [f"# BetterBench {title} report", "",
+             f"- **model**: `{model}`",
+             f"- **status**: {status}" + (f" — {reason}" if reason else "")]
+    if storage.comment_missing(comment):
+        lines.append(f"- **⚠️ comment**: {storage.COMMENT_MISSING_TEXT}")
+    else:
+        lines.append(f"- **comment**: {comment}")
+    return "\n".join(lines) + "\n"
+
+
+def _write_partial_simple(run_dir: Path, run_id: str, payload: dict, *,
+                          args, model: str, endpoint, title: str,
+                          reason: str, gpu_start: dict | None) -> None:
+    """Best-effort partial report for smart-run/peer-run aborts."""
+    try:
+        storage.apply_report_metadata(
+            payload, run_id=run_id, comment=getattr(args, "comment", None),
+            baseline_ref=getattr(args, "baseline_ref", None))
+        payload["status"] = "partial"
+        payload["partial_reason"] = reason
+        md = _simple_run_markdown(title, model, getattr(args, "comment", None),
+                                  "partial", reason)
+        _write_default_run(
+            run_dir, run_id, payload, args=args, model=model, endpoint=endpoint,
+            markdown=md, server_meta=None, gpu_start=gpu_start,
+            gpu_end=storage.capture_gpu_snapshot(), status="partial",
+            reason=reason)
+    except Exception as write_exc:
+        print(f"warning: partial report write failed: {write_exc}")
 
 
 def _load_profile_arg(value):
@@ -545,7 +796,14 @@ def cmd_smart_run(args):
     cats = list(args.categories or CATEGORY_TASKS)
     profile_label, profile_obj = _load_profile_arg(args.profile)
     fname = "calibration.json" if args.calibrate_only else "smart-run.json"
-    out = _resolve_out(args.out, args.model, args.name, fname)
+    run_dir = run_id = gpu_start = None
+    if args.out:
+        out = _resolve_out(args.out, args.model, args.name, fname)
+        print(f"output: {out}")
+    else:
+        run_dir, run_id, gpu_start = _open_default_run(
+            args, args.model, args.endpoint)
+        out = run_dir / "report.json"
     checkpoint_path = (Path(args.checkpoint) if args.checkpoint
                        else Path(out).parent / checkpoint_mod.CHECKPOINT_FILENAME)
     identity = checkpoint_mod.build_identity(
@@ -563,7 +821,6 @@ def cmd_smart_run(args):
                 raise checkpoint_mod.ResumeRefused("; ".join(reasons))
         except checkpoint_mod.ResumeRefused as e:
             sys.exit(str(e))
-    print(f"output: {out}")
     update.settle()
     cal = asyncio.run(calibrate.run_calibration(
         args.endpoint, args.model,
@@ -576,6 +833,19 @@ def cmd_smart_run(args):
     ))
     estimate = cal["estimate"]
     if args.calibrate_only:
+        if run_dir is not None:
+            md = _simple_run_markdown("smart-run calibration", args.model,
+                                      args.comment, "complete", None)
+            _write_default_run(
+                run_dir, run_id, cal, args=args, model=args.model,
+                endpoint=args.endpoint, markdown=md, server_meta=None,
+                gpu_start=gpu_start, gpu_end=storage.capture_gpu_snapshot(),
+                status="complete")
+            print(md)
+            return
+        storage.apply_report_metadata(
+            cal, run_id=None, comment=getattr(args, "comment", None),
+            baseline_ref=getattr(args, "baseline_ref", None))
         _atomic_write(out, json.dumps(cal, indent=2))
         print(f"wrote {out}")
         return
@@ -587,10 +857,20 @@ def cmd_smart_run(args):
     if timeout_issues:
         # Fail closed: neither an unverifiable estimate nor a missing profile
         # timeout may start a measured run (BBA-5 "muss").
+        if run_dir is not None:
+            _write_partial_simple(
+                run_dir, run_id, {"calibration": cal}, args=args,
+                model=args.model, endpoint=args.endpoint, title="smart-run",
+                reason="; ".join(timeout_issues), gpu_start=gpu_start)
         sys.exit("; ".join(timeout_issues))
     if args.max_minutes is not None:
         budget_issues = calibrate.check_max_minutes(estimate, args.max_minutes)
         if budget_issues:
+            if run_dir is not None:
+                _write_partial_simple(
+                    run_dir, run_id, {"calibration": cal}, args=args,
+                    model=args.model, endpoint=args.endpoint, title="smart-run",
+                    reason="; ".join(budget_issues), gpu_start=gpu_start)
             sys.exit("; ".join(budget_issues))
     try:
         doc = asyncio.run(smart_run(
@@ -613,10 +893,33 @@ def cmd_smart_run(args):
             measure_client_overhead=args.measure_client_overhead,
         ))
     except (checkpoint_mod.ResumeRefused, ResumeWarmupFailed) as e:
+        if run_dir is not None:
+            _write_partial_simple(
+                run_dir, run_id, {"calibration": cal}, args=args,
+                model=args.model, endpoint=args.endpoint, title="smart-run",
+                reason=str(e), gpu_start=gpu_start)
         sys.exit(str(e))
     doc["run"]["calibration"] = cal
     for issue in validate_smart_run(doc):
         print(f"warning: schema — {issue}")
+    if run_dir is not None:
+        md = _simple_run_markdown("smart-run", args.model, args.comment,
+                                  "complete", None)
+        storage.apply_report_metadata(
+            doc, run_id=run_id, comment=args.comment,
+            baseline_ref=args.baseline_ref)
+        doc["status"] = "complete"
+        doc["partial_reason"] = None
+        _write_default_run(
+            run_dir, run_id, doc, args=args, model=args.model,
+            endpoint=args.endpoint, markdown=md, server_meta=None,
+            gpu_start=gpu_start, gpu_end=storage.capture_gpu_snapshot(),
+            status="complete")
+        print(md)
+        return
+    storage.apply_report_metadata(
+        doc, run_id=None, comment=getattr(args, "comment", None),
+        baseline_ref=getattr(args, "baseline_ref", None))
     checkpoint_mod.write_document(out, doc)
     print(f"wrote {out}")
 
@@ -682,8 +985,14 @@ def cmd_peer_run(args):
         targets = normalize_targets(raw_targets)
     except ValueError as e:
         sys.exit(f"peer-run: {e}")
-    out = _resolve_out(args.out, "peer-run", args.arm, "peer-run.json")
-    print(f"output: {out}")
+    run_dir = run_id = gpu_start = None
+    if args.out:
+        out = _resolve_out(args.out, "peer-run", args.arm, "peer-run.json")
+        print(f"output: {out}")
+    else:
+        run_dir, run_id, gpu_start = _open_default_run(
+            args, args.model if hasattr(args, "model") else "peer-run", targets)
+        out = run_dir / "report.json"
     update.settle()
     try:
         doc = asyncio.run(run_peer_load(
@@ -704,9 +1013,32 @@ def cmd_peer_run(args):
             log=print,
         ))
     except ValueError as e:
+        if run_dir is not None:
+            _write_partial_simple(
+                run_dir, run_id, {}, args=args, model="peer-run",
+                endpoint=args.targets, title="peer-run",
+                reason=str(e), gpu_start=gpu_start)
         sys.exit(f"peer-run: {e}")
     for issue in validate_peer_load(doc):
         print(f"warning: peer-load — {issue}")
+    if run_dir is not None:
+        md = _simple_run_markdown("peer-run", str(args.arm), args.comment,
+                                  "complete", None)
+        storage.apply_report_metadata(
+            doc, run_id=run_id, comment=args.comment,
+            baseline_ref=args.baseline_ref)
+        doc["status"] = "complete"
+        doc["partial_reason"] = None
+        _write_default_run(
+            run_dir, run_id, doc, args=args, model=str(args.arm),
+            endpoint=args.targets, markdown=md, server_meta=None,
+            gpu_start=gpu_start, gpu_end=storage.capture_gpu_snapshot(),
+            status="complete")
+        print(md)
+        return
+    storage.apply_report_metadata(
+        doc, run_id=None, comment=getattr(args, "comment", None),
+        baseline_ref=getattr(args, "baseline_ref", None))
     _atomic_write(out, json.dumps(doc, indent=2))
     print(f"wrote {out}")
 
@@ -861,6 +1193,7 @@ def main(argv=None):
     r.add_argument("--no-html", action="store_true",
                    help="skip the standalone HTML report (written beside --out by default)")
     r.add_argument("--html-out", help="path for the HTML report (default: --out with .html)")
+    _add_storage_flags(r)
     r.set_defaults(func=cmd_run)
 
     rep = sub.add_parser("report", help="render a results.json as markdown", parents=[common])
@@ -915,6 +1248,7 @@ def main(argv=None):
                     help="explicit output path; default: a versioned directory "
                          "under $BETTERBENCH_HOME (default ~/.betterbench)/runs/ "
                          "(ab.json)")
+    _add_storage_flags(ab)
     ab.set_defaults(func=cmd_ab)
 
     for command in (r, ab):
@@ -977,6 +1311,7 @@ def main(argv=None):
     sr.add_argument("--out", default=None,
                     help="explicit output path; default: a versioned directory "
                          "under $BETTERBENCH_HOME/runs/ (smart-run.json)")
+    _add_storage_flags(sr, has_hash_flags=False)
     sr.set_defaults(func=cmd_smart_run)
 
     cmp = sub.add_parser("compare", help="offline compare two results.json", parents=[common])
@@ -1020,6 +1355,7 @@ def main(argv=None):
     pr.add_argument("--out", default=None,
                     help="explicit output path; default: a versioned directory "
                          "under $BETTERBENCH_HOME/runs/ (peer-run.json)")
+    _add_storage_flags(pr)
     pr.set_defaults(func=cmd_peer_run)
 
     args = p.parse_args(argv)

@@ -16,7 +16,8 @@ import statistics
 from datetime import datetime
 
 from . import __version__
-from .report import (cache_hits_by_phase, prefill_hot_note,
+from .report import (cache_hits_by_phase, comment_header_lines,
+                     prefill_hot_note, validate_envelope_schema,
                      temperature_overrides,
                      DEFAULT_PHASES, PHASE_SECTIONS, cache_hits, cache_rows,
                      combined_score, concurrency_rows, has_reasoning_evidence,
@@ -119,6 +120,12 @@ def _header(results, cfg, env, data=None) -> str:
         chips.append(_chip(f"{int(ctx):,} tok context"))
     for k, v in (env.get("notes") or {}).items():
         chips.append(_chip(f"{_esc(k)}: {_esc(v)}", "var(--s2)"))
+    for line in comment_header_lines(results):
+        text = line.removeprefix("- **comment**: ")
+        text = text.removeprefix("- **⚠️ comment**: ")
+        warn = line.startswith("- **⚠️")
+        chips.append(_chip(("⚠️ " if warn else "comment: ") + _esc(text),
+                           "var(--s2)" if warn else None))
     timestamp = _pretty_ts(env.get("timestamp"))
     date = f'<span class="date">{timestamp}</span>' if timestamp else ""
     return f"""  <header>
@@ -536,6 +543,7 @@ def render_sections(results: dict, detail: str | None = None) -> dict:
     `render_html` is exactly `render_document(render_sections(results))`; the
     compare session composes the individual sections rather than the page.
     """
+    validate_envelope_schema(results)
     detail = resolve_detail(results, detail)
     cfg = results.get("config", {}) or {}
     env = results.get("env", {}) or {}

@@ -96,6 +96,14 @@ def validate_results(results) -> list[str]:
                 "engine_fields"):
         if key in results and not isinstance(results.get(key), dict):
             issues.append(f"{key} must be an object when present")
+    if isinstance(results, dict) and "schema_version" in results:
+        sv_top = results.get("schema_version")
+        if (not isinstance(sv_top, int) or isinstance(sv_top, bool)
+                or sv_top != MEASUREMENT_SCHEMA_VERSION):
+            issues.append(
+                f"unsupported schema_version {sv_top!r}; "
+                f"expected {MEASUREMENT_SCHEMA_VERSION} "
+                "(legacy envelopes without the field are accepted)")
     single = results.get("single_stream")
     if isinstance(single, dict):
         for recs in single.values():

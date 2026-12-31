@@ -1,7 +1,7 @@
-"""Default output location: every run gets its own, versioned directory under
-$BETTERBENCH_HOME (default ~/.betterbench)/runs/ — never the cwd, and a
-second run in the same second gets `-2` instead of overwriting. An explicit
---out always wins."""
+"""Default output location: every run gets its own immutable run directory
+under $BETTERBENCH_HOME (default ~/.betterbench)/results/<run-id>/ — never the
+cwd; the Run-ID carries Berlin time + slug + hash. An explicit --out keeps the
+legacy single-file path."""
 from __future__ import annotations
 
 import json
@@ -65,20 +65,21 @@ def test_slug_sanitizes_and_lowercases():
 def test_run_without_out_writes_into_a_versioned_run_dir(server, tmp_path, monkeypatch):
     home = tmp_path / "bb"
     _run_prefill(server, home, monkeypatch)
-    run_dirs = list((home / "runs").iterdir())
+    run_dirs = [p for p in (home / "results").iterdir() if p.is_dir()]
     assert len(run_dirs) == 1
     d = run_dirs[0]
-    assert d.name.startswith("20")               # timestamp prefix
-    assert d.name.endswith("-mock")                # model slug
-    assert (d / "results.json").exists()
-    assert (d / "results.html").exists()            # report beside the result
+    assert d.name.startswith("20")               # Berlin timestamp prefix
+    assert "-mock-" in d.name                      # model slug + hash12
+    for name in ("report.json", "report.md", "provenance.json",
+                 "power-log-ref.json", "report.html"):
+        assert (d / name).exists(), name
 
 
 def test_name_flag_replaces_the_slug(server, tmp_path, monkeypatch):
     home = tmp_path / "bb"
     _run_prefill(server, home, monkeypatch, "--name", "mxfp4-flip")
-    d = next(iter((home / "runs").iterdir()))
-    assert d.name.endswith("-mxfp4-flip")
+    d = next(p for p in (home / "results").iterdir() if p.is_dir())
+    assert "-mxfp4-flip-" in d.name
 
 
 def test_slug_caps_long_labels_with_a_sha_suffix():
@@ -194,7 +195,7 @@ def test_explicit_out_still_wins(server, tmp_path, monkeypatch):
     main(["run", "--endpoint", server(), "--model", "mock",
           "--config", str(cfg), "--out", str(out), "--no-html", "--prefill"])
     assert out.exists()
-    assert not (home / "runs").exists()            # nothing else was created
+    assert not (home / "results").exists()         # nothing else was created
 
 
 def test_ab_also_writes_a_run_dir_default(server, tmp_path, monkeypatch):
@@ -208,9 +209,10 @@ def test_ab_also_writes_a_run_dir_default(server, tmp_path, monkeypatch):
                                "ab_max_pairs": 2}))
     main(["ab", "--endpoint-a", url_a, "--endpoint-b", url_b, "--model", "mock",
           "--config", str(cfg)])
-    run_dirs = list((home / "runs").iterdir())
+    run_dirs = [p for p in (home / "results").iterdir() if p.is_dir()]
     assert len(run_dirs) == 1
-    assert (run_dirs[0] / "ab.json").exists()
+    assert (run_dirs[0] / "report.json").exists()
+    assert (run_dirs[0] / "report.md").exists()
 
 
 def test_report_and_compare_no_longer_scatter_files_in_the_cwd(server, tmp_path, monkeypatch):
@@ -246,7 +248,7 @@ def test_a_validation_failure_leaves_no_run_dir(server, tmp_path, monkeypatch):
     with pytest.raises(SystemExit):
         main(["run", "--endpoint", server(), "--model", "mock",
               "--config", str(cfg)])
-    assert not (home / "runs").exists()        # no (empty) run directory at all
+    assert not (home / "results").exists()     # no (empty) run directory at all
 
 
 def test_a_missing_corpus_run_leaves_no_run_dir(server, tmp_path, monkeypatch):
@@ -262,7 +264,7 @@ def test_a_missing_corpus_run_leaves_no_run_dir(server, tmp_path, monkeypatch):
     with pytest.raises(SystemExit):
         main(["run", "--endpoint", server(), "--model", "mock",
               "--config", str(cfg), "--corpus", str(empty), "--decode"])
-    assert not (home / "runs").exists()
+    assert not (home / "results").exists()
 
 
 def test_plan_run_dir_names_without_creating(monkeypatch, tmp_path):
@@ -296,18 +298,19 @@ def test_the_announced_output_path_is_the_one_written(server, tmp_path, monkeypa
     name at the start and allocating it at the end put a whole run's duration
     between the two timestamps: a two-hour run announced `...-081900-qwen3-8/`
     and wrote `...-101900-qwen3-8/`."""
-    stamps = iter(["20260101-000000", "20260101-235959"])
-    monkeypatch.setattr(runs_mod, "_now_stamp", lambda: next(stamps))
+    from betterbench import storage
+    monkeypatch.setattr(storage, "berlin_stamp",
+                        lambda now=None: "20260101-000000+0100")
     home = tmp_path / "bb"
     _run_prefill(server, home, monkeypatch)
 
     announced = [ln.split("output:", 1)[1].strip()
                  for ln in capsys.readouterr().out.splitlines()
                  if ln.startswith("output:")]
-    d = next(iter((home / "runs").iterdir()))
-    assert announced == [str(d / "results.json")]
+    d = next(p for p in (home / "results").iterdir() if p.is_dir())
+    assert announced == [str(d)]
     # the stamp taken before the measuring, not a second one taken after it
-    assert d.name == "20260101-000000-mock"
+    assert d.name.startswith("20260101-000000+0100-mock-")
 
 
 def test_an_unwritable_destination_fails_before_measuring(server, tmp_path, monkeypatch):
@@ -317,7 +320,7 @@ def test_an_unwritable_destination_fails_before_measuring(server, tmp_path, monk
     in memory, died with the traceback."""
     home = tmp_path / "bb"
     home.mkdir()
-    (home / "runs").write_text("a file where the runs directory should be")
+    (home / "results").write_text("a file where the results root should be")
     monkeypatch.setenv("BETTERBENCH_HOME", str(home))
     cfg = tmp_path / "cfg.json"
     cfg.write_text(json.dumps(FAST))
@@ -336,7 +339,7 @@ def test_ab_settles_its_destination_before_measuring(server, tmp_path, monkeypat
     nowhere to write fails before spending the pairs rather than after."""
     home = tmp_path / "bb"
     home.mkdir()
-    (home / "runs").write_text("a file where the runs directory should be")
+    (home / "results").write_text("a file where the results root should be")
     monkeypatch.setenv("BETTERBENCH_HOME", str(home))
     cfg = tmp_path / "cfg.json"
     cfg.write_text(json.dumps({"warmup": 0, "ab_min_pairs": 1, "ab_max_pairs": 2}))
