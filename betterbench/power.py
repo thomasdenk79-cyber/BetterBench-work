@@ -438,6 +438,9 @@ def energy_windows(series: dict, windows: dict[str, dict]) -> dict[str, dict]:
         energy = None
         reason = None
         coverage: float | None = None
+        # Overlap of INVALID_POWER_GAP markers with this window; zero when
+        # no gaps can apply (series unavailable, invalid window, no samples).
+        gap_overlap_s = 0.0
         if not available:
             reason = series.get("reason") if isinstance(series, dict) else NO_POWER_REASON
             reason = reason or NO_POWER_REASON
@@ -448,7 +451,6 @@ def energy_windows(series: dict, windows: dict[str, dict]) -> dict[str, dict]:
         else:
             gpu_energies: list[float] = []
             coverages: list[float] = []
-            gap_overlap_s = 0.0
             for gap in series.get("power_gaps") or []:
                 if not isinstance(gap, dict):
                     continue
