@@ -1,17 +1,67 @@
 """G2 M0 window script: generated from manifest, bash-valid, dry-run safe."""
 from __future__ import annotations
 
+import os
 import subprocess
-from pathlib import Path
 
 from betterbench.g2_emitter import write_emission
-from betterbench.g2_spec import P7Selection
+from betterbench.g2_spec import DEFAULT_GPU_UUID, P7Selection
 
 
 def _emit(tmp_path, **kwargs):
     manifest = write_emission(tmp_path, commit="a3019f8", **kwargs)
     script = tmp_path / "g2-m0-window.sh"
     return manifest, script
+
+
+def _guard_fixture(tmp_path, *, mem_kib: int, sudo_ok: bool = True):
+    """Fake ssh/ps/sleep PATH shims: no real guest contact, no service call."""
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    ssh = fake_bin / "ssh"
+    ssh.write_text("""#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$FAKE_SSH_LOG"
+cmd="${@: -1}"
+case "$cmd" in
+  *"MemAvailable"*) printf '%s\\n' "$FAKE_MEM_KIB"; exit 0 ;;
+  *"sudo -n true"*) [ "${FAKE_SUDO_OK:-0}" = "1" ] && exit 0 || exit 1 ;;
+  *"sudo -n systemctl show"*) echo active; exit 0 ;;
+  *"nvidia-smi"*) echo "1, ${FAKE_GPU_UUID}, 8.9"; exit 0 ;;
+  *"ss -ltnH"*) exit 0 ;;
+  *) echo "FAKE_SSH_UNHANDLED: $cmd" >&2; exit 1 ;;
+esac
+""")
+    ssh.chmod(0o755)
+    for name in ("ps", "sleep"):
+        shim = fake_bin / name
+        shim.write_text("#!/usr/bin/env bash\nexit 0\n")
+        shim.chmod(0o755)
+    fake_preflight = tmp_path / "fake-window-preflight.sh"
+    fake_preflight.write_text("#!/usr/bin/env bash\nexit 0\n")
+    p7 = P7Selection(
+        binary_sha256="d087ee01b82e7401c2395cd1df32add66d5318daa4a641138d519d1e9958a4af",
+        pack_sha256="e8b3afdd3494e4b6230fe15e627bda6fdac972787de7110701f55f3fce307052",
+        binary_path="/srv/llm-tools/basalt-qwen4-ada/bin/basalt",
+        engine_flags=("--kv", "int8", "--kv-pool", "on"),
+        owner_decision="A")
+    _, script = _emit(
+        tmp_path / "emit", p7=p7,
+        prod_binary_path="/srv/llm-tools/basalt-qwen4-ada/bin/basalt",
+        prod_binary_sha256="a" * 64,
+        preflight_script=str(fake_preflight))
+    log = tmp_path / "ssh.log"
+    work = tmp_path / "work"
+    work.mkdir()
+    env = os.environ.copy()
+    env.update({
+        "PATH": f"{fake_bin}:{env['PATH']}",
+        "FAKE_SSH_LOG": str(log),
+        "FAKE_MEM_KIB": str(mem_kib),
+        "FAKE_SUDO_OK": "1" if sudo_ok else "0",
+        "FAKE_GPU_UUID": DEFAULT_GPU_UUID,
+        "G2_OUT_ROOT": str(work / "out"),
+    })
+    return script, work, env, log
 
 
 def test_window_script_is_generated_bash_valid_and_executable(tmp_path):
@@ -36,7 +86,56 @@ def test_dry_run_performs_no_changes_and_shows_pinned_inputs(tmp_path):
     assert "http://192.168.250.100:8082/health" in out
     assert "cells=run-0 run-1 run-2 run-3" in out
     assert "preflight=300" in out and "cell=1200" in out and "restore=900" in out
+    assert "prestop_guard=MemAvailable>=16384MiB+sudo_n target=vm" in out
     assert not (work / "g2-m0-evidence").exists()
+
+
+def test_guard_only_fails_closed_before_stop_below_16gib(tmp_path):
+    script, work, env, log = _guard_fixture(tmp_path, mem_kib=8192 * 1024)
+    rc = subprocess.run([str(script), "--guard-only"], cwd=work, env=env,
+                        capture_output=True, text=True)
+    assert rc.returncode == 1, rc.stderr
+    out = rc.stdout
+    assert "PREREQ SUDO_OK: sudo -n systemctl verfuegbar" in out
+    assert "IDLE_GUARD_FAIL: <16GiB free" in out
+    assert "mem_available_mib=8192 < 16384" in out and "target=vm" in out
+    assert "ABORT IDLE_GUARD" in out
+    assert "G2_GUARD_ONLY PASS" not in out
+    calls = log.read_text()
+    assert "sudo -n true" in calls
+    assert "sudo -n systemctl show basalt-qwen4-vm.service -p ActiveState --value" in calls
+    assert "MemAvailable" in calls
+    assert "systemctl stop" not in calls
+    assert "systemctl start" not in calls
+
+
+def test_guard_only_passes_with_enough_mem_and_passwordless_sudo(tmp_path):
+    mem_mib = 26181
+    script, work, env, log = _guard_fixture(tmp_path, mem_kib=mem_mib * 1024)
+    rc = subprocess.run([str(script), "--guard-only"], cwd=work, env=env,
+                        capture_output=True, text=True)
+    assert rc.returncode == 0, rc.stdout + rc.stderr
+    out = rc.stdout
+    assert "PREREQ SUDO_OK: sudo -n systemctl verfuegbar" in out
+    assert f"IDLE_GUARD_MEM_OK mem_available_mib={mem_mib} threshold_mib=16384 target=vm" in out
+    assert "IDLE_GUARD_GPU_OK" in out
+    assert "G2_GUARD_ONLY PASS preflight=OK prereq=OK idle_guard=OK no_stop=true" in out
+    calls = log.read_text()
+    assert "sudo -n true" in calls
+    assert "systemctl stop" not in calls and "systemctl start" not in calls
+
+
+def test_guard_only_fails_closed_without_passwordless_sudo(tmp_path):
+    script, work, env, log = _guard_fixture(tmp_path, mem_kib=26181 * 1024, sudo_ok=False)
+    rc = subprocess.run([str(script), "--guard-only"], cwd=work, env=env,
+                        capture_output=True, text=True)
+    assert rc.returncode == 1, rc.stderr
+    out = rc.stdout
+    assert "PREREQ FAIL: sudo -n nicht verfuegbar" in out
+    assert "ABORT PREREQ" in out
+    assert "IDLE_GUARD_MEM_OK" not in out
+    calls = log.read_text()
+    assert "systemctl stop" not in calls and "systemctl start" not in calls
 
 
 def test_open_p7_aborts_before_any_system_change(tmp_path):
@@ -57,8 +156,12 @@ def test_script_static_gates_restore_traps_timeouts_and_instance_ids(tmp_path):
     assert "trap 'log \"SIGNAL INT\"; exit 130' INT" in text
     assert 'trap \'log "SIGNAL TERM"; exit 143\' TERM' in text
     assert 'trap \'log "SIGNAL HUP"; exit 129\' HUP' in text
-    assert text.index("trap on_exit EXIT") < text.index("PROD_STOPPED_BY_WINDOW=1") < text.index(
+    assert text.index("trap on_exit EXIT") < text.index("prestop_prereq || die \"PREREQ\"") < text.index(
+        "idle_guard || die \"IDLE_GUARD\"") < text.index("PROD_STOPPED_BY_WINDOW=1") < text.index(
         'systemctl stop "$PROD_UNIT"')
+    assert "MEM_AVAILABLE_MIN_MIB=16384" in text
+    assert "sudo -n true" in text and "sudo -n systemctl show \"$PROD_UNIT\" -p ActiveState --value" in text
+    assert "MemAvailable" in text and "IDLE_GUARD_FAIL: <16GiB free" in text
     assert "RESTORE_PROOF unit=$PROD_UNIT active=active loaded=true prod_sha_match=true" in text
     assert "systemctl is-active \"$PROD_UNIT\"" in text
     assert "wait_health \"$PROD_HEALTH_URL\"" in text
