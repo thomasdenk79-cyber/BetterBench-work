@@ -40,7 +40,7 @@ from . import __version__
 from .atomic_io import atomic_create, fsync_dir
 from .client import MEASUREMENT_SCHEMA_VERSION
 from .env import redact_command
-from .machine import _local_gpus
+from .machine import _local_gpus, server_block
 from .power import read_power_log
 from .runs import betterbench_home, slug
 
@@ -563,6 +563,7 @@ def build_provenance(run_id: str, *, model: str, endpoint: Any,
             "server_reason": (None if server_gpu is not None
                               else "server GPU not supplied (--server-meta/--note)"),
         },
+        "server": server_block(note, server_meta),
         "endpoint_scope": _endpoint_scope(endpoint),
         "client_gpu_snapshot": {
             "start": gpu_snapshot_start,
@@ -629,6 +630,17 @@ def validate_provenance(prov: dict) -> list[str]:
             issues.append("measurement_schema.clock_id does not match clock_id")
         if not schema.get("bound") and not schema.get("clock_id_reason"):
             issues.append("unbound clock_id without a reason")
+    server = prov.get("server")
+    if server is not None:
+        if not isinstance(server, dict):
+            issues.append("server must be an object")
+        else:
+            if not isinstance(server.get("values"), dict):
+                issues.append("server.values must be an object")
+            if server.get("placeholder") != "not supplied":
+                issues.append("server.placeholder must be 'not supplied'")
+            if not isinstance(server.get("missing_fields"), list):
+                issues.append("server.missing_fields must be a list")
     if "client_gpu_snapshot" in prov or "server_gpu_snapshot" in prov:
         client = prov.get("client_gpu_snapshot") or {}
         for side in ("start", "end"):

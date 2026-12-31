@@ -18,7 +18,7 @@ from .env import corpus_content_hash, derive_warm_cold, fingerprint
 from .engine_fields import summarize_engine_fields
 from .hardening import (DETAILS, analyze_cold_warm, build_cold_block,
                         normalize_detail)
-from .machine import collect_machine
+from .machine import collect_machine, concurrency_gate_issues
 from .metrics import paired_compare, validate_conf
 from .atomic_io import _atomic_write
 from .html_report import render_html
@@ -498,6 +498,17 @@ def cmd_run(args):
     server_meta = {}
     if getattr(args, "server_meta", None):
         server_meta = _load_server_meta(args.server_meta)
+    if server_meta and cfg.run_concurrency:
+        targets = [int(x) for x in (cfg.concurrency_levels or [])
+                   if isinstance(x, (int, float)) and not isinstance(x, bool)]
+        if getattr(cfg, "auto_concurrency_scale", False):
+            targets += [int(x) for x in (cfg.concurrency_scale_levels or [])
+                        if isinstance(x, (int, float))
+                        and not isinstance(x, bool)]
+        if targets:
+            gate_issues = concurrency_gate_issues(server_meta, max(targets))
+            if gate_issues:
+                sys.exit("; ".join(gate_issues))
 
     results = {
         "schema": RESULTS_SCHEMA,

@@ -33,6 +33,19 @@ SERVER_FIELDS = (
     "host", "guest_vm", "guest_kernel", "gpu0", "gpu1", "driver_cuda",
     "power_limit", "vfio", "egpu_link", "pool_params", "binary_sha256",
     "pack_sha256", "basalt_bench",
+    # B2 guest server-meta fields (Task #124 + Owner Nachtrag 8 config gate):
+    "timestamp", "gpu_inventory", "gpu_uuid", "gpu_bdf",
+    "gpu_power_limit_w", "gpu_power_draw_w", "gpu_vram_used_mib",
+    "gpu_vram_total_mib", "gpu_sm_clock_mhz", "cpu_model", "cpu_load",
+    "ram_total_gib", "ram_available_gib", "binary_path",
+    "binary_version", "build_commit", "pack_path", "pack_size_bytes",
+    "quant", "engine_flags", "filesystem", "storage_medium",
+    "max_running", "max_queue", "slots_per_gpu", "kv_cache_caps",
+    "spec_flags", "cuda_graphs", "gpu_mode", "gpu_devices", "kv",
+    "ple_io", "row_cache",
+    # Honestly open/not-derivable from guest metadata alone (added later when
+    # real engine/IO measurements exist; never guessed here):
+    "ssd_read_gbps", "tier_hits",
 )
 
 NOTE_ALIASES = {
@@ -49,6 +62,39 @@ NOTE_ALIASES = {
     "binary_sha256": ("binary_sha256", "binary"),
     "pack_sha256": ("pack_sha256", "pack"),
     "basalt_bench": ("basalt_bench", "basalt_bench_version"),
+    "timestamp": ("timestamp", "captured_at"),
+    "gpu_inventory": ("gpu_inventory",),
+    "gpu_uuid": ("gpu_uuid", "gpu_uuids"),
+    "gpu_bdf": ("gpu_bdf", "gpu_pci_bus_id"),
+    "gpu_power_limit_w": ("gpu_power_limit_w", "power_limit_w"),
+    "gpu_power_draw_w": ("gpu_power_draw_w", "power_draw_w"),
+    "gpu_vram_used_mib": ("gpu_vram_used_mib", "vram_used_mib"),
+    "gpu_vram_total_mib": ("gpu_vram_total_mib", "vram_total_mib"),
+    "gpu_sm_clock_mhz": ("gpu_sm_clock_mhz", "sm_clock_mhz"),
+    "cpu_model": ("cpu_model", "cpu"),
+    "cpu_load": ("cpu_load", "cpu_loadavg"),
+    "ram_total_gib": ("ram_total_gib", "ram_gib"),
+    "ram_available_gib": ("ram_available_gib", "ram_free_gib"),
+    "binary_path": ("binary_path", "engine_binary_path"),
+    "binary_version": ("binary_version", "engine_version"),
+    "build_commit": ("build_commit", "engine_commit"),
+    "pack_path": ("pack_path", "model_path", "checkpoint_path"),
+    "pack_size_bytes": ("pack_size_bytes", "pack_bytes"),
+    "quant": ("quant", "quantization"),
+    "engine_flags": ("engine_flags", "engine_args", "command"),
+    "filesystem": ("filesystem", "fs_type"),
+    "storage_medium": ("storage_medium", "medium"),
+    "max_running": ("max_running", "max-running", "slots"),
+    "max_queue": ("max_queue", "max-queue"),
+    "slots_per_gpu": ("slots_per_gpu", "slots"),
+    "kv_cache_caps": ("kv_cache_caps", "kv_pool"),
+    "spec_flags": ("spec_flags", "spec"),
+    "cuda_graphs": ("cuda_graphs", "cuda-graphs"),
+    "gpu_mode": ("gpu_mode", "gpu-mode"),
+    "gpu_devices": ("gpu_devices", "gpus_used"),
+    "kv": ("kv", "kv_format"),
+    "ple_io": ("ple_io", "ple-io"),
+    "row_cache": ("row_cache", "row-cache"),
 }
 
 
@@ -261,41 +307,13 @@ def _local_pools() -> list[dict]:
     return pools
 
 
-def collect_machine(notes: dict | None = None,
-                    server_meta: dict | None = None) -> dict:
-    """Collect the two-part machine block.
+def server_block(notes: dict | None = None,
+                 server_meta: dict | None = None) -> dict:
+    """Resolve the server-adapter field block (shared by report+provenance).
 
-    ``notes`` are the flat ``--note KEY=VALUE`` mapping; ``server_meta`` is an
-    optional JSON object from ``--server-meta FILE``.  Server fields resolve
-    only from those structured inputs, otherwise they stay ``not supplied``.
+    Values come only from structured ``--server-meta``/``--note`` inputs;
+    every unresolved canonical field keeps the literal ``not supplied``.
     """
-    try:
-        u = platform.uname()
-        uname = {
-            "sysname": u.system, "nodename": u.node, "release": u.release,
-            "version": u.version, "machine": u.machine,
-        }
-    except Exception:
-        uname = {"release": MISSING}
-    sched = _scheduler_info()
-    local_gpu = _local_gpus()
-    pools = _local_pools()
-    machine = {
-        "source": "client_local",
-        "collected_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-        "host": platform.node() or MISSING,
-        "os": platform.platform() or MISSING,
-        "uname": uname,
-        "kernel": uname.get("release", MISSING),
-        "kernel_build": uname.get("version", MISSING),
-        "scheduler": sched,
-        "cpu": _cpu_info(),
-        "ram": _ram_info(),
-        "vfio": _vfio_info(),
-        "gpu": local_gpu,
-        "zfs_pools_local": pools,
-    }
-
     notes = notes or {}
     server_meta = server_meta if isinstance(server_meta, dict) else {}
     flat_notes = {str(k).strip(): v for k, v in notes.items()}
@@ -334,20 +352,85 @@ def collect_machine(notes: dict | None = None,
     # Convenience flat map for report/formatter consumers.
     server_flat = {k: v["value"] for k, v in server_values.items()}
     return {
+        "source": "server_adapter",
+        "meta_supplied": bool(server_meta),
+        "meta_schema": (server_meta.get("meta_schema")
+                        or server_meta.get("schema")),
+        "fields": server_values,
+        "values": server_flat,
+        "supplied_fields": supplied,
+        "missing_fields": missing,
+        "placeholder": MISSING,
+    }
+
+
+def concurrency_gate_issues(server_meta: dict | None,
+                            target_concurrency: int | None) -> list[str]:
+    """Fail-closed pre-measure gate: max_running >= target concurrency.
+
+    If the server meta does not supply max_running, no value is assumed and
+    no gate issue is raised (provenance still shows ``not supplied``).
+    """
+    if not isinstance(server_meta, dict) or target_concurrency is None:
+        return []
+    raw = server_meta.get("max_running")
+    if raw is None:
+        return []
+    try:
+        max_running = int(raw)
+    except (TypeError, ValueError):
+        return [f"config gate: max_running={raw!r} is not numeric; "
+                "cannot verify concurrency target"]
+    if max_running < int(target_concurrency):
+        return [f"config gate: max_running={max_running} < target "
+                f"concurrency {int(target_concurrency)}; refusing to measure "
+                "queue artefacts (Owner Nachtrag 8)"]
+    return []
+
+
+def collect_machine(notes: dict | None = None,
+                    server_meta: dict | None = None) -> dict:
+    """Collect the two-part machine block.
+
+    ``notes`` are the flat ``--note KEY=VALUE`` mapping; ``server_meta`` is an
+    optional JSON object from ``--server-meta FILE``.  Server fields resolve
+    only from those structured inputs, otherwise they stay ``not supplied``.
+    """
+    try:
+        u = platform.uname()
+        uname = {
+            "sysname": u.system, "nodename": u.node, "release": u.release,
+            "version": u.version, "machine": u.machine,
+        }
+    except Exception:
+        uname = {"release": MISSING}
+    sched = _scheduler_info()
+    local_gpu = _local_gpus()
+    pools = _local_pools()
+    machine = {
+        "source": "client_local",
+        "collected_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "host": platform.node() or MISSING,
+        "os": platform.platform() or MISSING,
+        "uname": uname,
+        "kernel": uname.get("release", MISSING),
+        "kernel_build": uname.get("version", MISSING),
+        "scheduler": sched,
+        "cpu": _cpu_info(),
+        "ram": _ram_info(),
+        "vfio": _vfio_info(),
+        "gpu": local_gpu,
+        "zfs_pools_local": pools,
+    }
+    block = server_block(notes, server_meta)
+    return {
         "machine": machine,
-        "server": {
-            "source": "server_adapter",
-            "fields": server_values,
-            "values": server_flat,
-            "supplied_fields": supplied,
-            "missing_fields": missing,
-            "placeholder": MISSING,
-        },
+        "server": block,
         "tools": {
             "betterbench": {
                 "version": None,  # filled by caller with package version
                 "revision": None,
             },
-            "basalt_bench": server_flat.get("basalt_bench", MISSING),
+            "basalt_bench": block["values"].get("basalt_bench", MISSING),
         },
     }
