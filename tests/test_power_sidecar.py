@@ -299,3 +299,153 @@ def test_sidecar_standalone_missing_uuid_exits_nonzero_without_csv(tmp_path):
     assert GUEST_GPU0 in proc.stderr
     assert not out.exists()
     assert not out.with_name(out.name + ".tmp").exists()
+
+
+def _timeout_smi(tmp_path, mode):
+    """nvidia-smi stub: first call ok, later calls hang (or first hangs)."""
+    script = tmp_path / f"nvidia-smi-{mode}"
+    script.write_text(
+        "#!" + sys.executable + "\n"
+        "import os, sys, time\n"
+        "from pathlib import Path\n"
+        "count = Path(os.environ['FAKE_SMI_COUNT'])\n"
+        "n = int(count.read_text()) if count.exists() else 0\n"
+        "count.write_text(str(n + 1))\n"
+        "if %r == 'first_timeout' and n == 0:\n"
+        "    time.sleep(5)\n"
+        "elif %r == 'after_first' and n >= 1:\n"
+        "    time.sleep(5)\n"
+        "elif %r == 'always':\n"
+        "    time.sleep(5)\n"
+        "print('0, GPU-A, 95, 1800, 400.0, 60, 9000')\n"
+        "print('1, GPU-B, 10, 1200, 80.0, 55, 100')\n"
+        % (mode, mode, mode), encoding="utf-8")
+    script.chmod(0o755)
+    return script
+
+
+def test_sidecar_transient_timeout_retries_and_succeeds(tmp_path, monkeypatch):
+    stub = _timeout_smi(tmp_path, "first_timeout")
+    counter = tmp_path / "count"
+    monkeypatch.setenv("FAKE_SMI_COUNT", str(counter))
+    out = tmp_path / "retry-ok.csv"
+    summary = power_sidecar.run_sidecar(
+        uuids=["GPU-A", "GPU-B"], out=out, interval=0.05, duration=0.06,
+        nvidia_smi=str(stub), query_timeout=0.05, max_retries=2)
+    assert summary["failed_queries"] == 0
+    assert summary["query_timeout_s"] == pytest.approx(0.05)
+    assert summary["max_retries"] == 2
+    assert int(counter.read_text()) >= 2  # timed-out first call was retried
+    text = out.read_text(encoding="utf-8")
+    assert "INVALID_POWER_GAP" not in text
+    series = power.parse_power_csv(text)
+    assert series["available"] is True
+    assert set(series["gpus"]) == {"GPU-A", "GPU-B"}
+
+
+def test_sidecar_poll_timeout_writes_gap_and_keeps_csv(tmp_path, monkeypatch):
+    stub = _timeout_smi(tmp_path, "after_first")
+    counter = tmp_path / "count-poll"
+    monkeypatch.setenv("FAKE_SMI_COUNT", str(counter))
+    out = tmp_path / "poll-gap.csv"
+    summary = power_sidecar.run_sidecar(
+        uuids=["GPU-A", "GPU-B"], out=out, interval=0.04, duration=0.08,
+        nvidia_smi=str(stub), query_timeout=0.04, max_retries=1)
+    assert summary["samples"] == 1  # only the successful first sample
+    assert summary["failed_queries"] >= 1
+    assert summary["gaps"] >= 1
+    text = out.read_text(encoding="utf-8")
+    assert "INVALID_POWER_GAP" in text and "gap_s=" in text
+    # No invented rows: only the real first sample (2 UUID rows) exists.
+    data_rows = [ln for ln in text.splitlines()
+                 if ln.strip() and "INVALID_POWER_GAP" not in ln]
+    assert len(data_rows) == 2
+    series = power.parse_power_csv(text)
+    assert series["available"] is True
+    assert series["rows_skipped"] >= 1
+    assert series["invalid_power_gap_count"] >= 1
+    assert series["gpus"]["GPU-A"]["min_w"] == pytest.approx(400.0)
+
+
+def test_sidecar_first_sample_timeout_fails_closed_without_csv(
+        tmp_path, monkeypatch):
+    stub = _timeout_smi(tmp_path, "always")
+    counter = tmp_path / "count-first"
+    monkeypatch.setenv("FAKE_SMI_COUNT", str(counter))
+    out = tmp_path / "first-timeout.csv"
+    with pytest.raises(power_sidecar.SidecarTimeout):
+        power_sidecar.run_sidecar(
+            uuids=["GPU-A", "GPU-B"], out=out, interval=0.05, duration=0.05,
+            nvidia_smi=str(stub), query_timeout=0.04, max_retries=1)
+    assert not out.exists()
+    assert not out.with_name(out.name + ".tmp").exists()
+    # First sample + one retry = 2 attempts.
+    assert int(counter.read_text()) == 2
+
+
+def test_sidecar_identity_error_not_retried(tmp_path, monkeypatch):
+    stub = _fake_smi(tmp_path)
+    counter = tmp_path / "count-identity"
+    mode_stub = tmp_path / "nvidia-smi-identity"
+    mode_stub.write_text(
+        "#!" + sys.executable + "\n"
+        "import os\n"
+        "from pathlib import Path\n"
+        "count = Path(os.environ['FAKE_SMI_COUNT'])\n"
+        "n = int(count.read_text()) if count.exists() else 0\n"
+        "count.write_text(str(n + 1))\n"
+        "print('1, GPU-B, 0, 210, 7.19, 44.55, 38')\n", encoding="utf-8")
+    mode_stub.chmod(0o755)
+    monkeypatch.setenv("FAKE_SMI_COUNT", str(counter))
+    out = tmp_path / "identity.csv"
+    with pytest.raises(power_sidecar.SidecarError) as exc:
+        power_sidecar.run_sidecar(
+            uuids=["GPU-A", "GPU-B"], out=out, duration=0.05,
+            nvidia_smi=str(mode_stub), query_timeout=0.05, max_retries=3)
+    assert "missing requested UUID" in str(exc.value)
+    assert int(counter.read_text()) == 1  # identity errors are never retried
+    assert not out.exists()
+
+
+def test_sidecar_cli_query_timeout_and_max_retries_knobs(tmp_path, monkeypatch):
+    from betterbench.cli import main
+    assert power_sidecar.DEFAULT_QUERY_TIMEOUT_S >= 6.0
+    stub = _timeout_smi(tmp_path, "after_first")
+    counter = tmp_path / "count-cli"
+    monkeypatch.setenv("FAKE_SMI_COUNT", str(counter))
+    out = tmp_path / "cli-timeout.csv"
+    main(["power-sidecar", "--uuids", "GPU-A", "GPU-B", "--out", str(out),
+          "--interval", "0.04", "--duration", "0.07",
+          "--query-timeout", "0.04", "--max-retries", "0",
+          "--nvidia-smi", str(stub), "--no-update-check"])
+    assert out.is_file()
+    text = out.read_text(encoding="utf-8")
+    assert "INVALID_POWER_GAP" in text
+    assert out.exists()
+    assert not out.with_name(out.name + ".tmp").exists()
+
+
+def test_sidecar_shutdown_final_sample_single_short_attempt(tmp_path,
+                                                              monkeypatch):
+    import threading
+    stub = _timeout_smi(tmp_path, "after_first")
+    counter = tmp_path / "count-shutdown"
+    monkeypatch.setenv("FAKE_SMI_COUNT", str(counter))
+    out = tmp_path / "shutdown.csv"
+    stop = threading.Event()
+    stop.set()  # already shutting down: loop breaks, final sample only
+    summary = power_sidecar.run_sidecar(
+        uuids=["GPU-A", "GPU-B"], out=out, interval=0.04,
+        nvidia_smi=str(stub), query_timeout=0.35, max_retries=4,
+        stop_event=stop)
+    assert summary["samples"] == 1
+    assert summary["failed_queries"] == 1
+    assert summary["stop_reason"] == "signal"
+    assert int(counter.read_text()) == 2  # first sample + ONE final attempt
+    assert summary["duration_s"] < 1.5  # no 4 x 0.35 s retry burn
+    text = out.read_text(encoding="utf-8")
+    assert "INVALID_POWER_GAP" in text and "gap_s=" in text
+    series = power.parse_power_csv(text)
+    assert series["available"] is True
+    assert len([ln for ln in text.splitlines()
+                if ln.strip() and "INVALID_POWER_GAP" not in ln]) == 2

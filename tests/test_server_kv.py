@@ -525,7 +525,7 @@ def test_cli_trajectory_writes_telemetry_jsonl_with_hash_ref(
     assert all("epoch" in rec and "t_ns" in rec and "source" in rec
                and "clock_id" in rec for rec in lines)
     assert report["telemetry"]["samples"]
-    assert report["telemetry"]["provider"]["clock_id"] == "monotonic_ns:seam"
+    assert report["telemetry"]["provider"]["clock_id"] == "monotonic_ns:absolute"
     meas = report["measurements"][0]["telemetry"]
     assert meas["status"] == "ok"
     assert meas["kv_used"] == 120 and meas["kv_capacity"] == 200
