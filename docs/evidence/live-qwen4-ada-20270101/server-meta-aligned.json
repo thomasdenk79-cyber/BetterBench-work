@@ -1,0 +1,272 @@
+{
+  "meta_schema": "guest-server-meta/1",
+  "source": "live",
+  "synthetic": false,
+  "timestamp": "2027-01-01T12:23:31Z",
+  "generated_at": "2027-01-01T12:23:31+00:00",
+  "serve_started_at": "2027-01-01T12:18:50Z",
+  "freshness": {
+    "ok": true,
+    "serve_started_at": "2027-01-01T12:18:50Z",
+    "serve_started_epoch": 1798805930.0,
+    "rule": "every source timestamp >= serve_started_at",
+    "checked_sources": [
+      {
+        "source": "v1_status",
+        "role": "snapshot",
+        "timestamp": "2027-01-01T12:23:31Z",
+        "detail": "machine.at"
+      },
+      {
+        "source": "v1_status.started",
+        "role": "process_start",
+        "timestamp": "2027-01-01T12:18:50Z",
+        "detail": "status.started"
+      },
+      {
+        "source": "nvidia-smi",
+        "role": "gpu_probe",
+        "timestamp": "2027-01-01T12:23:31Z",
+        "detail": "nvidia-smi"
+      },
+      {
+        "source": "cpu_load",
+        "role": "cpu_probe",
+        "timestamp": "2027-01-01T12:23:31Z",
+        "detail": "os.getloadavg"
+      }
+    ]
+  },
+  "host": "p16-ubuntu2604",
+  "guest_vm": "kvm",
+  "guest_kernel": "7.0.0-48-generic",
+  "gpu_inventory": [
+    {
+      "index": 0,
+      "name": "NVIDIA RTX PRO 6000 Blackwell Workstation Edition",
+      "uuid": "GPU-780d3589-9811-40ec-db66-93a9146697f3",
+      "bdf": "00000000:08:00.0",
+      "driver_version": "620.70.06",
+      "power_limit_w": 450.0,
+      "power_draw_w": 186.57,
+      "vram_used_mib": 93812.0,
+      "vram_total_mib": 97887.0,
+      "sm_clock_mhz": 2850.0,
+      "mem_clock_mhz": 13365.0,
+      "utilization_gpu_pct": 95.0,
+      "temperature_c": 72.1
+    },
+    {
+      "index": 1,
+      "name": "NVIDIA RTX 3500 Ada Generation Laptop GPU",
+      "uuid": "GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b",
+      "bdf": "00000000:09:00.0",
+      "driver_version": "620.70.06",
+      "power_limit_w": null,
+      "power_draw_w": 7.53,
+      "vram_used_mib": 11566.0,
+      "vram_total_mib": 12282.0,
+      "sm_clock_mhz": 210.0,
+      "mem_clock_mhz": 405.0,
+      "utilization_gpu_pct": 0.0,
+      "temperature_c": 51.12
+    }
+  ],
+  "gpu_uuid": [
+    "GPU-780d3589-9811-40ec-db66-93a9146697f3",
+    "GPU-0b9d76fe-7b25-d7af-6165-babbeb1ef35b"
+  ],
+  "gpu_bdf": [
+    "00000000:08:00.0",
+    "00000000:09:00.0"
+  ],
+  "gpu0": "NVIDIA RTX PRO 6000 Blackwell Workstation Edition",
+  "gpu1": "NVIDIA RTX 3500 Ada Generation Laptop GPU",
+  "gpu_power_limit_w": [
+    450.0,
+    null
+  ],
+  "gpu_power_draw_w": [
+    186.57,
+    7.53
+  ],
+  "gpu_vram_used_mib": [
+    93812.0,
+    11566.0
+  ],
+  "gpu_vram_total_mib": [
+    97887.0,
+    12282.0
+  ],
+  "gpu_sm_clock_mhz": [
+    2850.0,
+    210.0
+  ],
+  "power_limit": "GPU0=450 W; GPU1=[N/A] (source=nvidia-smi)",
+  "driver_cuda": "driver 620.70.06",
+  "cpu": {
+    "model": "13th Gen Intel(R) Core(TM) i9-13950HX",
+    "logical_cpus": 16,
+    "loadavg": {
+      "loadavg_1m": 4.119,
+      "loadavg_5m": 4.27,
+      "loadavg_15m": 5.786
+    },
+    "timestamp": "2027-01-01T12:23:31Z"
+  },
+  "cpu_model": "13th Gen Intel(R) Core(TM) i9-13950HX",
+  "cpu_load": "loadavg_1m=4.119, loadavg_5m=4.27, loadavg_15m=5.786, unit=linux_loadavg_1_5_15m (runnable tasks), logical_cpus=16, timestamp=2027-01-01T12:23:31Z",
+  "cpu_load_snapshot": {
+    "loadavg_1m": 4.119,
+    "loadavg_5m": 4.27,
+    "loadavg_15m": 5.786,
+    "logical_cpus": 16,
+    "unit": "Linux load average (1/5/15 min, runnable tasks, unitless; divide by logical_cpus for per-CPU load)",
+    "timestamp": "2027-01-01T12:23:31Z",
+    "source": "live:os.getloadavg"
+  },
+  "queue_limits": {
+    "max": 16,
+    "timeout_s": null,
+    "waiting": 0,
+    "refused": {
+      "full": 0,
+      "timeout": 0
+    }
+  },
+  "v1_status": {
+    "url": "http://192.168.250.100:18088/v1/status",
+    "fetched_at": "2027-01-01T12:23:31Z",
+    "source_timestamp": "2027-01-01T12:23:31Z",
+    "source_timestamp_key": "machine.at",
+    "started": 1798805930.0,
+    "model": "qwen4-ada-bench",
+    "loaded": true,
+    "context": {
+      "native": 1048576,
+      "max_positions": 1048576,
+      "elastic_kv_ceiling": null
+    },
+    "concurrency": {
+      "serving": 3,
+      "requested": 8,
+      "running": 0,
+      "queued": 0,
+      "preempted": 0,
+      "preemptions": 0
+    },
+    "queue_limits": {
+      "max": 16,
+      "timeout_s": null,
+      "waiting": 0,
+      "refused": {
+        "full": 0,
+        "timeout": 0
+      }
+    },
+    "max_running": 3,
+    "max_running_source": "status.concurrency.serving (slot capacity)",
+    "max_queue": 16,
+    "max_queue_source": "status.queue_limits.max",
+    "slots_explicit": null
+  },
+  "ram": {
+    "total_gib": 137.878,
+    "available_gib": 8.308
+  },
+  "ram_total_gib": 137.878,
+  "ram_available_gib": 8.308,
+  "binary_path": "/srv/llm-tools/basalt-qwen4-ada/bin/basalt",
+  "binary_sha256": "d087ee01b82e7401c2395cd1df32add66d5318daa4a641138d519d1e9958a4af",
+  "binary_version": "0.10.0",
+  "build_commit": "728e697488-dirty",
+  "basalt_bench": "0.10.0",
+  "pack_path": "/srv/llm-models/qwen4-ple-ab/Swift-Qwen4-35B-A3B-Basalt/Swift-Qwen4-35B-A3B-NVFP4.basalt",
+  "pack_size_bytes": 34384266875,
+  "pack_sha256": "e8b3afdd3494e4b6230fe15e627bda6fdac972787de7110701f55f3fce307052",
+  "quant": "NVFP4",
+  "engine_flags": "--max-context 1048576 --max-running 8 --max-queue 16 --kv int8 --kv-pool auto --spec 8 --pool-workers 8 --prompt-cache 2 --conversation-cache-mib 8192 --conversation-cache-slots 4 --expert-cache auto --ple-io ram",
+  "filesystem": "virtiofs",
+  "storage_medium": "virtiofs",
+  "engine_info": {
+    "binary_path": "/srv/llm-tools/basalt-qwen4-ada/bin/basalt",
+    "binary_sha256": "d087ee01b82e7401c2395cd1df32add66d5318daa4a641138d519d1e9958a4af",
+    "binary_version": "0.10.0",
+    "build_commit": "728e697488-dirty",
+    "engine_args": "--max-context 1048576 --max-running 8 --max-queue 16 --kv int8 --kv-pool auto --spec 8 --pool-workers 8 --prompt-cache 2 --conversation-cache-mib 8192 --conversation-cache-slots 4 --expert-cache auto --ple-io ram",
+    "engine_flags": "--max-context 1048576 --max-running 8 --max-queue 16 --kv int8 --kv-pool auto --spec 8 --pool-workers 8 --prompt-cache 2 --conversation-cache-mib 8192 --conversation-cache-slots 4 --expert-cache auto --ple-io ram"
+  },
+  "pack_info": {
+    "pack_path": "/srv/llm-models/qwen4-ple-ab/Swift-Qwen4-35B-A3B-Basalt/Swift-Qwen4-35B-A3B-NVFP4.basalt",
+    "pack_size_bytes": 34384266875,
+    "pack_size_gib": 32.023,
+    "pack_sha256": "e8b3afdd3494e4b6230fe15e627bda6fdac972787de7110701f55f3fce307052",
+    "quant": "NVFP4"
+  },
+  "storage_info": {
+    "pack_path": "/srv/llm-models/qwen4-ple-ab/Swift-Qwen4-35B-A3B-Basalt/Swift-Qwen4-35B-A3B-NVFP4.basalt",
+    "pack_size_bytes": 34384266875,
+    "pack_sha256": "e8b3afdd3494e4b6230fe15e627bda6fdac972787de7110701f55f3fce307052",
+    "filesystem": "virtiofs",
+    "mount_point": "/srv/llm-models/qwen4-ple-ab",
+    "device": "none",
+    "storage_medium": "virtiofs"
+  },
+  "config_gate": {
+    "max_running": 3,
+    "max_queue": 16,
+    "slots_per_gpu": null,
+    "kv_cache_caps": {
+      "kv_pool": "auto",
+      "max_context": "1048576",
+      "prompt_cache": "2",
+      "conversation_cache_mib": "8192"
+    },
+    "spec_flags": "--spec 8",
+    "cuda_graphs": null,
+    "cuda_graphs_source": null,
+    "gpu_mode": null,
+    "gpu_devices": null,
+    "kv": "int8",
+    "ple_io": "ram",
+    "row_cache": null
+  },
+  "ssd_read_gbps": null,
+  "tier_hits": null,
+  "not_derivable": {
+    "ssd_read_gbps": "not derivable from guest metadata alone; requires a measured pack read/load benchmark",
+    "tier_hits": "per-tier hit % + GB (VRAM/RAM/SSD-cold) are not derivable from guest metadata alone; require engine per-tier counters"
+  },
+  "max_running": 3,
+  "max_queue": 16,
+  "slots_per_gpu": null,
+  "kv_cache_caps": {
+    "kv_pool": "auto",
+    "max_context": "1048576",
+    "prompt_cache": "2",
+    "conversation_cache_mib": "8192"
+  },
+  "spec_flags": "--spec 8",
+  "cuda_graphs": null,
+  "gpu_mode": null,
+  "kv": "int8",
+  "ple_io": "ram",
+  "row_cache": null,
+  "gpu_devices": null,
+  "missing": [
+    "cuda_graphs",
+    "gpu_devices",
+    "gpu_mode",
+    "row_cache",
+    "slots_per_gpu",
+    "ssd_read_gbps",
+    "tier_hits"
+  ],
+  "unavailable": {
+    "ssd_read_gbps": "not derivable from guest metadata alone; requires a measured pack read/load benchmark",
+    "tier_hits": "per-tier hit % + GB (VRAM/RAM/SSD-cold) are not derivable from guest metadata alone; require engine per-tier counters",
+    "cuda_graphs": "not exposed in supplied engine args/fixture; no flag invented",
+    "gpu_inventory[1].power_limit_w": "not supplied: nvidia-smi returned '[N/A]' (null; never 0 or duplicated)"
+  },
+  "cell_meta": {}
+}

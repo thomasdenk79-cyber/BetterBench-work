@@ -1,0 +1,884 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BetterBench Laufbericht — run</title>
+<style>
+  :root {
+    color-scheme:light;
+    --page:#f6f7f9; --surface:#fff; --surface-2:#fff;
+    --ink:#16171c; --ink-2:#454957; --muted:#626775;
+    --grid:#ebecf0; --axis:#c6c9d2; --border:#dadde4; --hover:#13152708;
+    --s1:#d73250; --s2:#087da9; --dot:#545869; --tip-bg:#fff;
+    --s1-mid:color-mix(in srgb,var(--s1) 70%,var(--surface));
+    --s1-band:color-mix(in srgb,var(--s1) 17%,transparent);
+    --s2-wash:color-mix(in srgb,var(--s2) 15%,transparent);
+    --display:"Avenir Next","Segoe UI",system-ui,sans-serif;
+    --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;
+    --mono:"SFMono-Regular",Consolas,"Liberation Mono",monospace;
+    --shadow:0 2px 4px #00000009;
+  }
+  @media screen {
+    :root:not([data-theme="light"]) {
+      color-scheme:dark;
+      --page:#101115; --surface:#141519; --surface-2:#212329;
+      --ink:#f6f6f8; --ink-2:#c5c7d0; --muted:#9b9fab;
+      --grid:#292b32; --axis:#454852; --border:#31333b; --hover:#ffffff09;
+      --s1:#ff586c; --s2:#3dbbea; --dot:#c9ccd5; --tip-bg:#24262d;
+    }
+  }
+  * { box-sizing:border-box; }
+  code { overflow-wrap:anywhere; }
+  body { background:var(--page); color:var(--ink); font:14px/1.5 var(--sans);
+         margin:0; padding:22px 3vw 56px; -webkit-font-smoothing:antialiased; }
+  .wrap { max-width:1320px; margin:auto; display:flex; flex-direction:column; gap:14px; }
+  .wrap > * { min-width:0; }
+  header { overflow-wrap:anywhere; }
+  .identity, .brand, .origin, .runbar {
+    display:flex; align-items:center; flex-wrap:wrap; }
+  .identity { gap:10px; padding-bottom:14px; border-bottom:1px solid var(--border); }
+  .brand { gap:8px; font:700 18px/1.2 var(--display); letter-spacing:-.03em; }
+  .brand svg { width:29px; height:23px; fill:var(--s1); }
+  .brand small, .origin { font:12px/1.5 var(--mono); color:var(--muted); letter-spacing:0; }
+  .origin { margin-left:auto; gap:4px 20px; }
+  #theme { color:var(--ink-2); border:1px solid var(--border); border-radius:8px;
+           background:var(--surface); padding:6px; cursor:pointer; margin-left:6px; }
+  #theme:hover { background:var(--surface-2); color:var(--ink); }
+  #theme:focus-visible { outline:2px solid var(--s2); outline-offset:3px; }
+  #theme svg { display:block; width:17px; height:17px; fill:none; stroke:currentColor;
+               stroke-width:1.7; stroke-linecap:round; }
+  [data-theme="light"] #theme .sun, #theme .moon { display:none; }
+  [data-theme="light"] #theme .moon { display:block; }
+  h1 { font:700 clamp(26px,3vw,38px)/1.17 var(--sans); letter-spacing:-.03em;
+       margin:19px 0 10px; text-wrap:balance; }
+  .runbar { gap:5px 16px; margin-top:10px; }
+  .chip { font-size:12px; color:var(--muted); display:inline-flex; align-items:center;
+          gap:6px; max-width:100%; }
+  .chip code { font:11.5px var(--mono); }
+  .swatch { width:9px; height:9px; border-radius:2px; flex:none; }
+  .finding { margin:15px 0 2px; font-size:15px; line-height:1.55; color:var(--ink-2);
+             text-wrap:pretty; }
+  .finding strong { color:var(--ink); font-weight:600; }
+  @media (max-width:800px) {
+    .origin { order:3; width:100%; font-size:11px; }
+    #theme { margin-left:auto; }
+    .runbar { gap:4px 12px; }
+    .finding { font-size:14px; }
+  }
+  .thin { color:var(--muted); cursor:help; font-weight:400; padding-left:1px; }
+  .tiles { display:flex; flex-wrap:wrap; gap:12px; }
+  .tile { container-type:inline-size; flex:1 1 185px; min-width:0; overflow-wrap:anywhere;
+          background:linear-gradient(160deg,var(--surface-2),color-mix(in srgb,var(--surface-2) 52%,var(--surface)));
+          border:1px solid var(--border); border-radius:10px; padding:15px 16px;
+          display:flex; flex-direction:column; gap:4px; box-shadow:var(--shadow); }
+  .tile .label { color:var(--ink-2); font-size:13px; font-weight:500; }
+  .reading { display:flex; align-items:center; flex-wrap:wrap; gap:4px; justify-content:space-between; }
+  .tile .val { font:600 clamp(28px,2.65vw,36px)/1.2 var(--display); letter-spacing:-.03em;
+               font-variant-numeric:tabular-nums; }
+  .tile .val small { font:400 13px var(--sans); color:var(--muted); letter-spacing:0; }
+  .tile .sub { font-size:12.5px; color:var(--muted); }
+  .profile { width:46px; height:24px; fill:var(--s1); }
+  .tile.latency .profile { fill:var(--s2); }
+  @container (max-width:186px) { .profile { display:none; } }
+  .charts { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; }
+  .charts > figure.wide,
+  .charts > figure:last-child:nth-child(odd) { grid-column:1 / -1; }
+  /* A paired figure (the composition stack beside the cache chart) keeps its
+     half-row even as the odd last child, instead of spanning full width. */
+  .charts > figure.pair:last-child { grid-column:auto; }
+  @supports (grid-template-rows: subgrid) {
+    .charts { row-gap:0; }
+    .charts > figure { display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:subgrid; grid-row:span 4;
+                       gap:0; margin-bottom:14px; }
+    .charts > figure > .chartbox { margin-top:0; align-self:start; }
+    .charts > figure > .note { align-self:end; }
+  }
+  @media (max-width: 880px) { .charts { grid-template-columns:minmax(0,1fr); } }
+  figure { margin:0; background:var(--surface); border:1px solid var(--border);
+           border-radius:10px; padding:17px 18px 13px; box-shadow:var(--shadow);
+           display:flex; flex-direction:column; gap:2px; min-width:0; }
+  figcaption { display:flex; flex-direction:column; gap:4px; margin-bottom:10px; }
+  figcaption .t { font:600 17px/1.3 var(--display); letter-spacing:-.012em; }
+  figcaption .d { font-size:13px; color:var(--ink-2); max-width:76ch; line-height:1.5; }
+  .legend { display:flex; gap:6px 18px; flex-wrap:wrap; margin:0 0 5px; align-content:flex-start; }
+  .legend:empty { margin:0; }
+  .legend > span { font-size:12px; color:var(--ink-2);
+                   display:inline-flex; align-items:center; gap:7px; }
+  .key-line { width:14px; height:2px; border-radius:1px; flex:none; }
+  .key-tick { width:2px; height:11px; border-radius:1px; flex:none; }
+  .key-range { flex:none; overflow:visible; }
+  .key-range line { stroke:var(--axis); stroke-width:1.5; stroke-linecap:round; }
+  .key-range circle { fill:var(--dot); stroke:var(--surface); stroke-width:1; }
+  .chartbox { position:relative; width:100%; min-height:40px; margin-top:auto; }
+  .chartbox svg { display:block; overflow:visible; }
+  .note { font-size:12px; color:var(--muted); margin:12px 0 0; line-height:1.5; }
+  .note:empty { margin:0; }
+
+  text { font-family:var(--mono); }
+  .tick { font-size:11px; fill:var(--muted); font-variant-numeric:tabular-nums; }
+  .axtitle { font-size:11px; fill:var(--muted); letter-spacing:.06em; }
+  .lab { font-family:var(--sans); font-size:13px; fill:var(--ink-2); }
+  .val { font-size:12px; fill:var(--ink); font-variant-numeric:tabular-nums; }
+  .val.dim { fill:var(--ink-2); }
+  .endlab { font-size:11.5px; fill:var(--ink); font-weight:600;
+            font-variant-numeric:tabular-nums; }
+  .endname { font-size:10.5px; fill:var(--muted); }
+  .reflab { font-size:10.5px; fill:var(--ink-2); }
+  .gridline { stroke:var(--grid); stroke-width:1; shape-rendering:crispEdges; }
+  .baseline { stroke:var(--axis); stroke-width:1; shape-rendering:crispEdges; }
+  .refline { stroke:var(--muted); stroke-width:1; stroke-dasharray:3 4; }
+  .cross { stroke:var(--axis); stroke-width:1; }
+  .hoverband { fill:var(--hover); }
+  .strack { stroke:var(--axis); stroke-width:1.5; stroke-linecap:round; }
+  .sdot { fill:var(--dot); stroke:var(--surface); stroke-width:1.25; }
+
+  .tip { position:absolute; pointer-events:none; opacity:0; transform:translateY(2px);
+         transition:opacity .12s ease, transform .12s ease;
+         z-index:5; background:var(--tip-bg); border:1px solid var(--border);
+         border-radius:8px; padding:9px 11px; box-shadow:0 6px 24px rgba(0,0,0,.14);
+         font-family:var(--mono); font-size:11.5px; color:var(--ink);
+         white-space:nowrap; min-width:150px; }
+  .tip.on { opacity:1; transform:none; }
+  .tip .th { color:var(--muted); font-size:10px; letter-spacing:.08em;
+             text-transform:uppercase; margin-bottom:6px; }
+  .tip .row { display:flex; align-items:center; gap:14px; justify-content:space-between;
+              line-height:1.7; }
+  .tip .nm { display:inline-flex; align-items:center; gap:6px; color:var(--ink-2); }
+  .tip b { font-weight:600; font-variant-numeric:tabular-nums; }
+  .tip .sep { height:1px; background:var(--border); margin:5px 0; }
+
+  details { background:var(--surface); border:1px solid var(--border);
+            border-radius:12px; padding:0 20px; box-shadow:var(--shadow); min-width:0; }
+  summary { cursor:pointer; padding:16px 0; font-size:14.5px; font-weight:600;
+            list-style:none; display:flex; align-items:center; gap:9px; }
+  summary::-webkit-details-marker { display:none; }
+  summary::before { content:"\25B8"; color:var(--muted); font-family:var(--mono); }
+  details[open] summary::before { content:"\25BE"; }
+  summary:focus-visible { outline:2px solid var(--s1); outline-offset:3px; border-radius:4px; }
+  .tscroll { overflow-x:auto; max-width:100%; width:100%; padding-bottom:14px;
+             scrollbar-width:auto; scrollbar-color:var(--axis) var(--grid); }
+  table { border-collapse:collapse; width:100%; table-layout:auto;
+          font-size:12.5px; font-family:var(--mono);
+          font-variant-numeric:tabular-nums; margin-bottom:14px; }
+  caption { text-align:left; font-family:var(--sans); font-size:13px; font-weight:600;
+            color:var(--ink); padding:12px 0 8px; white-space:normal;
+            overflow-wrap:anywhere; position:sticky; left:0; }
+  th, td { padding:7px 12px 7px 0; text-align:right; white-space:normal;
+           overflow-wrap:anywhere; vertical-align:middle; }
+  td.num, th.num { white-space:nowrap; overflow-wrap:normal; }
+  th:first-child, td:first-child { text-align:left; position:sticky; left:0;
+                                   z-index:1; background:var(--surface); }
+  .file-size { white-space:nowrap; }
+  .data-status { font-size:12px; color:var(--muted); margin:2px 0 6px; }
+  .data-status.synth { color:var(--s1); font-weight:600; }
+  thead th { color:var(--muted); font-weight:500; font-size:11px; letter-spacing:.05em;
+             text-transform:uppercase; border-bottom:1px solid var(--axis);
+             position:sticky; top:0; z-index:2; background:var(--surface); }
+  tbody tr + tr td { border-top:1px solid var(--grid); }
+  tbody tr:hover td { background:var(--hover); }
+  tbody td:first-child { color:var(--ink-2); }
+  .spark { display:inline-block; vertical-align:middle; overflow:visible; }
+  .sp-track { stroke:var(--axis); stroke-width:1.5; stroke-linecap:round; }
+  .sp-iqr { fill:var(--s1-mid); opacity:.55; }
+  .sp-dot { fill:var(--dot); stroke:var(--surface); stroke-width:1; }
+  .sp-med { stroke:var(--s1); stroke-width:2; stroke-linecap:round; }
+
+  footer { font-size:12.5px; color:var(--muted); border-top:1px solid var(--border);
+           padding-top:16px; overflow-wrap:anywhere; }
+  footer code { font-family:var(--mono); font-size:12px; color:var(--ink-2); }
+  noscript p { font-size:13px; color:var(--ink-2); }
+  @media (max-width: 1100px) {
+    .tscroll::before { content:"\2194 Tabelle horizontal scrollbar";
+                       display:block; font-size:11px; color:var(--muted);
+                       padding:2px 0 6px; position:sticky; left:0; }
+  }
+  @media (max-width: 899px) {
+    /* Only numeric cells stay nowrap; text cells wrap so mobile tables do not
+       grow to multi-screen widths. Sticky first column stays visible. */
+    td:first-child, th:first-child { position:sticky; left:0; z-index:1;
+                                     background:var(--surface); }
+  }
+  .b4 { background:var(--surface); border:1px solid var(--border);
+        border-radius:12px; padding:16px 20px; box-shadow:var(--shadow);
+        min-width:0; }
+  .b4 h2 { font:600 19px/1.3 var(--display); margin:0 0 8px; }
+  .b4 h3 { font:600 15px/1.3 var(--sans); margin:12px 0 6px; }
+  .b4 .finding { margin:6px 0 10px; }
+  .decision-context { font-size:12px; line-height:1.4; color:var(--ink-2); margin:2px 0 6px; }
+  .axis-caption { font-size:11.5px; line-height:1.35; color:var(--muted); margin:4px 0 0; }
+  .b4 table.kv td:first-child, .b4 table.kv th:first-child { min-width:110px; }
+  .b4-kpis { display:flex; flex-wrap:wrap; gap:10px; margin:10px 0 12px; }
+  .b4-kpi { flex:1 1 190px; min-width:0; border:1px solid var(--border);
+            border-radius:10px; padding:11px 13px; background:var(--surface-2); }
+  .b4-kpi .k { display:block; font-size:12px; color:var(--muted); }
+  .b4-kpi strong { display:block; font-size:20px; line-height:1.25;
+                   overflow-wrap:anywhere; }
+  .b4-kpi small { display:block; font-size:12px; color:var(--muted); }
+  .b4 .missing { color:var(--s1); }
+  .b4 .src { color:var(--muted); font-size:11px; }
+  .b4 .tscroll { margin-top:4px; }
+  .b4-chart-card { background:var(--surface); border:1px solid var(--border);
+                   border-radius:10px; padding:14px 16px; margin:10px 0 12px;
+                   min-width:0; }
+  .b4-chart-card figcaption .t { font:600 15px/1.3 var(--display); }
+  .b4-gif { display:block; max-width:100%; height:auto; border-radius:6px; }
+  .b4-chart { display:block; max-width:100%; height:auto; }
+  @media (min-width: 661px) and (max-width: 1066px) {
+    .tile { flex-basis:28%; }
+  }
+  @media (max-width: 660px) {
+    .tiles { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
+    .tile { padding:13px; }
+    .tile .val { font-size:25px; }
+    .profile { display:none; }
+    .tile:last-child:nth-child(odd) { grid-column:1 / -1; }
+  }
+  @media (max-width: 520px) {
+    body { padding:12px 10px 36px; }
+    .wrap { gap:10px; }
+    h1 { font-size:23px; margin:8px 0 6px; }
+    .finding { margin:8px 0 2px; font-size:13px; line-height:1.4; }
+    .b4 { padding:10px; }
+    .b4 h2 { font-size:17px; margin:0 0 4px; }
+    .decision-context { font-size:10px; line-height:1.3; margin:2px 0 4px; }
+    .b4-kpis { display:grid; grid-template-columns:repeat(3,minmax(0,1fr));
+               gap:5px; margin:6px 0 8px; }
+    .b4-kpi { padding:5px 6px; }
+    .b4-kpi .k { font-size:10px; }
+    .b4-kpi strong { font-size:14px; }
+    .b4-kpi small { font-size:9px; }
+    .b4-chart-card { padding:6px; margin:4px 0 6px; }
+    /* 26 viewBox px (26 * 390/860 ~= 10.1 px at a 390px viewport) keeps
+       the effective tick font >= 10 px per CONTRACT-INTERFACE §10; the
+       matching est_lab_w in b4_report._svg_axes uses this font. */
+    .b4-chart .tick { font-size:26px; }
+    .b4-chart .lab { font-size:26px; }
+    .axis-caption { font-size:11px; }
+    .tile { padding:10px; }
+    .tile .val { font-size:22px; }
+    figure { padding:12px 10px 10px; }
+    details { padding:0 10px; }
+  }
+  @media print {
+    #theme { display:none; }
+    figure, .tiles, tr { break-inside:avoid; }
+    body { padding:0; background:white; }
+    .charts { display:block; }
+    figure { display:block; margin-bottom:12px; }
+  }
+  .b4-motion-note { display:none; }
+  @media (prefers-reduced-motion: reduce) {
+    * { transition:none !important; }
+    .b4-gif { display:none; }
+    .b4-motion-note { display:block; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+      <div class="identity">
+        <div class="brand">
+          <svg viewBox="0 0 32 24" aria-hidden="true"><path d="M0 21 4 11H10L6 21ZM9 21 15 6H21L15 21ZM18 21 26 1H32L24 21Z"/></svg>
+          BetterBench <small>v26.12.3.0</small>
+        </div>
+        <div class="origin"><span>Lauf von · Unknown</span><span class="file-size">Dateigröße: 150,775 B</span></div>
+        <button hidden id="theme" type="button" aria-label="Switch to light mode">
+          <svg aria-hidden="true" viewBox="0 0 24 24">
+            <g class="sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></g>
+            <path class="moon" d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"/>
+          </svg>
+        </button>
+      </div>
+      <h1>BetterBench Laufbericht — Benchmark run</h1>
+    <div class="runbar"><span class="chip"><code>?</code></span><span class="chip">Korpus v?</span><span class="chip">Korpus-Prefix-Cache: ungeprüft (Legacy-Envelope)</span><span class="chip">Phasen: none</span><span class="chip">comment: live C1 power-aligned Qwen4-35B-A3B-NVFP4 on RTX 3500 Ada (guest port 18088 isolated, max-running 8 requested / 3 serving, kv-pool auto, spec 8)</span></div>
+    
+  </header>
+<section class="b4 b4-overview"><h2>Überblick: was wurde gemessen</h2><p class="data-status"><strong>Datenstatus:</strong> gespeicherte Rohdaten</p><p class="finding b4-verdict">Prefill 39.1 tok/s · Decode 46.4 tok/s — Einschränkung: SSD-Leserate nicht geliefert (not supplied)</p><p class="decision-context"><strong>Modell:</strong> not supplied · <strong>GPU:</strong> NVIDIA RTX PRO 6000 Blackwell Workstation Edition · NVIDIA RTX 3500 Ada Generation Laptop GPU · <strong>Engine/Patch:</strong> binary_path=/srv/llm-tools/basalt-qwen4-ada/bin/basalt · binary_version=0.10.0 · build_commit=728e697488-dirty; not supplied · <strong>Methode:</strong> smart-run/1 (wachsende Kontexte, Engine-Timings)</p><div class="b4-kpis"><div class="b4-kpi"><span class="k">Prefill tok/s (Headline)</span><strong>39.1</strong><small>timings.prompt_per_second median</small></div><div class="b4-kpi"><span class="k">Decode tok/s</span><strong>46.4</strong><small>smart-run decode median</small></div><div class="b4-kpi"><span class="k">Energie / Token</span><strong>not supplied</strong><small>not supplied</small></div></div><section class="b4 b4-trajectory-summary"><h3>Trajectory: category and C levels</h3><p class="note">Matched denominators: included/total measurements; missing strata stay <code>not supplied (reason)</code>, never a comparison fallback. Rollups come from <code>trajectory.summarize_trajectory</code> where present.</p><div class="tscroll"><table><caption>Per category</caption><thead><tr><th>Category</th><th>Turns</th><th>Productive</th><th>Compaction</th><th>Useful</th><th>Productive tokens</th><th>Mean prompt</th><th>Wall median (ms)</th><th>TTFT median (ms)</th><th>Errors/total</th></tr></thead><tbody><tr><td>prose</td><td class="num">2</td><td class="num">2</td><td class="num">0</td><td class="num">0</td><td class="num">512</td><td class="num">1,610.5</td><td class="num">20,783.5</td><td class="num">15,791.3</td><td class="num">0/2</td></tr><tr><td>struct</td><td class="num">2</td><td class="num">2</td><td class="num">0</td><td class="num">0</td><td class="num">256</td><td class="num">3,521.0</td><td class="num">90,152.9</td><td class="num">63,857.7</td><td class="num">1/2</td></tr></tbody></table></div><div class="tscroll"><table><caption>Per C level</caption><thead><tr><th>Level</th><th>Turns included/total</th><th>Useful</th><th>useful_rate_c</th><th>dwell_s</th><th>decode_rate_c</th><th>Status/reason</th></tr></thead><tbody><tr><td>C1</td><td class="num">4/4</td><td class="num">0</td><td class="num">not supplied (fairness.scaling_by_concurrency entry missing)</td><td class="num">not supplied (fairness.scaling_by_concurrency entry missing)</td><td class="num">not supplied (fairness.scaling_by_concurrency entry missing)</td><td class="num">not supplied — fairness.scaling_by_concurrency entry missing</td></tr><tr><td>1</td><td class="num">0/0</td><td class="num">0</td><td class="num">0.0000</td><td class="num">221.876</td><td class="num">42.24</td><td class="num">observed</td></tr></tbody></table></div></section><div class="tscroll"><table class="kv"><caption>Messgegenstand</caption><thead><tr><th>Feld</th><th>Wert</th></tr></thead><tbody><tr><td>Modell</td><td>not supplied</td></tr><tr><td>GPU</td><td>NVIDIA RTX PRO 6000 Blackwell Workstation Edition · NVIDIA RTX 3500 Ada Generation Laptop GPU</td></tr><tr><td>Checkpoint</td><td>/srv/llm-models/qwen4-ple-ab/Swift-Qwen4-35B-A3B-Basalt/Swift-Qwen4-35B-A3B-NVFP4.basalt · SHA e8b3afdd3494e4b6230fe15e627bda6fdac972787de7110701f55f3fce307052</td></tr><tr><td>Engine</td><td>binary_path=/srv/llm-tools/basalt-qwen4-ada/bin/basalt · binary_version=0.10.0 · build_commit=728e697488-dirty · SHA d087ee01b82e7401c2395cd1df32add66d5318daa4a641138d519d1e9958a4af</td></tr><tr><td>Getestete PR-Patches</td><td>not supplied</td></tr><tr><td>Methode</td><td>smart-run/1 (wachsende Kontexte, Engine-Timings)</td></tr><tr><td>Host / Zeit</td><td>p16-ubuntu2604 · 2027-01-01T12:32:20Z</td></tr></tbody></table></div><div class="b4-limits"><h3>Recommendation (single report)</h3><p class="b4-conclusion">No production recommendation yet: useful completions are not verified; retain the measured throughput evidence.</p><p class="note">Evidence:</p><ul><li>status=complete</li><li>measurements=4 (included=4, excluded=0)</li><li>useful_completions=0</li><li>quality_verified_with_source=0</li><li>energy_j=not supplied (no power log supplied (--power-log or --note power_log=/path))</li><li>best observed C=1 useful_rate_c=0.0000</li></ul></div><div class="b4-limits"><h3>Wichtigste Einschränkungen / Urteil</h3><ul><li>SSD-Leserate nicht geliefert (not supplied)</li><li>4 Pflichtfelder fehlen: SSD-Leserate, KV-/Expert-Hit-Rate, KV-/Expert-Residency-Volumen, Getestete PR-Patches</li><li>keine Leistungsreihe (Wattkurve/Energie ehrlich offen)</li><li>kein Energie/Token-Wert (Energie oder Tokenzahl fehlt)</li></ul></div><section class="b4 b4-fairness"><h3>Fairness, useful completions und Energie</h3><div class="tscroll"><table class="kv"><caption>Fairness P0-5</caption><thead><tr><th>Feld</th><th>Wert</th></tr></thead><tbody><tr><td>Fairness-Index Jain (useful completions / aktive Agent-Zeit)</td><td>not supplied (fewer than 2 admitted agents)</td></tr><tr><td>Verified-Quelle (quality_verified)</td><td>none (no measurement carries explicit quality_verified=True with provenance; verified share is honestly 0)</td></tr><tr><td>Fairness-Index Jain (Decode-TPOT-Rate)</td><td>not supplied (fewer than 2 admitted agents)</td></tr><tr><td>Useful completions/s (N_useful / wall_s)</td><td>not supplied</td></tr><tr><td>Productive output tokens/s</td><td>3.46</td></tr><tr><td>Compaction summary tokens/s</td><td>0.00</td></tr><tr><td>Energie pro nützlichem Task (J)</td><td>not supplied (no power log supplied (--power-log or --note power_log=/path))</td></tr><tr><td>Energie gesamt (J)</td><td>not supplied</td></tr><tr><td>Energie-Abdeckung</td><td>not supplied</td></tr><tr><td>min/max Rate</td><td>not supplied</td></tr><tr><td>matched_strata</td><td>prose:c1:b1, struct:c1:b2</td></tr></tbody></table></div><p class="note">missing_strata: none</p><p class="note">unknown_reasons: fewer than 2 admitted agents; no power log supplied (--power-log or --note power_log=/path); no useful completions (N_useful=0)</p><p class="note">Denominatoren: wall_s=221.876 · n_admitted=1 · matched_strata=2 · unknown_turns=0 · energy_scope=unavailable: no power log supplied (--power-log or --note power_log=/path)</p></section></section>
+
+<noscript><p>Charts need JavaScript — the full numbers are in the tables below.</p></noscript>
+
+<section class="b4 b4-trajectory"><h2>Trajectory evidence</h2>
+<h3>KV / expert / compaction time series</h3>
+<div class="tscroll"><table><caption>KV samples</caption><thead><tr><th>source</th><th>t_ns</th><th>start ms</th><th>agent</th><th>turn</th><th>status</th><th>kv_used</th><th>kv_capacity</th><th>kv_free</th><th>ratio</th><th>reason</th></tr></thead><tbody><tr><td>provider</td><td class="num">289739210380140</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">0.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289740235232037</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">732.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289741247366872</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">732.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289742253462704</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">732.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289743259087343</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">732.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289744265625513</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">732.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289745270845956</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">732.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289746275905593</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">732.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289747281342371</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">732.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289748286076378</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">732.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289749291262548</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">732.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289750296902804</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">732.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289751302713763</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">732.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289752307843135</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">732.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289753312967528</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">732.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289754319155349</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">732.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289755325048360</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">732.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289756331071370</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">732.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289757337237379</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">732.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289758343239127</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">738.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289759355617421</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">779.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289760361604069</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">838.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289761367487709</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">897.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289762373420147</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">935.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289763378669198</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">979.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289764385465019</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">2489.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289765396513150</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">2489.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289766402501582</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">2489.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289767409132663</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">2489.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289768415693517</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">2489.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289769421161202</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">2489.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289770427439170</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">2489.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289771433560173</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">2489.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289772438350770</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">2489.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289773444767232</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">2489.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289774451511395</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">2489.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289775458503206</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">2489.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289776466212532</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">2502.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289777478789875</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">2545.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289778484940300</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">2617.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289779490868140</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">2650.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289780497807549</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">2724.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289781503079014</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">3521.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289782516687974</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">3521.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289783523186021</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">3521.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289784528825712</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">3521.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289785535183163</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">3521.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289786541805883</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">metrics scrape failed: JSON (GET http://127.0.0.1:18089/metrics failed: timed out); Prometheus (GET http://127.0.0.1:18089/metrics?format=prometheus failed: timed out)</td></tr><tr><td>provider</td><td class="num">289791546876873</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">metrics scrape failed: JSON (GET http://127.0.0.1:18089/metrics failed: timed out); Prometheus (GET http://127.0.0.1:18089/metrics?format=prometheus failed: timed out)</td></tr><tr><td>provider</td><td class="num">289796551755200</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">metrics scrape failed: JSON (GET http://127.0.0.1:18089/metrics failed: timed out); Prometheus (GET http://127.0.0.1:18089/metrics?format=prometheus failed: timed out)</td></tr><tr><td>provider</td><td class="num">289801556729674</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">metrics scrape failed: JSON (GET http://127.0.0.1:18089/metrics failed: timed out); Prometheus (GET http://127.0.0.1:18089/metrics?format=prometheus failed: timed out)</td></tr><tr><td>provider</td><td class="num">289806561529957</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">3521.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289808973332446</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">3521.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289809990974935</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">3521.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289811000342407</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">3521.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289812008039383</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">3521.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289814656330812</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">3521.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289816034516351</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">3521.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289819109215851</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">3521.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289821924219782</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">3521.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289822991367283</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">3521.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289824002480667</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">3521.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289825409351228</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">3521.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289826514458820</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">3521.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289828290537254</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">3521.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289829475953958</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">3521.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289830659368260</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">3521.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289831668289445</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">3521.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289833020334945</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">3521.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289834369655630</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">3521.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289835869484548</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">3521.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289838061400323</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">3521.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289839072054901</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">3521.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289840081456923</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">3521.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289841293092281</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">3521.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289842302347789</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">3521.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289843311061244</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">3521.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289844445271897</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">3521.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289845451513659</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">3535.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289846466492342</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">3573.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289847473240906</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">3604.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289848479206786</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">3653.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289849487368848</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">3684.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289850495237229</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">3717.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289851502103217</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">3745.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289852509150430</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">3768.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289853516379159</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">5224.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289854538148437</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">5224.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289855544343740</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">5224.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289856550319248</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">5224.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289857555632353</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">5224.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289858560846451</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">5224.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289859566695792</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">5224.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289860572784791</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">5224.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289861578653975</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">5224.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289862585680124</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">5224.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289863592455357</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">5248.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289864604124841</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">5277.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289865609934474</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">5307.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289866614541021</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">5334.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289867620471137</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">5368.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289868626959164</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">5397.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289869635392541</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">5424.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289870641150945</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">5465.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289871649104313</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">metrics scrape failed: JSON (GET http://127.0.0.1:18089/metrics failed: timed out); Prometheus (GET http://127.0.0.1:18089/metrics?format=prometheus failed: timed out)</td></tr><tr><td>provider</td><td class="num">289876653394922</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">metrics scrape failed: JSON (GET http://127.0.0.1:18089/metrics failed: timed out); Prometheus (GET http://127.0.0.1:18089/metrics?format=prometheus failed: timed out)</td></tr><tr><td>provider</td><td class="num">289881657593527</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">metrics scrape failed: JSON (GET http://127.0.0.1:18089/metrics failed: timed out); Prometheus (GET http://127.0.0.1:18089/metrics?format=prometheus failed: timed out)</td></tr><tr><td>provider</td><td class="num">289886661440067</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">metrics scrape failed: JSON (GET http://127.0.0.1:18089/metrics failed: timed out); Prometheus (GET http://127.0.0.1:18089/metrics?format=prometheus failed: timed out)</td></tr><tr><td>provider</td><td class="num">289891665649869</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">metrics scrape failed: JSON (GET http://127.0.0.1:18089/metrics failed: timed out); Prometheus (GET http://127.0.0.1:18089/metrics?format=prometheus failed: timed out)</td></tr><tr><td>provider</td><td class="num">289896670279350</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">metrics scrape failed: JSON (GET http://127.0.0.1:18089/metrics failed: timed out); Prometheus (GET http://127.0.0.1:18089/metrics?format=prometheus failed: timed out)</td></tr><tr><td>provider</td><td class="num">289901674242409</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">metrics scrape failed: JSON (GET http://127.0.0.1:18089/metrics failed: timed out); Prometheus (GET http://127.0.0.1:18089/metrics?format=prometheus failed: timed out)</td></tr><tr><td>provider</td><td class="num">289906678317023</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">metrics scrape failed: JSON (GET http://127.0.0.1:18089/metrics failed: timed out); Prometheus (GET http://127.0.0.1:18089/metrics?format=prometheus failed: timed out)</td></tr><tr><td>provider</td><td class="num">289911682429565</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">metrics scrape failed: JSON (GET http://127.0.0.1:18089/metrics failed: timed out); Prometheus (GET http://127.0.0.1:18089/metrics?format=prometheus failed: timed out)</td></tr><tr><td>provider</td><td class="num">289916686302448</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">metrics scrape failed: JSON (GET http://127.0.0.1:18089/metrics failed: timed out); Prometheus (GET http://127.0.0.1:18089/metrics?format=prometheus failed: timed out)</td></tr><tr><td>provider</td><td class="num">289921690430194</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">metrics scrape failed: JSON (GET http://127.0.0.1:18089/metrics failed: timed out); Prometheus (GET http://127.0.0.1:18089/metrics?format=prometheus failed: timed out)</td></tr><tr><td>provider</td><td class="num">289926694405190</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">metrics scrape failed: JSON (GET http://127.0.0.1:18089/metrics failed: timed out); Prometheus (GET http://127.0.0.1:18089/metrics?format=prometheus failed: timed out)</td></tr><tr><td>provider</td><td class="num">289931698410331</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">metrics scrape failed: JSON (GET http://127.0.0.1:18089/metrics failed: timed out); Prometheus (GET http://127.0.0.1:18089/metrics?format=prometheus failed: timed out)</td></tr><tr><td>provider</td><td class="num">289936702665477</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">metrics scrape failed: JSON (GET http://127.0.0.1:18089/metrics failed: timed out); Prometheus (GET http://127.0.0.1:18089/metrics?format=prometheus failed: timed out)</td></tr><tr><td>provider</td><td class="num">289941707438776</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">metrics scrape failed: JSON (GET http://127.0.0.1:18089/metrics failed: timed out); Prometheus (GET http://127.0.0.1:18089/metrics?format=prometheus failed: timed out)</td></tr><tr><td>provider</td><td class="num">289946712376647</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">metrics scrape failed: JSON (GET http://127.0.0.1:18089/metrics failed: timed out); Prometheus (GET http://127.0.0.1:18089/metrics?format=prometheus failed: timed out)</td></tr><tr><td>provider</td><td class="num">289951716458001</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">metrics scrape failed: JSON (GET http://127.0.0.1:18089/metrics failed: timed out); Prometheus (GET http://127.0.0.1:18089/metrics?format=prometheus failed: timed out)</td></tr><tr><td>provider</td><td class="num">289956720399577</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">5475.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289958694476743</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">5475.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289959702179605</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">5475.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>provider</td><td class="num">289960709555419</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">unknown</td><td class="num">5475.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>measurement[0]</td><td class="num">289739210380140</td><td class="num">33.958016021642834</td><td class="num">A1</td><td class="num">1</td><td class="num">unknown</td><td class="num">0.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>measurement[1]</td><td class="num">289763378669198</td><td class="num">24265.84179501515</td><td class="num">A1</td><td class="num">2</td><td class="num">unknown</td><td class="num">979.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>measurement[2]</td><td class="num">289780497807549</td><td class="num">41602.58270899067</td><td class="num">A1</td><td class="num">3</td><td class="num">unknown</td><td class="num">2724.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr><tr><td>measurement[3]</td><td class="num">289852509150430</td><td class="num">113660.47328303102</td><td class="num">A1</td><td class="num">4</td><td class="num">unknown</td><td class="num">3768.0</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">engine does not implement kv_ceiling()</td></tr></tbody></table></div>
+<div class="tscroll"><table><caption>Expert samples</caption><thead><tr><th>source</th><th>t_ns</th><th>agent</th><th>resident bytes</th><th>demand hit rate</th></tr></thead><tbody><tr><td>provider</td><td class="num">289739210380140</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289740235232037</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289741247366872</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289742253462704</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289743259087343</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289744265625513</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289745270845956</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289746275905593</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289747281342371</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289748286076378</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289749291262548</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289750296902804</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289751302713763</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289752307843135</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289753312967528</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289754319155349</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289755325048360</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289756331071370</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289757337237379</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289758343239127</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289759355617421</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289760361604069</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289761367487709</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289762373420147</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289763378669198</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289764385465019</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289765396513150</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289766402501582</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289767409132663</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289768415693517</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289769421161202</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289770427439170</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289771433560173</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289772438350770</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289773444767232</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289774451511395</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289775458503206</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289776466212532</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289777478789875</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289778484940300</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289779490868140</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289780497807549</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289781503079014</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289782516687974</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289783523186021</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289784528825712</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289785535183163</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289806561529957</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289808973332446</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289809990974935</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289811000342407</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289812008039383</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289814656330812</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289816034516351</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289819109215851</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289821924219782</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289822991367283</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289824002480667</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289825409351228</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289826514458820</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289828290537254</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289829475953958</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289830659368260</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289831668289445</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289833020334945</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289834369655630</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289835869484548</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289838061400323</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289839072054901</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289840081456923</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289841293092281</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289842302347789</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289843311061244</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289844445271897</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289845451513659</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289846466492342</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289847473240906</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289848479206786</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289849487368848</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289850495237229</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289851502103217</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289852509150430</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289853516379159</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289854538148437</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289855544343740</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289856550319248</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289857555632353</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289858560846451</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289859566695792</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289860572784791</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289861578653975</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289862585680124</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289863592455357</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289864604124841</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289865609934474</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289866614541021</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289867620471137</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289868626959164</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289869635392541</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289870641150945</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289956720399577</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289958694476743</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289959702179605</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>provider</td><td class="num">289960709555419</td><td class="num">not supplied (not recorded)</td><td class="num">5810159616</td><td class="num">not supplied (not recorded)</td></tr><tr><td>measurement[0]</td><td class="num">289739210380140</td><td class="num">A1</td><td class="num">5810159616.0</td><td class="num">not supplied (not recorded)</td></tr><tr><td>measurement[1]</td><td class="num">289763378669198</td><td class="num">A1</td><td class="num">5810159616.0</td><td class="num">not supplied (not recorded)</td></tr><tr><td>measurement[2]</td><td class="num">289780497807549</td><td class="num">A1</td><td class="num">5810159616.0</td><td class="num">not supplied (not recorded)</td></tr><tr><td>measurement[3]</td><td class="num">289852509150430</td><td class="num">A1</td><td class="num">5810159616.0</td><td class="num">not supplied (not recorded)</td></tr></tbody></table></div>
+<p class="note">Compactions: not supplied (no sessions[].compactions[] or compaction measurements supplied).</p>
+<h3>Raw / spec evidence</h3>
+<div class="tscroll"><table><caption>Capability decision</caption><thead><tr><th>Field</th><th>Value</th></tr></thead><tbody><tr><td>capability_decision</td><td class="num">unknown</td></tr><tr><td>capability_reason</td><td class="num">capability_provider missing</td></tr><tr><td>verified</td><td class="num">False</td></tr><tr><td>raw_spec_mode</td><td class="num">unknown</td></tr><tr><td>evidence_kind</td><td class="num">not supplied (not recorded in run capability/spec fields)</td></tr><tr><td>spec_control_arm</td><td class="num">not supplied (not recorded in run capability/spec fields)</td></tr><tr><td>spec_control_arm_match</td><td class="num">{&#x27;arm&#x27;: None, &#x27;matched&#x27;: None, &#x27;reason&#x27;: &#x27;spec_control_arm not declared&#x27;}</td></tr><tr><td>raw_measurements</td><td class="num">0</td></tr><tr><td>raw_excluded_unsupported</td><td class="num">0</td></tr><tr><td>raw_exclusion_reason</td><td class="num">not supplied (not recorded in run capability/spec fields)</td></tr></tbody></table></div>
+<p class="note">native_exact and api_timing are distinct evidence kinds; unsupported RAW rows remain excluded and are not compared as spec-off.</p>
+<h3>Per-agent details</h3>
+<div class="tscroll"><table><caption>Per agent</caption><thead><tr><th>agent</th><th>status</th><th>stop_reason</th><th>turns</th><th>useful</th><th>useful_rate</th><th>mean_tpot_ms</th><th>active_s</th><th>errors</th><th>unknown</th><th>compactions</th><th>refusal events</th><th>cancellation events</th><th>energy_j</th><th>not_useful_reasons</th></tr></thead><tbody><tr><td>A1</td><td class="num">stopped</td><td class="num">error</td><td class="num">4</td><td class="num">0</td><td class="num">0.0</td><td class="num">23.67665007159303</td><td class="num">221.876163651</td><td class="num">1</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">not supplied (not recorded)</td><td class="num">[&#x27;context_off_target event&#x27;, &#x27;finish_reason: length&#x27;, &#x27;measurement status: error&#x27;]</td></tr></tbody></table></div>
+<h3>Errors / refusals / cancellations</h3>
+<div class="tscroll"><table><caption>Recorded failures</caption><thead><tr><th>kind</th><th>agent</th><th>category</th><th>turn</th><th>status</th><th>reason</th></tr></thead><tbody><tr><td>measurement</td><td class="num">A1</td><td class="num">struct</td><td class="num">4</td><td class="num">error</td><td class="num">protocol_error</td></tr><tr><td>event</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">not supplied (not recorded)</td><td class="num">run_ended</td><td class="num">completed</td></tr></tbody></table></div>
+</section>
+<section class="b4 b4-telemetry"><h2>Server-Telemetrie (KV / Expert / PLE)</h2>
+<div class="tscroll"><table class="kv"><caption>KV / Expert / PLE</caption><thead><tr><th>Feld</th><th>Wert</th></tr></thead><tbody><tr><td>kv_allocated_tokens</td><td>not supplied</td></tr><tr><td>kv_reserved_tokens</td><td>not supplied</td></tr><tr><td>kv_used_tokens</td><td>3768.0</td></tr><tr><td>kv_capacity_tokens</td><td>not supplied</td></tr><tr><td>kv_free_tokens</td><td>not supplied</td></tr><tr><td>kv_active_tokens</td><td>not supplied</td></tr><tr><td>kv_retained_tokens</td><td>not supplied</td></tr><tr><td>kv_pinned_tokens</td><td>not supplied</td></tr><tr><td>kv_reclaimable_tokens</td><td>not supplied</td></tr><tr><td>kv_active_blocks</td><td>not supplied</td></tr><tr><td>kv_retained_blocks</td><td>not supplied</td></tr><tr><td>kv_pinned_blocks</td><td>not supplied</td></tr><tr><td>kv_reclaimable_blocks</td><td>not supplied</td></tr><tr><td>expert_demand_hit_rate</td><td>not supplied (engine does not implement kv_ceiling())</td></tr><tr><td>expert_lookups_total</td><td>not supplied</td></tr><tr><td>expert_lookups_delta</td><td>not supplied</td></tr><tr><td>expert_eligible_lookups_delta</td><td>not supplied</td></tr><tr><td>expert_resident_gpu_bytes</td><td>not supplied</td></tr><tr><td>expert_resident_peer_bytes</td><td>not supplied</td></tr><tr><td>expert_resident_ram_bytes</td><td>not supplied</td></tr><tr><td>expert_resident_ssd_bytes</td><td>not supplied</td></tr><tr><td>ple_logical_bytes</td><td>not supplied</td></tr><tr><td>ple_allocated_bytes</td><td>not supplied</td></tr><tr><td>ple_mapped_bytes</td><td>not supplied</td></tr><tr><td>ple_resident_unique_bytes</td><td>not supplied</td></tr><tr><td>ple_ssd_only_bytes</td><td>not supplied</td></tr></tbody></table></div>
+<p class="note">events: not supplied (keine serverseitigen Lifecycle-Events).</p>
+</section>
+<section class="b4 b4-power"><h2>Leistung, Wattkurve und Energie</h2>
+<p class="note">Wattkurve: not supplied (no power log supplied (--power-log or --note power_log=/path)).</p>
+<p class="note">Watt-Zeitreihe: not supplied.</p>
+<div class="tscroll"><table><caption>Energie je Stufe (Trapez-Integration über 1-Hz-Leistungsreihe)</caption><thead><tr><th>Stufe</th><th>Energie</th><th>Tokens</th><th>Energie / Token</th><th>Abdeckung</th></tr></thead><tbody><tr><td>stage: prose</td><td class="num">not supplied</td><td class="num">512</td><td class="num">not supplied</td><td class="num">not supplied</td></tr>
+<tr><td>stage: struct</td><td class="num">not supplied</td><td class="num">256</td><td class="num">not supplied</td><td class="num">not supplied</td></tr>
+<tr><td>total: total</td><td class="num">not supplied</td><td class="num">not supplied</td><td class="num">not supplied</td><td class="num">not supplied</td></tr></tbody></table></div>
+</section>
+<section class="b4 b4-owner"><h2>Pflichtfelder je Lauf</h2><p class="note">Quelle: results machine.server/server_adapter. Fehlende Metadaten bleiben <code>not supplied</code>; nichts wird aus dem Client abgeleitet.</p><div class="tscroll"><table class="kv"><caption>Vom Owner geforderte Maschinen-, Checkpoint- und Engine-Felder</caption><thead><tr><th>Feld</th><th>Wert</th></tr></thead><tbody><tr><td>GPU-Modell</td><td>NVIDIA RTX PRO 6000 Blackwell Workstation Edition · NVIDIA RTX 3500 Ada Generation Laptop GPU</td></tr>
+<tr><td>GPU-Wattlimit</td><td>GPU0 450 W · GPU1 not supplied</td></tr>
+<tr><td>GPU-VRAM belegt / gesamt</td><td>GPU0 94,714 / 97,887 MiB (96.8%) · GPU1 11,564 / 12,282 MiB (94.2%)</td></tr>
+<tr><td>GPU-Wattverbrauch (letzte Probe / Peak)</td><td>GPU0 442.79 W; GPU1 32.25 W (server-meta snapshot; no power_series) <span class="src">server-meta snapshot</span></td></tr>
+<tr><td>CPU-Modell</td><td>13th Gen Intel(R) Core(TM) i9-13950HX</td></tr>
+<tr><td>CPU-Last</td><td>loadavg_1m=5.877, loadavg_5m=7.677, loadavg_15m=7.523, unit=linux_loadavg_1_5_15m (runnable tasks), logical_cpus=16, timestamp=2027-01-01T12:32:20Z</td></tr>
+<tr><td>SSD-Typ / Größe</td><td>virtiofs · size not supplied (not in guest meta)</td></tr>
+<tr><td>SSD-Leserate</td><td class="missing">not supplied (not derivable from guest meta)</td></tr>
+<tr><td>KV-/Expert-Hit-Rate</td><td class="missing">not supplied (engine does not implement kv_ceiling())</td></tr>
+<tr><td>KV-/Expert-Residency-Volumen</td><td class="missing">not supplied (keine Server-KV-/Expert-Volumina im Rohergebnis; kein Client-History-/VRAM-Proxy)</td></tr>
+<tr><td>Checkpoint-Pfad</td><td>/srv/llm-models/qwen4-ple-ab/Swift-Qwen4-35B-A3B-Basalt/Swift-Qwen4-35B-A3B-NVFP4.basalt</td></tr>
+<tr><td>Checkpoint-Größe / Quantisierung</td><td>32.0 GiB (34,384,266,875 B) · quant NVFP4</td></tr>
+<tr><td>Checkpoint-SHA-256</td><td>e8b3afdd3494e4b6230fe15e627bda6fdac972787de7110701f55f3fce307052</td></tr>
+<tr><td>Engine-Version / Pfad</td><td>binary_path=/srv/llm-tools/basalt-qwen4-ada/bin/basalt · binary_version=0.10.0 · build_commit=728e697488-dirty</td></tr>
+<tr><td>Engine-SHA-256</td><td>d087ee01b82e7401c2395cd1df32add66d5318daa4a641138d519d1e9958a4af</td></tr>
+<tr><td>Getestete PR-Patches</td><td class="missing">not supplied</td></tr></tbody></table></div></section>
+
+  <details class="hardening"><summary>Detaillierte Hardening-Abschnitte</summary><div class="hardening-body"><h2>1. Setup / machine block</h2>
+<div class="tscroll"><table><thead><tr><th>Field</th><th>Value</th></tr></thead><tbody><tr><td>Date/window (UTC/local)</td><td>not supplied · sampler 2027-01-01T13:32:26+0100 · 221.9 s</td></tr><tr><td>Host (client local)</td><td>not supplied · not supplied</td></tr><tr><td>Kernel (client local)</td><td>not supplied · not supplied</td></tr><tr><td>Scheduler (client hint)</td><td>not supplied</td></tr><tr><td>CPU</td><td>not supplied · 0 logical / not supplied physical</td></tr><tr><td>RAM</td><td>— · MTs/modules: not supplied</td></tr><tr><td>Local GPU / PCIe</td><td>not supplied</td></tr><tr><td>VFIO (client local)</td><td>driver=not supplied · devices=0</td></tr><tr><td>Tools</td><td>BetterBench <code>not supplied</code> @ <code>not supplied</code> · basalt-bench <code>0.10.0</code></td></tr><tr><td>Server: host</td><td>p16-ubuntu2604</td></tr><tr><td>Server: guest VM / kernel</td><td>kvm / 7.0.0-48-generic</td></tr><tr><td>Server: GPU0 / GPU1</td><td>NVIDIA RTX PRO 6000 Blackwell Workstation Edition / NVIDIA RTX 3500 Ada Generation Laptop GPU</td></tr><tr><td>Server: driver/CUDA</td><td>driver 620.70.06</td></tr><tr><td>Server: power limit</td><td>GPU0=450 W; GPU1=[N/A] (source=nvidia-smi)</td></tr><tr><td>Server: VFIO</td><td>not supplied</td></tr><tr><td>Server: eGPU link (TB vs PCIe)</td><td>not supplied</td></tr><tr><td>Server: pool parameters</td><td>not supplied</td></tr><tr><td>Server: binary / pack SHA-256</td><td>d087ee01b82e7401c2395cd1df32add66d5318daa4a641138d519d1e9958a4af / e8b3afdd3494e4b6230fe15e627bda6fdac972787de7110701f55f3fce307052</td></tr></tbody></table></div>
+<p>*Server-adapter fields not supplied: egpu_link, pool_params, vfio (placeholder: <code>not supplied</code>).*</p>
+<h2>2. System state per cell/phase (client, mean during measurement)</h2>
+<div class="tscroll"><table><thead><tr><th>Cell/phase</th><th>RAM free (GiB)</th><th>Swap / zram compr. (GiB)</th><th>ARC (GiB)</th><th>Load 1m</th><th>CPU %</th><th>IO read MB/s</th><th>IO write MB/s</th><th>PCIe/TB</th></tr></thead><tbody><tr><td>trajectory (warm)</td><td>5.1</td><td>17.7 / 4.2</td><td>6.0</td><td>2.27</td><td>12.5 %</td><td>191.8</td><td>1.0</td><td>NVIDIA RTX PRO 4000 Blackwell Generation Laptop GPU gen2/x16</td></tr></tbody></table></div>
+<p>*Missing: pcie_tx_rx: nvidia-smi --query-gpu exposes no PCIe tx/rx counters.*</p>
+<h2>3. Structure per cell (cold separate, warm = headline)</h2>
+<ul><li><strong>cold</strong> (load + first prefill only): engine load not supplied · first prefill: not supplied — separate cold row, excluded from warm comparison.</li><li><strong>warm</strong> (headline): preconditions: not supplied · warm verification: <strong>client_preconditions_only</strong> (source: not supplied, ARC: not supplied).</li><li>ARC/pagecache warmth on the server cannot be verified from an HTTP client; requires a server-adapter field.</li></ul>
+<h2>4. Core table (warm headline) — BetterBench</h2>
+<div class="tscroll"><table><thead><tr><th>Cell (FS · IO · RC)</th><th>Modus</th><th>Kat.</th><th>Prefill tok/s</th><th>Decode agg tok/s</th><th>ms/window</th><th>passes/s</th><th>TTFT p95 ms</th><th>TPOT p95 ms</th><th>Expert-VRAM-Hit %</th><th>PLE-RC Hit % / Füll %</th></tr></thead><tbody><tr><td>unique_nonce=not supplied · prefill_cacheable=not supplied</td><td>—</td><td>not supplied</td><td>not supplied</td><td>not supplied</td><td>not supplied</td><td>not supplied</td><td>not supplied</td><td>not supplied</td><td>not supplied</td><td>not supplied</td></tr></tbody></table></div>
+<p>*Mode: warm. <code>not supplied</code> marks fields an HTTP client cannot observe or fields owned by merged Stufe A (p95/TPOT/ms/window/passes/s); they are read here when present and never estimated.*</p>
+<p>*Definitions: Expert-VRAM-Hit = share of expert lookups served from VRAM in the window; PLE-RC Hit/Füll = row-cache hit share and occupancy of capacity; only explicit server/adapter values are accepted (never derived from HTTP timings).*</p>
+<h2>5. Engine / system details per cell</h2>
+<ul><li>Config: greedy=not supplied · warmup=not supplied · passes=not supplied · prefill_warmup=not supplied · depths=not supplied</li><li>Corpus hash: <code>not supplied</code> · revision: <code>not supplied</code> · endpoint: <code>not supplied</code></li><li>Engine fields definitions: expert_vram_hit_pct: share of expert lookups served from VRAM in the measurement window; requires server-reported counter/per-request value (engine log or timings adapter), not derivable from client HTTP timing; ple_rc_hit_pct: share of PLE row-cache lookups served from the cache; requires server-side counter/per-request value; ple_rc_fill_pct: PLE row-cache occupancy as percentage of capacity; requires server-side gauge/counter</li><li>Engine fields <code>not supplied</code>: expert_vram_hit_pct, ple_rc_hit_pct, ple_rc_fill_pct</li><li>Sampler: 217 samples over 221.9 s @ 1.0 s · poll mean/max 30.4/59.1 ms · CPU 0.10 %</li><li>GPU <code>NVIDIA RTX PRO 4000 Blackwell Generation Laptop GPU</code> (00000000:02:00.0): util mean/max 16.3 %/100.0 % · power avg/max 23.3 W/105.1 W · SM avg 568 MHz · VRAM max 15534 MiB · PCIe tx/rx not supplied</li><li>Parity output-hash / drift-control: not supplied (not readable by HTTP client; server adapter field)</li><li>ABBA run order across tools: see parallel protocol in the hardening concept; merged Stufe A provides ABBA CLI mode (no ABBA block in this results file: not supplied)</li><li>Raw paths: results JSON + HTML beside it; cold first-prefill rows: not supplied</li></ul>
+<h2>6. Honesty box</h2>
+<ul><li>Not proven / missing:</li><li>Machine block is <strong>client_local</strong>; server-side setup fields <code>not supplied</code>: cuda_graphs, gpu_devices, gpu_mode, row_cache, slots_per_gpu, ssd_read_gbps, tier_hits.</li><li>Warm verification: <strong>client_preconditions_only</strong> (source: not supplied); server ARC/pagecache warmth is not observable over HTTP.</li><li>cold_contaminated: no contamination detected by client-observable checks.</li><li>Engine fields <code>not supplied</code>: expert_vram_hit_pct, ple_rc_hit_pct, ple_rc_fill_pct (client cannot derive Expert-VRAM-Hit or PLE-RC values).</li><li>PCIe tx/rx: not supplied (nvidia-smi query-gpu has no throughput counter).</li><li>Stufe A fields (p95, TPOT, ms/window, passes/s, ABBA) are merged and rendered here when present; missing values stay <code>not supplied</code>.</li><li>Sampler missing: pcie_tx_rx: nvidia-smi --query-gpu exposes no PCIe tx/rx counters.</li><li>Confounders:</li><li>unique_nonce=not supplied · prefill_cacheable=not supplied · concurrency_multiturn=not supplied</li><li>eGPU Thunderbolt vs PCIe and pool parameters are server-adapter fields; without them cross-cell comparison is confounded.</li><li>Raw data: <code>results.json</code> · corpus hash <code>not supplied</code> · revision <code>not supplied</code></li></ul></div></details>
+  <footer>Generated by BetterBench 26.12.3.0 from a corpus v? run. <strong>Provenance warning:</strong> run revision unknown (not a git checkout, or git unavailable) — results cannot be tied to a code state. <strong>Provenance warning:</strong> corpus hash is not a full SHA-256 (missing) — corpus identity cannot be verified. Results are only comparable within a corpus version.</footer>
+</div>
+<script>
+"use strict";
+const D = {"cats": [], "runs": [], "decode": [], "decodeIqr": [], "decodePasses": [], "cv": [], "itlLow": [], "itlMed": [], "itlHigh": [], "batched": false, "updP50": [], "updP99": [], "tokPerUpd": [], "ttft50": [], "combined": null, "conc": {"levels": [], "agg": [], "t50": [], "t99": [], "per": [], "ok": [], "req": [], "perPasses": [], "multiturn": false, "seed50": [], "hit": []}, "pre": {"depths": [], "tok": [], "low": [], "med": [], "high": [], "t50": [], "passes": []}, "mt": {"turns": [], "n": [], "prompt": [], "cached": [], "hit": [], "ttft50": [], "ttftLo": [], "ttftHi": [], "noncached": [], "reported": false}};
+const NS = "http://www.w3.org/2000/svg";
+const theme = document.getElementById("theme");
+if (theme) {
+  theme.hidden = false;
+  theme.onclick = () => {
+    const root = document.documentElement;
+    const light = root.dataset.theme !== "light";
+    root.dataset.theme = light ? "light" : "dark";
+    theme.setAttribute("aria-label", light ? "Switch to dark mode" : "Switch to light mode");
+  };
+}
+const el = (n, a, txt) => { const e = document.createElementNS(NS, n);
+  for (const k in a) e.setAttribute(k, a[k]);
+  if (txt !== undefined) e.textContent = txt; return e; };
+const fmt = (v, d) => (v === null || v === undefined) ? "—"
+  : v.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
+const has = v => v !== null && v !== undefined;
+const esc = s => String(s).replace(/[&<>"]/g,
+  c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+const box = id => document.getElementById(id);
+const maxOf = arrs => Math.max(0, ...arrs.flat().filter(has));
+
+/* Text is measured, not guessed, so label columns fit their longest label. */
+const CSSV = getComputedStyle(document.documentElement);
+const SANS = CSSV.getPropertyValue("--sans") || "system-ui, sans-serif";
+const MONO = CSSV.getPropertyValue("--mono") || "monospace";
+const FONT = { lab: "13px " + SANS, val: "12px " + MONO, tick: "10.5px " + MONO,
+               end: "600 11.5px " + MONO };
+const _cx = document.createElement("canvas").getContext("2d");
+const textW = (s, f) => { _cx.font = f; return _cx.measureText(String(s)).width; };
+
+/* Clean axis steps: 1 / 2 / 2.5 / 5 × 10^k, compact (10K) once an axis reaches it. */
+function scaleN(lo, hi, n) {
+  const raw = (hi - lo) / n, p = Math.pow(10, Math.floor(Math.log10(raw))), m = raw / p;
+  const step = (m <= 1 ? 1 : m <= 2 ? 2 : m <= 2.5 ? 2.5 : m <= 5 ? 5 : 10) * p;
+  const a = Math.floor(lo / step + 1e-9) * step, b = Math.ceil(hi / step - 1e-9) * step;
+  const ticks = [];
+  for (let v = a; v <= b + step * 1e-6; v += step) ticks.push(+v.toFixed(10));
+  return { min: a, max: b, ticks, step };
+}
+/* Try a few tick counts around `n` and keep the one whose top sits closest
+   above the data, so a 249 max gets a 250 axis rather than 300. */
+function scale(lo, hi, n) {
+  if (!(hi > lo)) hi = lo + 1;
+  let best = null;
+  for (let k = Math.max(2, n - 1); k <= n + 1; k++) {
+    const s = scaleN(lo, hi, k);
+    if (s.ticks.length > n + 2) continue;
+    if (!best || s.max < best.max - 1e-9) best = s;
+  }
+  return best || scaleN(lo, hi, n);
+}
+function tickFmt(sc) {
+  if (sc.max >= 10000) {
+    const d = (sc.step / 1000) % 1 ? 1 : 0;
+    return v => v === 0 ? "0" : fmt(v / 1000, d) + "K";
+  }
+  const d = sc.step < 1 ? (sc.step < 0.1 ? 2 : 1) : (sc.step % 1 ? 1 : 0);
+  return v => fmt(v, v === 0 ? 0 : d);
+}
+/* 1024 → 1K, 262144 → 256K, 250000 → 250K, 1048576 → 1M */
+function depthLabel(d) {
+  if (d >= 1e6 && d % 1e6 === 0) return d / 1e6 + "M";
+  if (d >= 1000 && d % 1000 === 0) return d / 1000 + "K";
+  if (d >= 1048576 && d % 1048576 === 0) return d / 1048576 + "M";
+  if (d >= 1024 && d % 1024 === 0) return d / 1024 + "K";
+  if (d >= 1e6) return fmt(d / 1e6, d % 1e6 ? 1 : 0) + "M";
+  if (d >= 1000) return fmt(d / 1000, d >= 10000 || d % 1000 === 0 ? 0 : 1) + "K";
+  return String(d);
+}
+
+/* --- tooltip --- */
+function tipFor(b) {
+  if (!b._tip) { b._tip = document.createElement("div"); b._tip.className = "tip";
+                 b.appendChild(b._tip); }
+  return b._tip;
+}
+function showTip(b, x, y, html) {
+  const t = tipFor(b); t.innerHTML = html; t.classList.add("on");
+  let left = x + 16;
+  if (left + t.offsetWidth > b.clientWidth) left = x - t.offsetWidth - 16;
+  t.style.left = Math.max(0, left) + "px";
+  t.style.top = Math.max(-6, y - t.offsetHeight / 2) + "px";
+}
+const hideTip = b => { if (b._tip) b._tip.classList.remove("on"); };
+const row = (color, name, val) =>
+  `<div class="row"><span class="nm">${color
+    ? `<span class="swatch" style="background:${color}"></span>` : ""}${name}</span><b>${val}</b></div>`;
+const sep = '<div class="sep"></div>';
+
+/* Charts draw at the box's real pixel width (so type stays one size at any
+   width) and redraw when it changes. */
+function mount(id, draw) {
+  const b = box(id); if (!b) return;
+  let w = 0;
+  const render = () => {
+    const nw = Math.floor(b.clientWidth);
+    if (nw < 60 || nw === w) return;
+    w = nw;
+    const old = b.querySelector("svg"); if (old) old.remove();
+    hideTip(b);
+    b.insertBefore(draw(b, nw), b.firstChild);
+  };
+  render();
+  if ("ResizeObserver" in window) {
+    let raf = 0;
+    new ResizeObserver(() => { cancelAnimationFrame(raf); raf = requestAnimationFrame(render); })
+      .observe(b);
+  }
+}
+
+/* A bar growing from the left baseline: square at the base, 4px round at the data end. */
+function hbarPath(x0, y, w, h) {
+  w = Math.max(w, 1.5);
+  const r = Math.min(4, h / 2, w);
+  return `M${x0},${y}H${x0 + w - r}A${r},${r} 0 0 1 ${x0 + w},${y + r}` +
+         `V${y + h - r}A${r},${r} 0 0 1 ${x0 + w - r},${y + h}H${x0}Z`;
+}
+
+/* --- ranked horizontal rows: bars, or a floating range, plus an optional
+       per-pass strip under each row --- */
+function rows(b, W, o) {
+  const R = o.rows, n = R.length;
+  const L = Math.max(1, ...R.map(r => r.bars ? r.bars.length : 1));
+  const strip = R.some(r => r.passes && r.passes.length);
+  const BH = L > 1 ? 9 : 12, LG = 4, PADY = 6, SH = strip ? 11 : 0;
+  const RH = Math.max(o.rowH || 0, PADY * 2 + L * BH + (L - 1) * LG + SH);
+  const labW = Math.ceil(Math.min(W * 0.4, Math.max(...R.map(r => textW(r.label, FONT.lab)))) + 16);
+  const valW = Math.ceil(Math.max(textW(o.unit || "", FONT.tick),
+                                  ...R.flatMap(r => r.vals.map(v => textW(v, FONT.val))))) + 20;
+  const M = { t: 22, r: valW, b: 22, l: labW };
+  const iw = Math.max(40, W - M.l - M.r), plotB = M.t + n * RH;
+  const H = plotB + M.b;
+  const sc = scale(0, o.max, iw < 280 ? 3 : 6), tf = tickFmt(sc);
+  const X = v => M.l + (iw * (v - sc.min)) / (sc.max - sc.min);
+  const svg = el("svg", { width: W, height: H, viewBox: `0 0 ${W} ${H}`, role: "img",
+                          "aria-label": o.aria });
+  const hb = el("rect", { class: "hoverband", x: 0, width: W, height: RH, rx: 6, opacity: 0 });
+  svg.appendChild(hb);
+  sc.ticks.forEach(t => {
+    svg.appendChild(el("line", { x1: X(t), x2: X(t), y1: M.t - 4, y2: plotB,
+                                 class: t === sc.min ? "baseline" : "gridline" }));
+    svg.appendChild(el("text", { x: X(t), y: plotB + 17, class: "tick", "text-anchor": "middle" },
+                       tf(t)));
+  });
+  if (o.unit) svg.appendChild(el("text", { x: W - 2, y: M.t - 10, class: "axtitle",
+                                           "text-anchor": "end" }, o.unit.toUpperCase()));
+  const hits = [];
+  R.forEach((r, i) => {
+    const y0 = M.t + i * RH, cy = y0 + PADY, laneH = L * BH + (L - 1) * LG;
+    svg.appendChild(el("text", { x: M.l - 12, y: cy + laneH / 2 + 4.5, class: "lab",
+                                 "text-anchor": "end" }, r.label));
+    if (r.range) {
+      const { lo, md, hi } = r.range;
+      if (has(lo) && has(hi)) {
+        svg.appendChild(el("rect", { x: X(lo), y: cy, width: Math.max(4, X(hi) - X(lo)),
+                                     height: BH, rx: 4, fill: "var(--s1-mid)" }));
+        if (has(md)) svg.appendChild(el("line", { x1: X(md), x2: X(md), y1: cy - 3, y2: cy + BH + 3,
+          stroke: "var(--ink)", "stroke-width": 2, "stroke-linecap": "round" }));
+      }
+    } else {
+      r.bars.forEach((bar, k) => {
+        if (!has(bar.v)) return;
+        svg.appendChild(el("path", { d: hbarPath(X(0), cy + k * (BH + LG), X(bar.v) - X(0), BH),
+                                     fill: bar.color }));
+      });
+    }
+    r.vals.forEach((v, k) => svg.appendChild(el("text", {
+      x: W - 2, y: cy + k * (BH + LG) + BH / 2 + 4, "text-anchor": "end",
+      class: k ? "val dim" : "val" }, v)));
+    const p = r.passes || [];
+    if (p.length) {
+      const sy = cy + laneH + 7.5;
+      if (p.length > 1) svg.appendChild(el("line", { x1: X(p[0]), x2: X(p[p.length - 1]),
+                                                     y1: sy, y2: sy, class: "strack" }));
+      p.forEach(v => svg.appendChild(el("circle", { cx: X(v), cy: sy, r: 2.6, class: "sdot" })));
+    }
+    const hit = el("rect", { x: 0, y: y0, width: W, height: RH, fill: "transparent" });
+    hit.style.cursor = "crosshair";
+    hit.addEventListener("pointerenter", () => {
+      hb.setAttribute("y", y0); hb.setAttribute("opacity", 1);
+      showTip(b, Math.min(X(has(r.anchor) ? r.anchor : sc.min), M.l + iw), y0 + RH / 2, r.tip);
+    });
+    hit.addEventListener("pointerleave", () => { hb.setAttribute("opacity", 0); hideTip(b); });
+    hits.push(hit);
+  });
+  if (has(o.ref)) {
+    const x = X(o.ref);
+    svg.appendChild(el("line", { x1: x, x2: x, y1: M.t - 6, y2: plotB, class: "refline" }));
+    const tw = textW(o.refLabel, FONT.tick);
+    const tx = Math.min(Math.max(x, M.l + tw / 2), M.l + iw - tw / 2);
+    svg.appendChild(el("text", { x: tx, y: M.t - 10, class: "reflab", "text-anchor": "middle" },
+                       o.refLabel));
+  }
+  hits.forEach(h => svg.appendChild(h));
+  return svg;
+}
+
+/* --- stacked bar per row: a reused (cached) segment + a freshly prefilled
+       segment, prompt total at the right --- */
+function stacks(b, W, o) {
+  const R = o.rows, n = R.length;
+  const BH = 12, PADY = 6, RH = Math.max(o.rowH || 0, PADY * 2 + BH);
+  const labW = Math.ceil(Math.min(W * 0.4,
+    Math.max(...R.map(r => textW(r.label, FONT.lab)))) + 16);
+  const valW = Math.ceil(Math.max(textW(o.unit || "", FONT.tick),
+    ...R.map(r => textW(r.val, FONT.val)))) + 20;
+  const M = { t: 22, r: valW, b: 22, l: labW };
+  const iw = Math.max(40, W - M.l - M.r), plotB = M.t + n * RH;
+  const H = plotB + M.b;
+  const sc = scale(0, o.max, iw < 280 ? 3 : 6);
+  const X = v => M.l + (iw * (v - sc.min)) / (sc.max - sc.min);
+  const svg = el("svg", { width: W, height: H, viewBox: `0 0 ${W} ${H}`, role: "img",
+                          "aria-label": o.aria });
+  const hb = el("rect", { class: "hoverband", x: 0, width: W, height: RH, rx: 6, opacity: 0 });
+  svg.appendChild(hb);
+  sc.ticks.forEach(t => {
+    svg.appendChild(el("line", { x1: X(t), x2: X(t), y1: M.t - 4, y2: plotB,
+                                 class: t === sc.min ? "baseline" : "gridline" }));
+    svg.appendChild(el("text", { x: X(t), y: plotB + 17, class: "tick", "text-anchor": "middle" },
+                       depthLabel(t)));
+  });
+  if (o.unit) svg.appendChild(el("text", { x: W - 2, y: M.t - 10, class: "axtitle",
+                                           "text-anchor": "end" }, o.unit.toUpperCase()));
+  const hits = [];
+  R.forEach((r, i) => {
+    const y0 = M.t + i * RH, cy = y0 + PADY;
+    svg.appendChild(el("text", { x: M.l - 12, y: cy + BH / 2 + 4.5, class: "lab",
+                                 "text-anchor": "end" }, r.label));
+    const c = has(r.cached) ? r.cached : 0;
+    if (has(r.prompt)) {
+      if (c > 0) svg.appendChild(el("rect", { x: X(0), y: cy,
+        width: Math.max(2, X(c) - X(0)), height: BH, rx: 1.5, fill: "var(--s1-band)" }));
+      if (r.prompt - c > 0) svg.appendChild(el("rect", { x: X(c), y: cy,
+        width: Math.max(2, X(r.prompt) - X(c)), height: BH, rx: 1.5, fill: "var(--s2)" }));
+    }
+    svg.appendChild(el("text", { x: W - 2, y: cy + BH / 2 + 4, "text-anchor": "end",
+                                 class: "val" }, r.val));
+    const hit = el("rect", { x: 0, y: y0, width: W, height: RH, fill: "transparent" });
+    hit.style.cursor = "crosshair";
+    hit.addEventListener("pointerenter", () => {
+      hb.setAttribute("y", y0); hb.setAttribute("opacity", 1);
+      showTip(b, Math.min(X(has(r.prompt) ? r.prompt : sc.min), M.l + iw), y0 + RH / 2, r.tip);
+    });
+    hit.addEventListener("pointerleave", () => { hb.setAttribute("opacity", 0); hideTip(b); });
+    hits.push(hit);
+  });
+  hits.forEach(h => svg.appendChild(h));
+  return svg;
+}
+
+/* --- line chart: zero-based, optional band, washed area for a lone series,
+       end labels, crosshair --- */
+function lines(b, W, o) {
+  const n = o.x.length, S = o.series, multi = S.length > 1;
+  /* A band may skip points (the cache chart leaves turn 1 off its TTFT line);
+     draw it over the indices that have both edges. */
+  const bandIdx = o.band ? o.band.lo.map((v, i) => i)
+    .filter(i => has(o.band.lo[i]) && has(o.band.hi[i])) : [];
+  const bandOk = bandIdx.length > 1;
+  /* Optional right axis: series flagged `axis: 2` get their own scale and
+     tick column, so two unlike quantities can share one plot honestly. */
+  const leftS = S.filter(s => s.axis !== 2), rightS = S.filter(s => s.axis === 2);
+  const all = leftS.flatMap(s => s.v)
+    .concat(bandOk ? o.band.hi.filter(has) : []).filter(has);
+  const sc = scale(0, Math.max(...all), 4), tf = tickFmt(sc);
+  const scR = rightS.length
+    ? scale(0, Math.max(...rightS.flatMap(s => s.v).filter(has)), 4) : null;
+  const tfR = scR ? tickFmt(scR) : null;
+  const ends = S.map(s => has(s.v[n - 1]) ? (s.endFmt || o.endFmt)(s.v[n - 1]) : "");
+  const endW = Math.max(...ends.map((t, k) =>
+    Math.max(textW(t, FONT.end), multi ? textW(S[k].name, FONT.tick) : 0))) + 18;
+  const rTickW = scR ? Math.max(...scR.ticks.map(t => textW(tfR(t), FONT.tick))) + 12 : 0;
+  const H = o.height || 270;
+  const M = { t: 28, r: Math.ceil(endW + rTickW),
+              b: 44, l: Math.ceil(Math.max(...sc.ticks.map(t => textW(tf(t), FONT.tick)))) + 14 };
+  const iw = Math.max(40, W - M.l - M.r), ih = H - M.t - M.b;
+  const X = i => M.l + (n === 1 ? iw / 2 : (iw * i) / (n - 1));
+  const Y = v => M.t + ih - (ih * (v - sc.min)) / (sc.max - sc.min);
+  const YR = v => scR ? M.t + ih - (ih * (v - scR.min)) / (scR.max - scR.min) : Y(v);
+  const Yfor = s => s.axis === 2 ? YR : Y;
+  const endX = X(n - 1) + 10 + rTickW;
+  const svg = el("svg", { width: W, height: H, viewBox: `0 0 ${W} ${H}`, role: "img",
+                          "aria-label": o.aria });
+  sc.ticks.forEach(t => {
+    svg.appendChild(el("line", { x1: M.l, x2: M.l + iw, y1: Y(t), y2: Y(t),
+                                 class: t === sc.min ? "baseline" : "gridline" }));
+    svg.appendChild(el("text", { x: M.l - 10, y: Y(t) + 3.5, class: "tick", "text-anchor": "end" },
+                       tf(t)));
+  });
+  svg.appendChild(el("text", { x: M.l, y: M.t - 14, class: "axtitle" }, o.yTitle));
+  if (scR) {
+    scR.ticks.forEach(t => svg.appendChild(el("text",
+      { x: M.l + iw + 10, y: YR(t) + 3.5, class: "tick", "text-anchor": "start" }, tfR(t))));
+    svg.appendChild(el("text", { x: M.l + iw, y: M.t - 14, class: "axtitle",
+                                 "text-anchor": "end" }, o.yTitle2 || ""));
+  }
+  /* thin the x labels when they would collide */
+  const lw = Math.max(...o.x.map(s => textW(s, FONT.tick))) + 10;
+  const every = n > 1 ? Math.max(1, Math.ceil(lw / (iw / (n - 1)))) : 1;
+  o.x.forEach((lab, i) => {
+    const last = i === n - 1;
+    if (!last && (i % every || (n - 1 - i < every && (n - 1) % every))) return;
+    svg.appendChild(el("text", { x: X(i), y: M.t + ih + 18, class: "tick", "text-anchor": "middle" },
+                       lab));
+  });
+  if (o.xTitle) svg.appendChild(el("text", { x: M.l + iw, y: H - 6, class: "axtitle",
+                                             "text-anchor": "end" }, o.xTitle));
+  const pathOf = (v, Yf) => { let d = "", pen = false;
+    v.forEach((y, i) => { if (!has(y)) { pen = false; return; }
+      d += (pen ? "L" : "M") + X(i).toFixed(1) + " " + Yf(y).toFixed(1); pen = true; });
+    return d; };
+  if (bandOk) {
+    const up = bandIdx.map((idx, k) => (k ? "L" : "M") + X(idx) + " " + Y(o.band.hi[idx])).join(" ");
+    const dn = [...bandIdx].reverse().map(idx => "L" + X(idx) + " " + Y(o.band.lo[idx])).join(" ");
+    svg.appendChild(el("path", { d: up + " " + dn + " Z", fill: o.band.fill, stroke: "none" }));
+  }
+  const defs = el("defs", {}); svg.appendChild(defs);
+  S.forEach((s, k) => {
+    if (s.wash && s.v.every(has)) {
+      const gid = `g-${o.id}-${k}`;
+      const g = el("linearGradient", { id: gid, x1: 0, y1: 0, x2: 0, y2: 1 });
+      g.appendChild(el("stop", { offset: 0, "stop-color": s.color, "stop-opacity": 0.12 }));
+      g.appendChild(el("stop", { offset: 1, "stop-color": s.color, "stop-opacity": 0 }));
+      defs.appendChild(g);
+      svg.appendChild(el("path", { d: pathOf(s.v, Yfor(s)) + ` L${X(n - 1)} ${Yfor(s)(s.axis === 2 ? scR.min : sc.min)} L${X(0)} ${Yfor(s)(s.axis === 2 ? scR.min : sc.min)} Z`,
+                                   fill: `url(#${gid})` }));
+    }
+  });
+  S.forEach(s => {
+    svg.appendChild(el("path", { d: pathOf(s.v, Yfor(s)), fill: "none", stroke: s.color, "stroke-width": 2,
+                                 "stroke-linejoin": "round", "stroke-linecap": "round" }));
+    s.v.forEach((v, i) => { if (has(v)) svg.appendChild(el("circle", {
+      cx: X(i), cy: Yfor(s)(v), r: 4, fill: s.color, stroke: "var(--surface)", "stroke-width": 2 })); });
+  });
+  /* end labels: value, plus the series name when there are several; a label
+     that would collide is dropped (the legend still names every series) */
+  const placed = [];
+  S.map((s, k) => ({ s, k, v: s.v[n - 1], y: has(s.v[n - 1]) ? Yfor(s)(s.v[n - 1]) : 0 }))
+    .filter(e => has(e.v))
+    .sort((a, b) => a.y - b.y).forEach(e => {
+      const y = e.y, need = multi ? 26 : 14;
+      if (placed.some(py => Math.abs(py - y) < need)) return;
+      placed.push(y);
+      svg.appendChild(el("text", { x: endX, y: y + 4, class: "endlab" }, ends[e.k]));
+      if (multi) svg.appendChild(el("text", { x: endX, y: y + 17, class: "endname" },
+                                     e.s.name));
+    });
+  const cross = el("line", { class: "cross", y1: M.t, y2: M.t + ih, opacity: 0 });
+  svg.appendChild(cross);
+  const focus = S.map(s => { const c = el("circle", { r: 5.5, fill: s.color, opacity: 0,
+    stroke: "var(--surface)", "stroke-width": 2.5 }); svg.appendChild(c); return c; });
+  const hit = el("rect", { x: M.l - 12, y: M.t, width: iw + 24, height: ih, fill: "transparent" });
+  hit.style.cursor = "crosshair";
+  svg.appendChild(hit);
+  hit.addEventListener("pointermove", ev => {
+    const rc = svg.getBoundingClientRect(), px = ev.clientX - rc.left;
+    let i = 0, best = Infinity;
+    for (let k = 0; k < n; k++) { const d = Math.abs(X(k) - px); if (d < best) { best = d; i = k; } }
+    cross.setAttribute("x1", X(i)); cross.setAttribute("x2", X(i)); cross.setAttribute("opacity", 1);
+    S.forEach((s, k) => { const v = s.v[i];
+      focus[k].setAttribute("opacity", has(v) ? 1 : 0);
+      if (has(v)) { focus[k].setAttribute("cx", X(i)); focus[k].setAttribute("cy", Yfor(s)(v)); } });
+    const top = Math.min(...S.map(s => has(s.v[i]) ? Yfor(s)(s.v[i]) : Infinity));
+    showTip(b, X(i), isFinite(top) ? top : M.t, `<div class="th">${o.tipHead(i)}</div>` + o.tipBody(i));
+  });
+  hit.addEventListener("pointerleave", () => {
+    hideTip(b); cross.setAttribute("opacity", 0); focus.forEach(c => c.setAttribute("opacity", 0));
+  });
+  return svg;
+}
+
+const rangeTxt = (p, d) => p && p.length > 1 ? fmt(p[0], d) + " – " + fmt(p[p.length - 1], d) : "—";
+
+/* ------------------------------ build ------------------------------ */
+if (D.cats.length) {
+  /* fastest first; the latency chart beside it keeps the same order */
+  const ORDER = D.cats.map((_, i) => i).sort((a, b) =>
+    (has(D.decode[b]) ? D.decode[b] : -1) - (has(D.decode[a]) ? D.decode[a] : -1));
+  const P = D.decodePasses || [];
+  /* one row height for both category charts, so a category sits level across the pair */
+  const ROWH = 35;
+  mount("cb-decode", (b, W) => rows(b, W, {
+    aria: "Median decode throughput per category, with every pass marked beneath each bar.",
+    unit: "tok/s", max: maxOf([D.decode, P.flat(), [D.combined]]), rowH: ROWH,
+    ref: D.combined, refLabel: "combined " + fmt(D.combined, 1),
+    rows: ORDER.map(i => ({
+      label: D.cats[i], bars: [{ v: D.decode[i], color: "var(--s1)" }], passes: P[i] || [],
+      vals: [fmt(D.decode[i], 1)], anchor: D.decode[i],
+      tip: `<div class="th">${esc(D.cats[i])}</div>` +
+        row(null, "decode median", fmt(D.decode[i], 1) + " tok/s") +
+        row(null, "slowest – fastest", rangeTxt(P[i], 1)) + sep +
+        row(null, "±IQR", fmt(D.decodeIqr[i], 1)) +
+        row(null, "CV", fmt(D.cv[i], 1) + "%") +
+        row(null, "passes", D.runs[i]) }))
+  }));
+  if (D.batched) {
+    /* Paired bars, not a floating range: p50 and p99 can differ by two orders
+       of magnitude (a 17 ms rhythm against a 1.3 s stall), and a bar floating
+       between them collapses the p50 end onto the axis. */
+    mount("cb-itl", (b, W) => rows(b, W, {
+      aria: "Stream-update gap p50 and p99 by category.",
+      unit: "ms", max: maxOf([D.updP99, D.updP50]), rowH: ROWH,
+      rows: ORDER.map(i => ({
+        label: D.cats[i],
+        bars: [{ v: D.updP50[i], color: "var(--s1)" }, { v: D.updP99[i], color: "var(--s2)" }],
+        vals: [fmt(D.updP50[i], 1), fmt(D.updP99[i], 1)], anchor: D.updP99[i],
+        tip: `<div class="th">${esc(D.cats[i])}</div>` +
+          row("var(--s1)", "p50", fmt(D.updP50[i], 1) + " ms") +
+          row("var(--s2)", "p99", fmt(D.updP99[i], 1) + " ms") + sep +
+          row(null, "tok/update", fmt(D.tokPerUpd[i], 2)) +
+          row(null, "passes", D.runs[i]) }))
+    }));
+  } else {
+    mount("cb-itl", (b, W) => rows(b, W, {
+      aria: "Inter-token latency range per category, 1% low to 99% high.",
+      unit: "tok/s", max: maxOf([D.itlHigh]), rowH: ROWH,
+      rows: ORDER.map(i => ({
+        label: D.cats[i], range: { lo: D.itlLow[i], md: D.itlMed[i], hi: D.itlHigh[i] },
+        vals: [fmt(D.itlMed[i], 1)], anchor: D.itlHigh[i],
+        tip: `<div class="th">${esc(D.cats[i])}</div>` +
+          row(null, "99% high", fmt(D.itlHigh[i], 1) + " tok/s") +
+          row(null, "median", fmt(D.itlMed[i], 1) + " tok/s") +
+          row(null, "1% low", fmt(D.itlLow[i], 1) + " tok/s") + sep +
+          row(null, "spread", has(D.itlHigh[i]) && has(D.itlLow[i])
+            ? fmt(D.itlHigh[i] - D.itlLow[i], 1) + " tok/s" : "—") }))
+    }));
+  }
+}
+if (D.conc.levels.length > 1) {
+  const C = D.conc, CP = C.perPasses || [];
+  const head = i => C.levels[i] + " concurrent · " + C.ok[i] + "/" + C.req[i] + " ok";
+  const lo = CP.map(p => p.length ? p[0] : null), hi = CP.map(p => p.length ? p[p.length - 1] : null);
+  mount("cb-conc", (b, W) => lines(b, W, {
+    id: "conc", aria: "Aggregate and per-request throughput as concurrency rises.",
+    x: C.levels.map(String), xTitle: C.multiturn ? "CONCURRENT SESSIONS" : "CONCURRENT REQUESTS", yTitle: "DECODE TOK/S",
+    series: [{ name: "aggregate", v: C.agg, color: "var(--s1)", wash: true },
+             { name: "per request", v: C.per, color: "var(--s2)" }],
+    band: { lo: lo, hi: hi, fill: "var(--s2-wash)" },
+    endFmt: v => fmt(v, 1), tipHead: head,
+    tipBody: i => row("var(--s1)", "aggregate", fmt(C.agg[i], 1) + " tok/s") + sep +
+                  row("var(--s2)", "per-req median", fmt(C.per[i], 1) + " tok/s") +
+                  row(null, "per-req range", rangeTxt(CP[i], 1)) +
+                  row(null, "TTFT p50", fmt(C.t50[i], 1) + " ms")
+  }));
+  mount("cb-ttft", (b, W) => lines(b, W, {
+    id: "ttft", aria: "TTFT p50 and p99 by concurrency level.",
+    x: C.levels.map(String), xTitle: C.multiturn ? "CONCURRENT SESSIONS" : "CONCURRENT REQUESTS", yTitle: "TTFT (MS)",
+    series: [{ name: "p99", v: C.t99, color: "var(--s2)" },
+             { name: "p50", v: C.t50, color: "var(--s1)" }],
+    band: { lo: C.t50, hi: C.t99, fill: "var(--s2-wash)" },
+    endFmt: v => fmt(v, v < 100 ? 1 : 0), tipHead: head,
+    tipBody: i => row("var(--s2)", "p99", fmt(C.t99[i], 1) + " ms") +
+                  row("var(--s1)", "p50", fmt(C.t50[i], 1) + " ms") +
+                  (has(C.seed50[i]) ? sep +
+                    row(null, "seed TTFT p50", fmt(C.seed50[i], 1) + " ms") +
+                    row(null, "replay hit med", has(C.hit[i]) ? fmt(C.hit[i] * 100, 0) + "%" : "—")
+                   : "")
+  }));
+}
+if (D.pre.depths.length > 1) {
+  const Q = D.pre, QP = Q.passes || [];
+  mount("cb-prefill", (b, W) => lines(b, W, {
+    id: "pre", aria: "Prefill throughput by input depth.", height: 290,
+    x: Q.depths.map(depthLabel), xTitle: "TARGET INPUT DEPTH (TOKENS)", yTitle: "PREFILL TOK/S",
+    series: [{ name: "median", v: Q.med, color: "var(--s1)" }],
+    band: { lo: Q.low, hi: Q.high, fill: "var(--s1-band)" },
+    endFmt: v => fmt(v, 0),
+    tipHead: i => Q.depths[i].toLocaleString("en-US") + " target · " + fmt(Q.tok[i], 0) + " actual tok",
+    tipBody: i => row(null, "99% high", fmt(Q.high[i], 1)) +
+                  row(null, "median", fmt(Q.med[i], 1)) +
+                  row(null, "1% low", fmt(Q.low[i], 1)) + sep +
+                  row(null, "samples", QP[i] ? QP[i].length : "—") +
+                  row(null, "TTFT p50", fmt(Q.t50[i], 0) + " ms")
+  }));
+}
+if (D.mt.turns.length > 1) {
+  const MT = D.mt;
+  /* Turn 1 is off the TTFT line on purpose: at full cold-prefill cost it
+     stretches the axis until every warm turn reads as zero. The hit series
+     keeps turn 1, so the cold-to-warm jump is still the first thing seen. */
+  const offFirst = a => a.map((v, i) => i === 0 ? null : v);
+  mount("cb-cache", (b, W) => lines(b, W, {
+    id: "cache", aria: "Median time to first token and cache hit rate by conversation turn.", height: 290,
+    x: MT.turns.map(String), xTitle: "TURN", yTitle: "TTFT (MS)", yTitle2: "CACHE HIT (%)",
+    series: [{ name: "median TTFT", v: offFirst(MT.ttft50), color: "var(--s1)",
+               endFmt: v => fmt(v, v < 100 ? 1 : 0) }]
+      .concat(MT.reported ? [{ name: "cache hit", axis: 2, color: "var(--s2)",
+               v: MT.hit.map(v => has(v) ? v * 100 : null),
+               endFmt: v => fmt(v, 0) + "%" }] : []),
+    band: { lo: offFirst(MT.ttftLo), hi: offFirst(MT.ttftHi),
+            fill: "var(--s1-band)" },
+    endFmt: v => fmt(v, v < 100 ? 1 : 0),
+    tipHead: i => "Turn " + MT.turns[i] + " · " + fmt(MT.prompt[i], 0) + " prompt tok · " + MT.n[i] + " sessions",
+    tipBody: i => row(null, "TTFT p50", fmt(MT.ttft50[i], 1) + " ms") +
+                  row(null, "session range", fmt(MT.ttftLo[i], 1) + " – " + fmt(MT.ttftHi[i], 1) + " ms") + sep +
+                  row(null, "cached tok (med)", MT.reported ? fmt(MT.cached[i], 0) : "—") +
+                  row(null, "hit", MT.reported && has(MT.hit[i]) ? fmt(MT.hit[i] * 100, 0) + "%" : "—") +
+                  row(null, "noncached PP t/s", fmt(MT.noncached[i], 0))
+  }));
+}
+if (D.mt.turns.length > 1 && D.mt.reported) {
+  const MT = D.mt;
+  mount("cb-cache-stack", (b, W) => stacks(b, W, {
+    aria: "Prompt tokens per turn, split cached and newly prefilled.",
+    unit: "tokens", max: maxOf([MT.prompt]),
+    rows: MT.turns.map((t, i) => ({
+      label: String(t), cached: MT.cached[i], prompt: MT.prompt[i],
+      val: fmt(MT.prompt[i], 0),
+      tip: `<div class="th">Turn ${t}</div>` +
+        row(null, "prompt tokens", fmt(MT.prompt[i], 0)) + sep +
+        row("var(--s1)", "cached", fmt(MT.cached[i], 0)) +
+        row("var(--s2)", "new", has(MT.prompt[i]) && has(MT.cached[i])
+          ? fmt(MT.prompt[i] - MT.cached[i], 0) : "—") +
+        row(null, "hit", has(MT.hit[i]) ? fmt(MT.hit[i] * 100, 0) + "%" : "—") +
+        row(null, "TTFT p50", fmt(MT.ttft50[i], 1) + " ms") }))
+  }));
+}
+</script>
+</body>
+</html>

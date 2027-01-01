@@ -1,0 +1,10 @@
+basalt-bench: starting /srv/community-repos/basalt-hp-latest-20261231-kvauto/bin/basalt (log: /tmp/basalt-bench-3657553/engine.log)
+basalt-bench: engine: warning: full AVX-512 expert support is unavailable (requires VNNI and VBMI among other extensions). CPU experts default to AVX2. Some kernels may still use AVX-512
+basalt-bench: loading 35.0 GiB
+basalt-bench: loading weights 35.0 / 35.0 GiB done (10 s)
+basalt-bench: engine ready in 18 s
+  run 1 conv    256.2 tok/s, 1025 tokens
+  run 1 struct  529.5 tok/s, 7630 tokens
+  run 1 prose   214.5 tok/s, 1200 tokens
+  run 1 pp16384 16676 tokens, 10710 t/s engine, 10000 t/s wall
+basalt-bench: warning: the power limit could not be read; pass --power-label W

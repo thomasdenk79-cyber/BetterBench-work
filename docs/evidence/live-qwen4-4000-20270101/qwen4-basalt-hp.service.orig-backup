@@ -1,0 +1,23 @@
+[Unit]
+Description=Qwen4-35B-A3B NVFP4 Swift Basalt service (RTX PRO 4000, kv-pool auto, merged hp-latest+kvauto)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=z000g9hu
+Group=z000g9hu
+LimitMEMLOCK=infinity
+Environment=CUDA_DEVICE_ORDER=PCI_BUS_ID
+Environment=CUDA_VISIBLE_DEVICES=GPU-0b193169-a4ca-a38c-c0eb-266b068395e6
+Environment="LD_LIBRARY_PATH=/srv/community-repos/basalt-qwen4-kvauto/.venv/lib/python3.12/site-packages/nvidia/cu13/lib"
+ExecStart=/usr/bin/taskset -c 4-23 /srv/community-repos/basalt-qwen4-kvauto/.venv/bin/python -m serve.server --engine-bin /srv/community-repos/basalt-hp-latest-20261231-kvauto/bin/basalt --model /srv/llm-models/pr4057-screening/Swift-Qwen4-35B-A3B-NVFP4.basalt --host 0.0.0.0 --port 8088 --alias qwen4-4000 --gpu 0 --max-context 1048576 --max-running 1 --pool-workers 8 --kv int8 --kv-pool auto --spec 8 --vram-reserve-mib 256 --prompt-cache 2 --conversation-cache-mib 8192 --conversation-cache-slots 4 --expert-cache auto --ple-io ram
+Restart=on-failure
+TimeoutStartSec=1800
+TimeoutStopSec=180
+WorkingDirectory=/srv/community-repos/basalt-hp-latest-20261231-kvauto
+StandardOutput=append:/var/log/basalt/qwen4-4000-hp.log
+StandardError=append:/var/log/basalt/qwen4-4000-hp.log
+
+[Install]
+WantedBy=multi-user.target

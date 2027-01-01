@@ -1,0 +1,241 @@
+{
+  "meta_schema": "guest-server-meta/1",
+  "source": "live",
+  "synthetic": false,
+  "timestamp": "2027-01-01T11:16:37Z",
+  "generated_at": "2027-01-01T11:16:37+00:00",
+  "serve_started_at": "2027-01-01T01:08:07Z",
+  "freshness": {
+    "ok": true,
+    "serve_started_at": "2027-01-01T01:08:07Z",
+    "serve_started_epoch": 1798765687.0,
+    "rule": "every source timestamp >= serve_started_at",
+    "checked_sources": [
+      {
+        "source": "v1_status",
+        "role": "snapshot",
+        "timestamp": "2027-01-01T11:16:37Z",
+        "detail": "machine.at"
+      },
+      {
+        "source": "v1_status.started",
+        "role": "process_start",
+        "timestamp": "2027-01-01T01:08:07Z",
+        "detail": "status.started"
+      },
+      {
+        "source": "nvidia-smi",
+        "role": "gpu_probe",
+        "timestamp": "2027-01-01T11:16:37Z",
+        "detail": "nvidia-smi"
+      },
+      {
+        "source": "cpu_load",
+        "role": "cpu_probe",
+        "timestamp": "2027-01-01T11:16:37Z",
+        "detail": "os.getloadavg"
+      }
+    ]
+  },
+  "host": "hp",
+  "guest_vm": null,
+  "guest_kernel": "7.4.0-6-cachyos-bmq-lto",
+  "gpu_inventory": [
+    {
+      "index": 0,
+      "name": "NVIDIA RTX PRO 4000 Blackwell Generation Laptop GPU",
+      "uuid": "GPU-0b193169-a4ca-a38c-c0eb-266b068395e6",
+      "bdf": "00000000:02:00.0",
+      "driver_version": "620.85.02",
+      "power_limit_w": null,
+      "power_draw_w": 7.01,
+      "vram_used_mib": 15534.0,
+      "vram_total_mib": 16303.0,
+      "sm_clock_mhz": 180.0,
+      "mem_clock_mhz": 405.0,
+      "utilization_gpu_pct": 0.0,
+      "temperature_c": 43.59
+    }
+  ],
+  "gpu_uuid": [
+    "GPU-0b193169-a4ca-a38c-c0eb-266b068395e6"
+  ],
+  "gpu_bdf": [
+    "00000000:02:00.0"
+  ],
+  "gpu0": "NVIDIA RTX PRO 4000 Blackwell Generation Laptop GPU",
+  "gpu1": null,
+  "gpu_power_limit_w": [
+    null
+  ],
+  "gpu_power_draw_w": [
+    7.01
+  ],
+  "gpu_vram_used_mib": [
+    15534.0
+  ],
+  "gpu_vram_total_mib": [
+    16303.0
+  ],
+  "gpu_sm_clock_mhz": [
+    180.0
+  ],
+  "power_limit": "GPU0=[N/A] (source=nvidia-smi)",
+  "driver_cuda": "driver 620.85.02",
+  "cpu": {
+    "model": "Intel(R) Core(TM) Ultra 9 285HX",
+    "logical_cpus": 24,
+    "loadavg": {
+      "loadavg_1m": 4.498,
+      "loadavg_5m": 3.0,
+      "loadavg_15m": 1.92
+    },
+    "timestamp": "2027-01-01T11:16:37Z"
+  },
+  "cpu_model": "Intel(R) Core(TM) Ultra 9 285HX",
+  "cpu_load": "loadavg_1m=4.498, loadavg_5m=3.0, loadavg_15m=1.92, unit=linux_loadavg_1_5_15m (runnable tasks), logical_cpus=24, timestamp=2027-01-01T11:16:37Z",
+  "cpu_load_snapshot": {
+    "loadavg_1m": 4.498,
+    "loadavg_5m": 3.0,
+    "loadavg_15m": 1.92,
+    "logical_cpus": 24,
+    "unit": "Linux load average (1/5/15 min, runnable tasks, unitless; divide by logical_cpus for per-CPU load)",
+    "timestamp": "2027-01-01T11:16:37Z",
+    "source": "live:os.getloadavg"
+  },
+  "queue_limits": null,
+  "v1_status": {
+    "url": "http://127.0.0.1:8088/v1/status",
+    "fetched_at": "2027-01-01T11:16:37Z",
+    "source_timestamp": "2027-01-01T11:16:37Z",
+    "source_timestamp_key": "machine.at",
+    "started": 1798765687.0,
+    "model": "qwen4-4000",
+    "loaded": true,
+    "context": {
+      "native": 1048576,
+      "max_positions": 1048576,
+      "elastic_kv_ceiling": 1048576
+    },
+    "concurrency": {
+      "serving": 1,
+      "requested": 1,
+      "running": 0,
+      "queued": 0,
+      "preempted": 0,
+      "preemptions": 0
+    },
+    "queue_limits": null,
+    "max_running": 1,
+    "max_running_source": "status.concurrency.serving (slot capacity)",
+    "max_queue": null,
+    "max_queue_source": null,
+    "slots_explicit": null
+  },
+  "ram": {
+    "total_gib": 93.72,
+    "available_gib": 4.405
+  },
+  "ram_total_gib": 93.72,
+  "ram_available_gib": 4.405,
+  "binary_path": "/srv/community-repos/basalt-hp-latest-20261231-kvauto/bin/basalt",
+  "binary_sha256": "0c1f95c5b2e2cd05649a5f84e642007a88d55d69507a797fa271cd37f0a41790",
+  "binary_version": "0.12.0",
+  "build_commit": "9efc4a6ce1-dirty",
+  "basalt_bench": "0.12.0",
+  "pack_path": "/srv/llm-models/pr4057-screening/Swift-Qwen4-35B-A3B-NVFP4.basalt",
+  "pack_size_bytes": 34384266875,
+  "pack_sha256": "e8b3afdd3494e4b6230fe15e627bda6fdac972787de7110701f55f3fce307052",
+  "quant": "NVFP4",
+  "engine_flags": "--max-context 1048576 --max-running 1 --pool-workers 8 --kv int8 --kv-pool auto --spec 8 --vram-reserve-mib 256 --prompt-cache 2 --conversation-cache-mib 8192 --conversation-cache-slots 4 --expert-cache auto --ple-io ram",
+  "filesystem": "zfs",
+  "storage_medium": "zfs (tank/llm-models)",
+  "engine_info": {
+    "binary_path": "/srv/community-repos/basalt-hp-latest-20261231-kvauto/bin/basalt",
+    "binary_sha256": "0c1f95c5b2e2cd05649a5f84e642007a88d55d69507a797fa271cd37f0a41790",
+    "binary_version": "0.12.0",
+    "build_commit": "9efc4a6ce1-dirty",
+    "engine_args": "--max-context 1048576 --max-running 1 --pool-workers 8 --kv int8 --kv-pool auto --spec 8 --vram-reserve-mib 256 --prompt-cache 2 --conversation-cache-mib 8192 --conversation-cache-slots 4 --expert-cache auto --ple-io ram",
+    "engine_flags": "--max-context 1048576 --max-running 1 --pool-workers 8 --kv int8 --kv-pool auto --spec 8 --vram-reserve-mib 256 --prompt-cache 2 --conversation-cache-mib 8192 --conversation-cache-slots 4 --expert-cache auto --ple-io ram"
+  },
+  "pack_info": {
+    "pack_path": "/srv/llm-models/pr4057-screening/Swift-Qwen4-35B-A3B-NVFP4.basalt",
+    "pack_size_bytes": 34384266875,
+    "pack_size_gib": 32.023,
+    "pack_sha256": "e8b3afdd3494e4b6230fe15e627bda6fdac972787de7110701f55f3fce307052",
+    "quant": "NVFP4"
+  },
+  "storage_info": {
+    "pack_path": "/srv/llm-models/pr4057-screening/Swift-Qwen4-35B-A3B-NVFP4.basalt",
+    "pack_size_bytes": 34384266875,
+    "pack_sha256": "e8b3afdd3494e4b6230fe15e627bda6fdac972787de7110701f55f3fce307052",
+    "filesystem": "zfs",
+    "mount_point": "/srv/llm-models",
+    "device": "tank/llm-models",
+    "storage_medium": "zfs (tank/llm-models)"
+  },
+  "config_gate": {
+    "max_running": 1,
+    "max_queue": null,
+    "slots_per_gpu": null,
+    "kv_cache_caps": {
+      "kv_pool": "auto",
+      "max_context": "1048576",
+      "prompt_cache": "2",
+      "conversation_cache_mib": "8192",
+      "vram_reserve_mib": "256"
+    },
+    "spec_flags": "--spec 8",
+    "cuda_graphs": null,
+    "cuda_graphs_source": null,
+    "gpu_mode": null,
+    "gpu_devices": null,
+    "kv": "int8",
+    "ple_io": "ram",
+    "row_cache": null
+  },
+  "ssd_read_gbps": null,
+  "tier_hits": null,
+  "not_derivable": {
+    "ssd_read_gbps": "not derivable from guest metadata alone; requires a measured pack read/load benchmark",
+    "tier_hits": "per-tier hit % + GB (VRAM/RAM/SSD-cold) are not derivable from guest metadata alone; require engine per-tier counters"
+  },
+  "max_running": 1,
+  "max_queue": null,
+  "slots_per_gpu": null,
+  "kv_cache_caps": {
+    "kv_pool": "auto",
+    "max_context": "1048576",
+    "prompt_cache": "2",
+    "conversation_cache_mib": "8192",
+    "vram_reserve_mib": "256"
+  },
+  "spec_flags": "--spec 8",
+  "cuda_graphs": null,
+  "gpu_mode": null,
+  "kv": "int8",
+  "ple_io": "ram",
+  "row_cache": null,
+  "gpu_devices": null,
+  "missing": [
+    "cuda_graphs",
+    "gpu1",
+    "gpu_devices",
+    "gpu_mode",
+    "guest_vm",
+    "max_queue",
+    "row_cache",
+    "slots_per_gpu",
+    "ssd_read_gbps",
+    "tier_hits"
+  ],
+  "unavailable": {
+    "ssd_read_gbps": "not derivable from guest metadata alone; requires a measured pack read/load benchmark",
+    "tier_hits": "per-tier hit % + GB (VRAM/RAM/SSD-cold) are not derivable from guest metadata alone; require engine per-tier counters",
+    "cuda_graphs": "not exposed in supplied engine args/fixture; no flag invented",
+    "max_queue": "not supplied: status has no max_queue/queue_limits.max",
+    "queue_limits": "not supplied: queue_limits absent in /v1/status (router max_queue/timeout unset or old serve)",
+    "gpu_inventory[0].power_limit_w": "not supplied: nvidia-smi returned '[N/A]' (null; never 0 or duplicated)"
+  },
+  "cell_meta": {}
+}
