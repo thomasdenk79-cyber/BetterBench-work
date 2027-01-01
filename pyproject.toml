@@ -15,6 +15,11 @@ dependencies = [
 report = []                  # HTML report needs no extra deps; kept so [report] still resolves
 dev = ["pytest>=8.0"]
 
+[tool.pytest.ini_options]
+markers = [
+  "visual: browser/layout screenshot checks (Playwright or documented Edge/CDP fallback)",
+]
+
 [project.scripts]
 betterbench = "betterbench.cli:main"
 

@@ -579,28 +579,79 @@ def _result_deliveries(r) -> int:
 def summarize_abba_blocks(blocks: list[dict]) -> dict:
     """Block medians + B−A / drift summary from raw block dicts.
 
-    Each block dict needs ``label``, ``side`` and ``decode_tps`` (raw list).
-    A/B medians are means of the two block medians; drift is A2−A1 / B2−B1
-    in percent.  Missing blocks yield None, never a fabricated value.
+    Requires complete ABBA cycles in exact ``A1,B1,B2,A2`` order with matched
+    identity where available.  A/B medians are means of the two block medians
+    per cycle; drift is A2−A1 / B2−B1 in percent.  Missing, duplicated,
+    out-of-order or mismatched blocks yield null values plus an explicit
+    reason — never an unweighted mean fallback (OC-A-03).
     """
-    def med(label):
-        for b in blocks:
-            if b.get("label") == label and b.get("decode_tps"):
-                return float(np.median(b["decode_tps"]))
-        return None
+    def reject(reason: str) -> dict:
+        return {"a_med": None, "b_med": None, "pct_diff": None,
+                "drift_a_pct": None, "drift_b_pct": None, "reason": reason}
 
-    a_vals = [v for v in (med("A1"), med("A2")) if v is not None]
-    b_vals = [v for v in (med("B1"), med("B2")) if v is not None]
-    a_med = sum(a_vals) / len(a_vals) if a_vals else None
-    b_med = sum(b_vals) / len(b_vals) if b_vals else None
+    expected = [label for label, _ in ABBA_ORDER]
+    expected_side = dict(ABBA_ORDER)
+    if not blocks:
+        return reject("no ABBA blocks supplied")
+    labels = [str(b.get("label") or "") for b in blocks]
+    if any(l in expected for l in labels):
+        stray = [l for l in labels if l not in expected]
+        if stray:
+            return reject("order mismatch: non-ABBA label(s) " + ", ".join(stray))
+        missing = [l for l in expected if l not in set(labels)]
+        if missing:
+            return reject("incomplete cycle: missing " + ", ".join(missing))
+        if len(labels) % len(expected) != 0:
+            return reject("incomplete cycle: duplicate or trailing block(s)")
+        for c in range(0, len(labels), len(expected)):
+            cycle = blocks[c:c + len(expected)]
+            if tuple(labels[c:c + len(expected)]) != tuple(expected):
+                return reject(f"order mismatch: cycle {c // len(expected) + 1} is "
+                              f"{labels[c:c + len(expected)]}, expected {expected}")
+            for b, label in zip(cycle, expected):
+                side = b.get("side")
+                if side is not None and side != expected_side[label]:
+                    return reject(f"side mismatch: {label} has side {side!r}, "
+                                  f"expected {expected_side[label]!r}")
+            # endpoint (and any other side-specific key) must match across the
+            # two A blocks and across the two B blocks; shared identity keys
+            # must match across all four.
+            for key in ("endpoint", "corpus_hash", "config_hash", "hardware",
+                        "block_id", "block", "cycle"):
+                groups = ((0, 3), (1, 2)) if key == "endpoint" else ((0, 1, 2, 3),)
+                for group in groups:
+                    known = [cycle[i].get(key) for i in group
+                             if cycle[i].get(key) is not None]
+                    if known and len(set(known)) > 1:
+                        return reject(f"identity mismatch: {key} differs within "
+                                      f"cycle {c // len(expected) + 1}")
+            for b, label in zip(cycle, expected):
+                if not b.get("decode_tps"):
+                    return reject(f"incomplete cycle: no decode_tps for {label}")
+    else:
+        return reject("order mismatch: no ABBA cycle labels found")
+
+    def cycle_medians(cycle):
+        return {label: float(np.median(b["decode_tps"]))
+                for b, label in zip(cycle, expected)}
+
+    def mean(values):
+        return sum(values) / len(values) if values else None
+
+    all_meds = [cycle_medians(blocks[c:c + len(expected)])
+                for c in range(0, len(blocks), len(expected))]
+    a_med = mean([(m["A1"] + m["A2"]) / 2 for m in all_meds])
+    b_med = mean([(m["B1"] + m["B2"]) / 2 for m in all_meds])
+    drift_a = mean([(m["A2"] / m["A1"] - 1) * 100
+                    for m in all_meds if m["A1"] != 0])
+    drift_b = mean([(m["B2"] / m["B1"] - 1) * 100
+                    for m in all_meds if m["B1"] != 0])
     return {
         "a_med": a_med, "b_med": b_med,
         "pct_diff": ((b_med / a_med - 1) * 100
                      if a_med and b_med is not None else None),
-        "drift_a_pct": ((med("A2") / med("A1") - 1) * 100
-                        if med("A1") and med("A2") is not None else None),
-        "drift_b_pct": ((med("B2") / med("B1") - 1) * 100
-                        if med("B1") and med("B2") is not None else None),
+        "drift_a_pct": drift_a, "drift_b_pct": drift_b,
+        "reason": None,
     }
 
 

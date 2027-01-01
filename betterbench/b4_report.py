@@ -607,6 +607,264 @@ def _peer_metrics(results: dict) -> dict:
     }
 
 
+def _tele_value(entry: dict, *keys: str) -> Any:
+    for key in keys:
+        val = entry.get(key)
+        if val is not None and val != "" and val != MISSING:
+            return val
+    return None
+
+
+def _tele_time_ns(entry: dict) -> int | None:
+    val = _num(_tele_value(entry, "t_ns", "timestamp_ns", "started_ns"))
+    return int(val) if val is not None else None
+
+
+def _trajectory_measurement_list(results: dict) -> tuple[list[dict], list[dict]]:
+    """Return (root measurements, session measurements) without mutating input."""
+    root = [m for m in (results.get("measurements") or [])
+            if isinstance(m, dict)]
+    sessions = [s for s in (results.get("sessions") or []) if isinstance(s, dict)]
+    nested = [m for s in sessions for m in (s.get("measurements") or [])
+              if isinstance(m, dict)]
+    return root, nested
+
+
+def _telemetry_series(results: dict, tele: dict | None,
+                      meas_teles: list[dict]) -> dict:
+    """Normalized KV/expert/compaction series; nulls stay null with reason."""
+    measurements = (results.get("measurements")
+                    if isinstance(results.get("measurements"), list) else [])
+    sessions = (results.get("sessions")
+                if isinstance(results.get("sessions"), list) else [])
+    provider_samples = (tele.get("samples")
+                        if isinstance(tele, dict) and isinstance(tele.get("samples"), list)
+                        else [])
+    kv: list[dict] = []
+    expert: list[dict] = []
+    for source, entry in (("provider", s) for s in provider_samples
+                           if isinstance(s, dict)):
+        used = _num(_tele_value(entry, "kv_used_tokens", "kv_used", "used",
+                                "used_tokens", "value"))
+        cap = _num(_tele_value(entry, "kv_capacity_tokens", "kv_capacity",
+                               "capacity", "capacity_tokens"))
+        free = _num(_tele_value(entry, "kv_free_tokens", "kv_free", "free"))
+        row = {"source": source, "t_ns": _tele_time_ns(entry),
+               "status": entry.get("status") or ("ok" if used is not None else "unknown"),
+               "kv_used_tokens": used, "kv_capacity_tokens": cap,
+               "kv_free_tokens": free, "ratio": _num(entry.get("ratio")),
+               "reason": entry.get("reason")}
+        kv.append(row)
+        exp = {k: v for k, v in (
+            ("expert_resident_bytes", _tele_value(entry, "expert_resident_bytes",
+                                                  "expert_resident")),
+            ("expert_demand_hit_rate", _tele_value(entry, "expert_demand_hit_rate",
+                                                    "demand_hit_rate")))
+            if v is not None}
+        if exp:
+            expert.append({"source": source, "t_ns": row["t_ns"], **exp})
+    for idx, m in enumerate(measurements):
+        if not isinstance(m, dict):
+            continue
+        entry = m.get("telemetry") if isinstance(m.get("telemetry"), dict) else {}
+        raw = entry.get("raw") if isinstance(entry.get("raw"), dict) else {}
+        used = _num(_tele_value(entry, "kv_used", "kv_used_tokens", "value"))
+        cap = _num(_tele_value(entry, "kv_capacity", "kv_capacity_tokens"))
+        free = _num(_tele_value(entry, "kv_free", "kv_free_tokens"))
+        row = {"source": f"measurement[{idx}]", "t_ns": _tele_time_ns(entry),
+               "start_monotonic_ms": _num(m.get("start_monotonic_ms")),
+               "agent_id": m.get("agent_id"), "turn": m.get("turn"),
+               "status": entry.get("status") or "unknown",
+               "kv_used_tokens": used, "kv_capacity_tokens": cap,
+               "kv_free_tokens": free, "ratio": _num(entry.get("ratio")),
+               "reason": entry.get("reason") or raw.get("reason")}
+        kv.append(row)
+        exp = {k: v for k, v in (
+            ("expert_resident_bytes", _tele_value(entry, "expert_resident_bytes",
+                                                  "expert_resident")),
+            ("expert_demand_hit_rate", _tele_value(entry, "expert_demand_hit_rate",
+                                                    "demand_hit_rate")))
+            if v is not None}
+        if exp:
+            expert.append({"source": f"measurement[{idx}]", "t_ns": row["t_ns"],
+                           "agent_id": row["agent_id"], **exp})
+    compaction: list[dict] = []
+    for sess in sessions:
+        for entry in sess.get("compactions") or []:
+            if not isinstance(entry, dict):
+                continue
+            compaction.append({
+                "source": "sessions[].compactions[]",
+                "agent_id": sess.get("agent_id") or entry.get("agent_id"),
+                "t_ns": None, "event_seq": _num(entry.get("event_seq")),
+                "turn": entry.get("turn"),
+                "status": entry.get("status") or "unknown",
+                "pre_tokens": entry.get("pre_tokens"),
+                "post_tokens": entry.get("post_tokens"),
+                "post_tokens_reason": entry.get("post_tokens_reason"),
+                "summary_input_tokens": entry.get("summary_input_tokens"),
+                "summary_output_tokens": entry.get("summary_output_tokens"),
+                "reason": entry.get("reason"),
+            })
+    for e in (results.get("events") or []):
+        if not isinstance(e, dict) or not str(e.get("event") or "").startswith("compaction_"):
+            continue
+        compaction.append({
+            "source": "events[]", "agent_id": e.get("agent_id"),
+            "t_ns": _num(e.get("t_ns")), "event_seq": _num(e.get("seq")),
+            "turn": e.get("turn"),
+            "status": ("succeeded" if e.get("event") == "compaction_succeeded"
+                       else "failed" if e.get("event") == "compaction_failed"
+                       else "started"),
+            "pre_tokens": e.get("pre_tokens"), "post_tokens": e.get("post_tokens"),
+            "post_tokens_reason": e.get("post_tokens_reason"),
+            "summary_input_tokens": None, "summary_output_tokens": None,
+            "reason": e.get("reason"),
+        })
+    for idx, m in enumerate(measurements):
+        if isinstance(m, dict) and m.get("kind") == "compaction":
+            compaction.append({
+                "source": f"measurements[{idx}]",
+                "agent_id": m.get("agent_id"),
+                "t_ns": _num(m.get("start_monotonic_ms")),
+                "turn": m.get("turn"), "status": m.get("status"),
+                "pre_tokens": m.get("target_context_tokens"),
+                "post_tokens": None,
+                "post_tokens_reason": "measured by the next productive turn",
+                "summary_input_tokens": m.get("prompt_tokens"),
+                "summary_output_tokens": m.get("completion_tokens"),
+                "reason": m.get("empty_response_reason") or m.get("terminal_status"),
+            })
+    return {"kv": kv, "expert": expert, "compaction": compaction}
+
+
+def _telemetry_model(results: dict) -> dict:
+    """Normalized telemetry view consumed by report renderers (one model)."""
+    results = results if isinstance(results, dict) else {}
+    tele = results.get("telemetry") if isinstance(results.get("telemetry"), dict) else None
+    samples = []
+    if isinstance(tele, dict) and isinstance(tele.get("samples"), list):
+        samples = [s for s in tele.get("samples") if isinstance(s, dict)]
+    meas_teles = []
+    for m in results.get("measurements") or []:
+        if isinstance(m, dict) and isinstance(m.get("telemetry"), dict):
+            meas_teles.append(m["telemetry"])
+    latest_sample = samples[-1] if samples else None
+    latest_meas = meas_teles[-1] if meas_teles else None
+    # One consistent snapshot: the newest measurement telemetry when the run
+    # carries it, otherwise the newest provider sample.  Never mix the two
+    # sources' timestamps inside one model (P2 null-reason consistency).
+    snapshot = latest_meas if latest_meas is not None else latest_sample
+
+    def g(key, *fallbacks):
+        if isinstance(snapshot, dict):
+            for name in (key,) + tuple(fallbacks):
+                v = snapshot.get(name)
+                if v is not None:
+                    return v
+        if isinstance(tele, dict):
+            v = tele.get(key)
+            if v is not None:
+                return v
+        return None
+
+    # events from provider doc or measurements
+    events = []
+    if isinstance(tele, dict) and isinstance(tele.get("events"), list):
+        events = [dict(e) for e in tele.get("events") if isinstance(e, dict)]
+    if not events:
+        for mt in meas_teles:
+            if isinstance(mt.get("events"), list):
+                events.extend(dict(e) for e in mt["events"] if isinstance(e, dict))
+    # dedup by event_id
+    seen = set()
+    uniq = []
+    for ev in events:
+        eid = ev.get("event_id")
+        key = eid if eid is not None else id(ev)
+        if key in seen:
+            continue
+        seen.add(key)
+        uniq.append(ev)
+    events = uniq
+
+    demand_hit = g("expert_demand_hit_rate", "demand_hit_rate")
+    demand_reason = g("expert_demand_reason")
+    if demand_hit is None and demand_reason is None \
+            and isinstance(snapshot, dict):
+        demand_reason = (snapshot.get("expert_demand_reason")
+                         or snapshot.get("reason"))
+    # residency volume string
+    res_bytes = []
+    for key in ("expert_resident_gpu_bytes", "expert_resident_peer_bytes",
+                "expert_resident_ram_bytes", "expert_resident_ssd_bytes"):
+        v = g(key)
+        if v is not None:
+            res_bytes.append(f"{key}={v}")
+    residency_volume_str = ", ".join(res_bytes) if res_bytes else None
+
+    run_events = [dict(e) for e in (results.get("events") or [])
+                  if isinstance(e, dict)]
+    series = _telemetry_series(results, tele, meas_teles)
+    missing = ([dict(m) for m in snapshot.get("missing")
+                if isinstance(m, dict)]
+               if isinstance(snapshot, dict)
+               and isinstance(snapshot.get("missing"), list) else [])
+    return {
+        "document": tele,
+        "samples": samples,
+        "latest_sample": latest_sample,
+        "measurement_telemetry": meas_teles,
+        "latest_measurement": latest_meas,
+        "missing": missing,
+        "events_reason": g("events_reason"),
+        "events": events,
+        "run_events": run_events,
+        "series": series,
+        "kv_used_tokens": g("kv_used_tokens", "kv_used"),
+        "kv_capacity_tokens": g("kv_capacity_tokens", "kv_capacity"),
+        "kv_free_tokens": g("kv_free_tokens", "kv_free"),
+        "kv_free_derived": g("kv_free_derived"),
+        "kv_free_reason": g("kv_free_reason"),
+        "ratio": g("ratio"),
+        "expert_demand_hit_rate": demand_hit,
+        "expert_demand_reason": demand_reason,
+        "expert_lookups_total": g("expert_lookups_total", "expert_lookups"),
+        "expert_lookups_delta": g("expert_lookups_delta"),
+        "expert_eligible_lookups_delta": g("expert_eligible_lookups_delta"),
+        "expert_demand_n_known": g("expert_demand_n_known"),
+        "expert_demand_n_unknown": g("expert_demand_n_unknown"),
+        "expert_demand_n_eligible": g("expert_demand_n_eligible"),
+        "expert_resident_gpu_bytes": g("expert_resident_gpu_bytes"),
+        "expert_resident_peer_bytes": g("expert_resident_peer_bytes"),
+        "expert_resident_ram_bytes": g("expert_resident_ram_bytes"),
+        "expert_resident_ssd_bytes": g("expert_resident_ssd_bytes"),
+        "ple_logical_bytes": g("ple_logical_bytes"),
+        "ple_allocated_bytes": g("ple_allocated_bytes"),
+        "ple_mapped_bytes": g("ple_mapped_bytes"),
+        "ple_resident_unique_bytes": g("ple_resident_unique_bytes"),
+        "ple_ssd_only_bytes": g("ple_ssd_only_bytes"),
+        "residency_volume_str": residency_volume_str,
+        "kv_taxonomy": {
+            "kv_allocated_tokens": g("kv_allocated_tokens"),
+            "kv_reserved_tokens": g("kv_reserved_tokens"),
+            "kv_used_tokens": g("kv_used_tokens", "kv_used"),
+            "kv_capacity_tokens": g("kv_capacity_tokens", "kv_capacity"),
+            "kv_free_tokens": g("kv_free_tokens", "kv_free"),
+            "kv_free_derived": g("kv_free_derived"),
+            "kv_free_reason": g("kv_free_reason"),
+            "kv_active_tokens": g("kv_active_tokens"),
+            "kv_retained_tokens": g("kv_retained_tokens"),
+            "kv_pinned_tokens": g("kv_pinned_tokens"),
+            "kv_reclaimable_tokens": g("kv_reclaimable_tokens"),
+            "kv_active_blocks": g("kv_active_blocks"),
+            "kv_retained_blocks": g("kv_retained_blocks"),
+            "kv_pinned_blocks": g("kv_pinned_blocks"),
+            "kv_reclaimable_blocks": g("kv_reclaimable_blocks"),
+        },
+    }
+
+
 def build_run_b4(results: dict, provenance: dict | None = None) -> dict:
     """Model shared by HTML and Markdown for the owner-required fields."""
     results = results if isinstance(results, dict) else {}
@@ -615,6 +873,8 @@ def build_run_b4(results: dict, provenance: dict | None = None) -> dict:
     gpus = _gpu_list(sv)
     pm = power_model(results)
     erows = energy_rows(results)
+
+    telemetry = _telemetry_model(results)
     source = ("provenance.json.server" if prov and prov.get("server")
               else "results machine.server/server_adapter")
 
@@ -718,11 +978,12 @@ def build_run_b4(results: dict, provenance: dict | None = None) -> dict:
                    if _num(sv.get("ssd_read_gbps")) is not None
                    else f"{MISSING} (not derivable from guest meta)")},
         {"key": "residency_hit_rate", "label": "KV-/Expert-Hit-Rate",
-         "value": f"{MISSING} (keine verifizierte Server-Telemetrie; ein "
-                  "Stock-Sample ist keine Demand-Hit-Rate)"},
+         "value": (_fmt_num(telemetry.get("expert_demand_hit_rate"), 4)
+                   if telemetry.get("expert_demand_hit_rate") is not None
+                   else f"{MISSING} ({telemetry.get('expert_demand_reason') or 'keine verifizierte Server-Telemetrie; ein Stock-Sample ist keine Demand-Hit-Rate'})")},
         {"key": "residency_volume", "label": "KV-/Expert-Residency-Volumen",
-         "value": f"{MISSING} (keine Server-KV-/Expert-Volumina im "
-                  "Rohergebnis; kein Client-History-/VRAM-Proxy)"},
+         "value": (telemetry.get("residency_volume_str") or
+                   f"{MISSING} (keine Server-KV-/Expert-Volumina im Rohergebnis; kein Client-History-/VRAM-Proxy)")},
         {"key": "checkpoint_path", "label": "Checkpoint-Pfad", "value": ck_path},
         {"key": "checkpoint_size", "label": "Checkpoint-Größe / Quantisierung",
          "value": (f"{ck_size} · quant {quant}" if ck_size != MISSING or
@@ -800,6 +1061,7 @@ def build_run_b4(results: dict, provenance: dict | None = None) -> dict:
                         else "gespeicherte Rohdaten"),
     }
     peer = _peer_metrics(results)
+    fair = _fairness_for(results)
     return {
         "source": source,
         "server_values": sv,
@@ -809,11 +1071,13 @@ def build_run_b4(results: dict, provenance: dict | None = None) -> dict:
         "energy_total_per_token": (ept, ept_src),
         "overview": overview,
         "peer": peer,
+        "telemetry": telemetry,
         "peer_group_id": peer["peer_group_id"],
         "peer_group_agg_output_tps": peer["peer_group_agg_output_tps"],
         "peer_group_common_wall_ms": peer["peer_group_common_wall_ms"],
         "missing": peer["missing"],
-        "fairness": _fairness_for(results),
+        "fairness": fair,
+        "trajectory": _trajectory_model(results, fair, telemetry),
     }
 
 
@@ -962,7 +1226,7 @@ def _fairness_core_rows(fair: dict) -> list[tuple[str, str]]:
     ]
 
 
-def _fairness_html(fair: dict | None) -> str:
+def _fairness_html(fair: dict | None, *, hide_detail: bool = False) -> str:
     if not isinstance(fair, dict):
         return ""
     rows = "".join(
@@ -1008,11 +1272,13 @@ def _fairness_html(fair: dict | None) -> str:
            '<th>Agent</th><th>useful_completions</th><th>active_s</th>'
            '<th>useful_rate</th><th>mean_tpot_ms</th><th>unknown_turns</th>'
            '<th>not_useful_reasons</th><th>energy_j</th></tr></thead><tbody>'
-           + pa_rows + '</tbody></table></div>' if pa_rows else '')
+           + pa_rows + '</tbody></table></div>'
+           if pa_rows and not hide_detail else '')
         + ('<div class="tscroll"><table><caption>C1..CX Scaling</caption><thead><tr>'
            '<th>Level</th><th>useful_rate_c</th><th>dwell_s</th>'
            '<th>status/reason</th></tr></thead><tbody>'
-           + sc_rows + '</tbody></table></div>' if sc_rows else '')
+           + sc_rows + '</tbody></table></div>'
+           if sc_rows and not hide_detail else '')
         + ('<p class="note">missing_strata:</p><ul>' + missing_rows + '</ul>'
            if missing_rows else '<p class="note">missing_strata: none</p>')
         + ('<p class="note">unknown_reasons: ' + _esc('; '.join(unknown)) + '</p>'
@@ -1027,7 +1293,7 @@ def _fairness_html(fair: dict | None) -> str:
         + '</section>')
 
 
-def _fairness_md(fair: dict | None) -> str:
+def _fairness_md(fair: dict | None, *, hide_detail: bool = False) -> str:
     if not isinstance(fair, dict):
         return ""
     out = ["### Fairness, useful completions und Energie", "",
@@ -1035,7 +1301,7 @@ def _fairness_md(fair: dict | None) -> str:
     for label, value in _fairness_core_rows(fair):
         out.append(f"| {label} | {value} |")
     per_agent = fair.get("per_agent") or {}
-    if per_agent:
+    if per_agent and not hide_detail:
         out += ["", "| Agent | useful_completions | active_s | useful_rate | "
                     "mean_tpot_ms | unknown_turns | not_useful_reasons | energy_j |",
                 "|---|---:|---:|---:|---:|---:|---|---:|"]
@@ -1051,7 +1317,7 @@ def _fairness_md(fair: dict | None) -> str:
                 f"{pa.get('unknown_turns', MISSING)} | {reasons} | "
                 f"{_fair_num(pa.get('energy_j'), 3, pa.get('energy_reason'))} |")
     scaling = fair.get("scaling_by_concurrency") or {}
-    if scaling:
+    if scaling and not hide_detail:
         out += ["", "| Level | useful_rate_c | dwell_s | status/reason |",
                 "|---|---:|---:|---|"]
         for lv, entry in sorted(scaling.items(), key=lambda kv: int(kv[0])):
@@ -1083,6 +1349,541 @@ def _fairness_md(fair: dict | None) -> str:
                + f" · matched_strata={den.get('matched_strata_count', MISSING)}"
                + f" · unknown_turns={den.get('unknown_turns_count', MISSING)}"
                + f" · energy_scope={den.get('energy_scope', MISSING)}")
+    out.append("")
+    return "\n".join(out)
+
+
+def _trajectory_missing(value: Any, reason: Any = None) -> str:
+    if value is not None:
+        return str(value)
+    return f"{MISSING} ({reason or 'reason not recorded'})"
+
+
+def _trajectory_group(measurements: list[dict]) -> dict:
+    """One matched stratum: explicit denominators, no comparison fallback."""
+    prod = [m for m in measurements if m.get("kind") == "productive"]
+    comp = [m for m in measurements if m.get("kind") == "compaction"]
+    ok = [m for m in prod if m.get("status") == "ok"]
+    def vals(key: str, population: list[dict] | None = None) -> list[float]:
+        return [v for v in (_num(m.get(key)) for m in (population or measurements))
+                if v is not None]
+    prompts = [v for v in (_num(m.get("prompt_tokens")) for m in prod)
+               if v is not None]
+    return {
+        "turns": len(measurements), "productive_turns": len(prod),
+        "compaction_turns": len(comp), "ok_turns": len(ok),
+        "errors": sum(1 for m in measurements if m.get("status") == "error"),
+        "unknown": sum(1 for m in measurements if m.get("status") == "unknown"),
+        "useful_completions": sum(1 for m in measurements
+                                  if m.get("useful_turn") is True),
+        "productive_completion_tokens": sum(
+            m.get("completion_tokens") or 0 for m in ok
+            if isinstance(m.get("completion_tokens"), int)),
+        "mean_prompt_tokens": (sum(prompts) / len(prompts) if prompts else None),
+        "wall_ms_median": (statistics.median(vals("wall_ms"))
+                           if vals("wall_ms") else None),
+        "ttft_ms_median": (statistics.median(vals("ttft_ms"))
+                           if vals("ttft_ms") else None),
+    }
+
+
+def _trajectory_model(results: dict, fair: dict | None,
+                      telemetry: dict) -> dict:
+    """Single normalized trajectory model for the HTML and Markdown reports."""
+    root, nested = _trajectory_measurement_list(results)
+    measurements = root if root else nested
+    sessions = [s for s in (results.get("sessions") or []) if isinstance(s, dict)]
+    if not measurements and not sessions:
+        return {"present": False}
+    fair = fair if isinstance(fair, dict) else {}
+    rollups: dict = {}
+    rollup_reason = None
+    if measurements:
+        try:
+            from . import trajectory
+            rollups = trajectory.summarize_trajectory(results)
+        except Exception as exc:  # keep the raw strata readable if rollups fail
+            rollup_reason = f"trajectory.summarize_trajectory failed: {exc}"
+    included = [m for m in measurements if not m.get("excluded_from_aggregates")]
+    excluded = [m for m in measurements if m.get("excluded_from_aggregates")]
+    by_category: dict[str, list[dict]] = {}
+    by_block: dict[str, list[dict]] = {}
+    by_c: dict[str, list[dict]] = {}
+    all_category: dict[str, list[dict]] = {}
+    all_block: dict[str, list[dict]] = {}
+    all_c: dict[str, list[dict]] = {}
+    for m in measurements:
+        all_category.setdefault(str(m.get("category") or "unknown"), []).append(m)
+        all_block.setdefault(
+            f"{m.get('agent_id') or 'unknown'}:b{m.get('block')}"
+            f":{m.get('block_id') or m.get('category')}", []).append(m)
+        all_c.setdefault(f"C{m.get('client_count') or 1}", []).append(m)
+    for m in included:
+        by_category.setdefault(str(m.get("category") or "unknown"), []).append(m)
+        by_block.setdefault(
+            f"{m.get('agent_id') or 'unknown'}:b{m.get('block')}"
+            f":{m.get('block_id') or m.get('category')}", []).append(m)
+        by_c.setdefault(f"C{m.get('client_count') or 1}", []).append(m)
+
+    def with_rollup(key: str, raw: dict, roll_key: str,
+                    totals: dict[str, list[dict]]) -> dict:
+        roll = (rollups.get(roll_key) or {}).get(key) if isinstance(
+            rollups.get(roll_key), dict) else None
+        raw["total"] = len(totals.get(key, []))
+        return {"key": key, "raw": raw,
+                "rollup": roll if isinstance(roll, dict) else None}
+
+    category_rows = [with_rollup(k, _trajectory_group(v), "per_category",
+                                 all_category)
+                     for k, v in sorted(by_category.items())]
+    block_rows = [with_rollup(k, _trajectory_group(v), "per_block", all_block)
+                  for k, v in sorted(by_block.items())]
+    scaling = fair.get("scaling_by_concurrency") or {}
+    c_levels = sorted(set(scaling) | set(by_c),
+                      key=lambda x: int(re.sub(r"\D", "", str(x)) or 0))
+    c_rows = []
+    for lv in c_levels:
+        entry = scaling.get(lv) if isinstance(scaling.get(lv), dict) else None
+        roll = (rollups.get("per_c") or {}).get(lv) if isinstance(
+            rollups.get("per_c"), dict) else None
+        c_raw = _trajectory_group(by_c.get(lv, []))
+        c_raw["total"] = len(all_c.get(lv, []))
+        c_rows.append({"key": lv, "raw": c_raw,
+                       "scaling": entry, "rollup": roll if isinstance(roll, dict) else None})
+
+    run = results.get("run") if isinstance(results.get("run"), dict) else {}
+    sessions_by_agent = {str(s.get("agent_id")): s for s in sessions
+                         if s.get("agent_id") is not None}
+    run_events = [e for e in (telemetry.get("run_events") or [])
+                  if isinstance(e, dict)]
+    bad_event_kinds = ("refusal", "cancellation_observed", "session_error",
+                       "compaction_failed", "admission_stopped", "run_ended")
+    bad_events = [e for e in run_events
+                  if str(e.get("event") or "") in bad_event_kinds]
+    agent_rows = []
+    agent_ids = list((fair.get("per_agent") or {}).keys()) or [
+        str(a) for a in (run.get("admitted_agents") or [])] or sorted(sessions_by_agent)
+    for aid in agent_ids:
+        pa = (fair.get("per_agent") or {}).get(aid)
+        pa = pa if isinstance(pa, dict) else {"agent_id": aid}
+        sess = sessions_by_agent.get(aid, {})
+        evs = [e for e in run_events if str(e.get("agent_id") or "") == aid]
+        agent_rows.append({
+            **pa, "session_id": sess.get("session_id"),
+            "status": sess.get("status"), "stop_reason": sess.get("stop_reason"),
+            "compactions": len(sess.get("compactions") or []),
+            "refusal_events": sum(1 for e in evs if e.get("event") == "refusal"),
+            "cancellation_events": sum(1 for e in evs
+                                        if e.get("event") == "cancellation_observed"),
+            "error_events": sum(1 for e in evs
+                                 if e.get("event") in ("session_error",
+                                                        "compaction_failed")),
+        })
+    error_rows = [{"kind": "measurement", "agent_id": m.get("agent_id"),
+                   "category": m.get("category"), "turn": m.get("turn"),
+                   "status": m.get("status"),
+                   "reason": (m.get("empty_response_reason")
+                              or m.get("terminal_status")
+                              or ", ".join(m.get("missing") or [])
+                              or "reason not recorded")}
+                  for m in included if m.get("status") != "ok"]
+    error_rows += [{"kind": "event", "agent_id": e.get("agent_id"),
+                    "category": e.get("category"), "turn": e.get("turn"),
+                    "status": e.get("event"),
+                    "reason": e.get("reason") or e.get("error")
+                    or "reason not recorded"}
+                   for e in bad_events]
+    cap = run.get("capability_decision") if isinstance(
+        run.get("capability_decision"), dict) else (
+        run.get("capability") if isinstance(run.get("capability"), dict) else {})
+    arm = run.get("spec_control_arm")
+    arm_match = run.get("spec_control_arm_match")
+    raw_ms = [m for m in measurements if str(m.get("category") or "").lower() == "raw"]
+    raw_excluded = [m for m in raw_ms if m.get("excluded_from_aggregates")]
+    raw_spec = {
+        "capability_decision": cap.get("state") or cap.get("status"),
+        "capability_reason": cap.get("reason"),
+        "verified": cap.get("verified"),
+        "raw_spec_mode": run.get("raw_spec_mode") or cap.get("spec_mode"),
+        "evidence_kind": cap.get("evidence_kind"),
+        "spec_control_arm": arm,
+        "spec_control_arm_match": arm_match,
+        "raw_measurements": len(raw_ms),
+        "raw_excluded_unsupported": len(raw_excluded),
+        "raw_exclusion_reason": (raw_excluded[0].get("excluded_reason")
+                                 if raw_excluded else None),
+    }
+    q = (((fair.get("provenance") or {}).get("usefulness") or {})
+         .get("quality_verified_counts") or {})
+    synthetic = bool(results.get("synthetic") is True
+                     or (is_synthetic_server_meta(results.get("server_adapter"))))
+    observed_c = [r for r in c_rows
+                  if isinstance(r.get("scaling"), dict)
+                  and r["scaling"].get("status") == "observed"
+                  and _num(r["scaling"].get("useful_rate_c")) is not None]
+    best_c = max(observed_c, key=lambda r: (
+        float(r["scaling"]["useful_rate_c"]),
+        float(r["scaling"].get("dwell_s") or 0.0))) if observed_c else None
+    evidence = [
+        f"status={_clean(results.get('status'))}",
+        f"measurements={len(measurements)} (included={len(included)}, "
+        f"excluded={len(excluded)})",
+        f"useful_completions={_clean(fair.get('useful_completions_total'))}",
+        f"quality_verified_with_source={_clean(q.get('true_with_source'))}",
+        f"energy_j={_trajectory_missing(fair.get('energy_j'), fair.get('energy_reason'))}",
+    ]
+    if best_c is not None:
+        evidence.append("best observed C=" + best_c["key"] + " useful_rate_c="
+                        + _fair_num(best_c["scaling"].get("useful_rate_c"), 4))
+    if synthetic:
+        recommendation = ("No hardware recommendation from synthetic fixture data; "
+                          "use a measured hardware run before a decision.")
+    elif str(results.get("status") or "") != "complete":
+        recommendation = ("Do not treat this run as a complete hardware decision; "
+                          "status and stop reason remain part of the evidence.")
+    elif not q.get("true_with_source") or not fair.get("useful_completions_total"):
+        recommendation = ("No production recommendation yet: useful completions are "
+                          "not verified; retain the measured throughput evidence.")
+    elif (_num(fair.get("energy_coverage_fraction")) is None
+          or _num(fair.get("energy_coverage_fraction")) < 0.999999):
+        recommendation = ("Measure energy before an optimization decision; the "
+                          "throughput/useful-work evidence is recorded below.")
+    else:
+        recommendation = ("Proceed with the measured configuration as the evidence "
+                          "baseline; use the best observed concurrency level only "
+                          "for the next matched run, not as a causal claim.")
+    return {"present": True, "rollup_reason": rollup_reason,
+            "measurements": len(measurements), "included": len(included),
+            "excluded": len(excluded), "rollups": rollups,
+            "category_rows": category_rows, "block_rows": block_rows,
+            "c_rows": c_rows, "agent_rows": agent_rows,
+            "error_rows": error_rows, "raw_spec": raw_spec,
+            "series": telemetry.get("series") or {},
+            "recommendation": recommendation, "recommendation_evidence": evidence}
+
+
+def _traj_num(value: Any, digits: int = 2, reason: Any = None) -> str:
+    v = _num(value)
+    if v is None:
+        return MISSING + (f" ({reason})" if reason else "")
+    return f"{v:,.{digits}f}"
+
+
+def _traj_roll_value(row: dict, key: str, raw_value: Any,
+                     rollup_reason: Any = None) -> Any:
+    roll = row.get("rollup")
+    if isinstance(roll, dict) and roll.get(key) is not None:
+        return roll.get(key)
+    return raw_value
+
+
+def _md_row(cells: list[str]) -> str:
+    return "| " + " | ".join(str(c).replace("|", "\\|").replace("\n", " ")
+                              for c in cells) + " |"
+
+
+def _html_row(cells: list[str], num_from: int = 1) -> str:
+    out = []
+    for i, c in enumerate(cells):
+        cls = ' class="num"' if i >= num_from else ""
+        out.append(f"<td{cls}>{_esc(c)}</td>")
+    return "<tr>" + "".join(out) + "</tr>"
+
+
+def _trajectory_category_c_html(traj: dict) -> str:
+    if not traj.get("present"):
+        return ""
+    reason = traj.get("rollup_reason") or "trajectory rollup not present"
+    cat = []
+    for row in traj.get("category_rows") or []:
+        raw = row.get("raw") or {}
+        cat.append(_html_row([
+            row.get("key", MISSING),
+            _traj_roll_value(row, "turns", raw.get("turns"), reason),
+            _traj_roll_value(row, "productive_turns", raw.get("productive_turns"), reason),
+            _traj_roll_value(row, "compaction_turns", raw.get("compaction_turns"), reason),
+            _traj_roll_value(row, "useful_completions_total", raw.get("useful_completions"), reason),
+            _traj_roll_value(row, "productive_completion_tokens", raw.get("productive_completion_tokens"), reason),
+            _traj_num(_traj_roll_value(row, "mean_prompt_tokens", raw.get("mean_prompt_tokens"), reason), 1,
+                      "no numeric prompt_tokens in included measurements"),
+            _traj_num(raw.get("wall_ms_median"), 1,
+                      "no numeric wall_ms in included measurements"),
+            _traj_num(raw.get("ttft_ms_median"), 1,
+                      "no numeric ttft_ms in included measurements"),
+            f"{raw.get('errors', 0)}/{raw.get('total', 0)}",
+        ]))
+    c = []
+    for row in traj.get("c_rows") or []:
+        raw = row.get("raw") or {}
+        entry = row.get("scaling") if isinstance(row.get("scaling"), dict) else {}
+        status = entry.get("status") or MISSING
+        status_reason = entry.get("reason")
+        if not entry:
+            status = MISSING
+            status_reason = "fairness.scaling_by_concurrency entry missing"
+        c.append(_html_row([
+            row.get("key", MISSING),
+            f"{raw.get('turns', 0)}/{raw.get('total', 0)}",
+            _traj_roll_value(row, "useful_completions_total", raw.get("useful_completions"), reason),
+            _fair_num(entry.get("useful_rate_c"), 4,
+                      entry.get("reason") or ("not observed" if status == "not_observed"
+                                               else status_reason)),
+            _fair_num(entry.get("dwell_s"), 3, status_reason),
+            _fair_num(entry.get("decode_rate_c"), 2, status_reason),
+            f"{status}{(' — ' + str(status_reason)) if status_reason else ''}",
+        ]))
+    return (
+        '<section class="b4 b4-trajectory-summary"><h3>Trajectory: category and C levels</h3>'
+        '<p class="note">Matched denominators: included/total measurements; missing '
+        'strata stay <code>not supplied (reason)</code>, never a comparison fallback. '
+        'Rollups come from <code>trajectory.summarize_trajectory</code> where present.'
+        + (f' Rollup fallback: {_esc(traj.get("rollup_reason"))}.'
+           if traj.get("rollup_reason") else '') + '</p>'
+        '<div class="tscroll"><table><caption>Per category</caption><thead><tr>'
+        '<th>Category</th><th>Turns</th><th>Productive</th><th>Compaction</th>'
+        '<th>Useful</th><th>Productive tokens</th><th>Mean prompt</th>'
+        '<th>Wall median (ms)</th><th>TTFT median (ms)</th><th>Errors/total</th>'
+        '</tr></thead><tbody>' + "".join(cat) + '</tbody></table></div>'
+        '<div class="tscroll"><table><caption>Per C level</caption><thead><tr>'
+        '<th>Level</th><th>Turns included/total</th><th>Useful</th>'
+        '<th>useful_rate_c</th><th>dwell_s</th><th>decode_rate_c</th>'
+        '<th>Status/reason</th></tr></thead><tbody>' + "".join(c) + '</tbody></table></div>'
+        '</section>')
+
+
+def _trajectory_category_c_md(traj: dict) -> str:
+    if not traj.get("present"):
+        return ""
+    reason = traj.get("rollup_reason") or "trajectory rollup not present"
+    out = ["### Trajectory: category and C levels", "",
+           "*Matched denominators: included/total measurements; missing strata stay "
+           "`not supplied (reason)`, never a comparison fallback. Rollups come from "
+           "`trajectory.summarize_trajectory` where present."
+           + (f" Rollup fallback: {traj.get('rollup_reason')}."
+              if traj.get("rollup_reason") else "") + "*", "",
+           "**Per category**", "",
+           _md_row(["Category", "Turns", "Productive", "Compaction", "Useful",
+                    "Productive tokens", "Mean prompt", "Wall median (ms)",
+                    "TTFT median (ms)", "Errors/total"]),
+           _md_row(["---"] * 10)]
+    for row in traj.get("category_rows") or []:
+        raw = row.get("raw") or {}
+        out.append(_md_row([
+            row.get("key", MISSING),
+            _traj_roll_value(row, "turns", raw.get("turns"), reason),
+            _traj_roll_value(row, "productive_turns", raw.get("productive_turns"), reason),
+            _traj_roll_value(row, "compaction_turns", raw.get("compaction_turns"), reason),
+            _traj_roll_value(row, "useful_completions_total", raw.get("useful_completions"), reason),
+            _traj_roll_value(row, "productive_completion_tokens", raw.get("productive_completion_tokens"), reason),
+            _traj_num(_traj_roll_value(row, "mean_prompt_tokens", raw.get("mean_prompt_tokens"), reason), 1,
+                      "no numeric prompt_tokens in included measurements"),
+            _traj_num(raw.get("wall_ms_median"), 1,
+                      "no numeric wall_ms in included measurements"),
+            _traj_num(raw.get("ttft_ms_median"), 1,
+                      "no numeric ttft_ms in included measurements"),
+            f"{raw.get('errors', 0)}/{raw.get('total', 0)}",
+        ]))
+    out += ["", "**Per C level**", "",
+            _md_row(["Level", "Turns included/total", "Useful", "useful_rate_c",
+                     "dwell_s", "decode_rate_c", "Status/reason"]),
+            _md_row(["---"] * 7)]
+    for row in traj.get("c_rows") or []:
+        raw = row.get("raw") or {}
+        entry = row.get("scaling") if isinstance(row.get("scaling"), dict) else {}
+        status = entry.get("status") or MISSING
+        status_reason = entry.get("reason")
+        if not entry:
+            status = MISSING
+            status_reason = "fairness.scaling_by_concurrency entry missing"
+        out.append(_md_row([
+            row.get("key", MISSING),
+            f"{raw.get('turns', 0)}/{raw.get('total', 0)}",
+            _traj_roll_value(row, "useful_completions_total", raw.get("useful_completions"), reason),
+            _fair_num(entry.get("useful_rate_c"), 4,
+                      entry.get("reason") or ("not observed" if status == "not_observed"
+                                               else status_reason)),
+            _fair_num(entry.get("dwell_s"), 3, status_reason),
+            _fair_num(entry.get("decode_rate_c"), 2, status_reason),
+            f"{status}{(' — ' + str(status_reason)) if status_reason else ''}",
+        ]))
+    out.append("")
+    return "\n".join(out)
+
+
+def _trajectory_recommendation_html(traj: dict) -> str:
+    if not traj.get("present"):
+        return ""
+    evidence = "".join(f"<li>{_esc(x)}</li>"
+                       for x in traj.get("recommendation_evidence") or [])
+    return ('<div class="b4-limits"><h3>Recommendation (single report)</h3>'
+            f'<p class="b4-conclusion">{_esc(traj.get("recommendation", MISSING))}</p>'
+            f'<p class="note">Evidence:</p><ul>{evidence}</ul></div>')
+
+
+def _trajectory_recommendation_md(traj: dict) -> str:
+    if not traj.get("present"):
+        return ""
+    out = ["**Recommendation (single report):** "
+           + str(traj.get("recommendation", MISSING)), "", "**Evidence:**", ""]
+    out += [f"- {x}" for x in traj.get("recommendation_evidence") or []]
+    out.append("")
+    return "\n".join(out)
+
+
+def _trajectory_details_html(traj: dict) -> str:
+    if not traj.get("present"):
+        return ""
+    series = traj.get("series") or {}
+    parts = ['<section class="b4 b4-trajectory"><h2>Trajectory evidence</h2>']
+
+    def series_table(name: str, rows: list[dict], headers: list[str],
+                     keys: list[str], empty_reason: str) -> str:
+        if not rows:
+            return (f'<p class="note">{_esc(name)}: {MISSING} '
+                    f'({_esc(empty_reason)}).</p>')
+        body = "".join(_html_row([
+            _trajectory_missing(r.get(k), "not recorded" if r.get(k) is None else None)
+            for k in keys]) for r in rows)
+        return ('<div class="tscroll"><table><caption>' + _esc(name) +
+                '</caption><thead><tr>' +
+                "".join(f"<th>{_esc(h)}</th>" for h in headers) +
+                '</tr></thead><tbody>' + body + '</tbody></table></div>')
+
+    parts.append('<h3>KV / expert / compaction time series</h3>')
+    parts.append(series_table(
+        "KV samples", series.get("kv") or [],
+        ["source", "t_ns", "start ms", "agent", "turn", "status", "kv_used",
+         "kv_capacity", "kv_free", "ratio", "reason"],
+        ["source", "t_ns", "start_monotonic_ms", "agent_id", "turn", "status",
+         "kv_used_tokens", "kv_capacity_tokens", "kv_free_tokens", "ratio", "reason"],
+        "no KV samples in doc.telemetry or measurements[].telemetry"))
+    parts.append(series_table(
+        "Expert samples", series.get("expert") or [],
+        ["source", "t_ns", "agent", "resident bytes", "demand hit rate"],
+        ["source", "t_ns", "agent_id", "expert_resident_bytes",
+         "expert_demand_hit_rate"],
+        "no expert counter/residency values supplied"))
+    parts.append(series_table(
+        "Compactions", series.get("compaction") or [],
+        ["source", "agent", "turn", "status", "pre tokens", "post tokens",
+         "summary in", "summary out", "reason"],
+        ["source", "agent_id", "turn", "status", "pre_tokens", "post_tokens",
+         "summary_input_tokens", "summary_output_tokens", "reason"],
+        "no sessions[].compactions[] or compaction measurements supplied"))
+    raw = traj.get("raw_spec") or {}
+    parts.append('<h3>Raw / spec evidence</h3>')
+    parts.append('<div class="tscroll"><table><caption>Capability decision</caption>'
+                 '<thead><tr><th>Field</th><th>Value</th></tr></thead><tbody>'
+                 + "".join(_html_row([k, _trajectory_missing(raw.get(k),
+                                      "not recorded in run capability/spec fields")])
+                           for k in ("capability_decision", "capability_reason",
+                                     "verified", "raw_spec_mode", "evidence_kind",
+                                     "spec_control_arm", "spec_control_arm_match",
+                                     "raw_measurements", "raw_excluded_unsupported",
+                                     "raw_exclusion_reason"))
+                 + '</tbody></table></div>')
+    parts.append('<p class="note">native_exact and api_timing are distinct evidence '
+                 'kinds; unsupported RAW rows remain excluded and are not compared '
+                 'as spec-off.</p>')
+    parts.append('<h3>Per-agent details</h3>')
+    agent_headers = ["agent", "status", "stop_reason", "turns", "useful",
+                     "useful_rate", "mean_tpot_ms", "active_s", "errors",
+                     "unknown", "compactions", "refusal events",
+                     "cancellation events", "energy_j", "not_useful_reasons"]
+    agent_keys = ["agent_id", "status", "stop_reason", "turns",
+                  "useful_completions", "useful_rate", "mean_tpot_ms",
+                  "active_s", "errors", "unknown_turns", "compactions",
+                  "refusal_events", "cancellation_events", "energy_j",
+                  "not_useful_reasons"]
+    parts.append('<div class="tscroll"><table><caption>Per agent</caption><thead><tr>'
+                 + "".join(f"<th>{_esc(h)}</th>" for h in agent_headers)
+                 + '</tr></thead><tbody>' + "".join(_html_row([
+                     _trajectory_missing(r.get(k), "not recorded")
+                     for k in agent_keys]) for r in traj.get("agent_rows") or [])
+                 + '</tbody></table></div>')
+    parts.append('<h3>Errors / refusals / cancellations</h3>')
+    if traj.get("error_rows"):
+        parts.append('<div class="tscroll"><table><caption>Recorded failures</caption>'
+                     '<thead><tr><th>kind</th><th>agent</th><th>category</th>'
+                     '<th>turn</th><th>status</th><th>reason</th></tr></thead><tbody>'
+                     + "".join(_html_row([
+                         _trajectory_missing(r.get(k), "not recorded")
+                         for k in ("kind", "agent_id", "category", "turn",
+                                   "status", "reason")])
+                         for r in traj["error_rows"]) + '</tbody></table></div>')
+    else:
+        parts.append(f'<p class="note">errors/refusals/cancellations: {MISSING} '
+                     '(no matching measurement status or event recorded).</p>')
+    parts.append("</section>")
+    return "\n".join(parts)
+
+
+def _trajectory_details_md(traj: dict) -> str:
+    if not traj.get("present"):
+        return ""
+    series = traj.get("series") or {}
+    out = ["## Trajectory evidence", "", "### KV / expert / compaction time series", ""]
+
+    def md_series(name: str, rows: list[dict], keys: list[str],
+                  headers: list[str], empty_reason: str) -> str:
+        if not rows:
+            return (f"*{name}: {MISSING} ({empty_reason}.*\n")
+        return "\n".join([_md_row(headers), _md_row(["---"] * len(headers))] +
+                         [_md_row([_trajectory_missing(r.get(k), "not recorded")
+                                   for k in keys]) for r in rows]) + "\n"
+
+    out.append(md_series("KV samples", series.get("kv") or [],
+        ["source", "t_ns", "start_monotonic_ms", "agent_id", "turn", "status",
+         "kv_used_tokens", "kv_capacity_tokens", "kv_free_tokens", "ratio", "reason"],
+        ["source", "t_ns", "start ms", "agent", "turn", "status", "kv_used",
+         "kv_capacity", "kv_free", "ratio", "reason"],
+        "no KV samples in doc.telemetry or measurements[].telemetry"))
+    out.append(md_series("Expert samples", series.get("expert") or [],
+        ["source", "t_ns", "agent_id", "expert_resident_bytes",
+         "expert_demand_hit_rate"],
+        ["source", "t_ns", "agent", "resident bytes", "demand hit rate"],
+        "no expert counter/residency values supplied"))
+    out.append(md_series("Compactions", series.get("compaction") or [],
+        ["source", "agent_id", "turn", "status", "pre_tokens", "post_tokens",
+         "summary_input_tokens", "summary_output_tokens", "reason"],
+        ["source", "agent", "turn", "status", "pre tokens", "post tokens",
+         "summary in", "summary out", "reason"],
+        "no sessions[].compactions[] or compaction measurements supplied"))
+    raw = traj.get("raw_spec") or {}
+    out += ["", "### Raw / spec evidence", "",
+            _md_row(["Field", "Value"]), _md_row(["---", "---"])]
+    for k in ("capability_decision", "capability_reason", "verified",
+              "raw_spec_mode", "evidence_kind", "spec_control_arm",
+              "spec_control_arm_match", "raw_measurements",
+              "raw_excluded_unsupported", "raw_exclusion_reason"):
+        out.append(_md_row([k, _trajectory_missing(raw.get(k),
+                                                  "not recorded in run capability/spec fields")]))
+    out += ["", "*native_exact and api_timing are distinct evidence kinds; "
+                "unsupported RAW rows remain excluded and are not compared as "
+                "spec-off.*", "", "### Per-agent details", ""]
+    headers = ["agent", "status", "stop_reason", "turns", "useful",
+               "useful_rate", "mean_tpot_ms", "active_s", "errors", "unknown",
+               "compactions", "refusal events", "cancellation events",
+               "energy_j", "not_useful_reasons"]
+    keys = ["agent_id", "status", "stop_reason", "turns", "useful_completions",
+            "useful_rate", "mean_tpot_ms", "active_s", "errors",
+            "unknown_turns", "compactions", "refusal_events",
+            "cancellation_events", "energy_j", "not_useful_reasons"]
+    out += [_md_row(headers), _md_row(["---"] * len(headers))]
+    for r in traj.get("agent_rows") or []:
+        out.append(_md_row([_trajectory_missing(r.get(k), "not recorded")
+                            for k in keys]))
+    out += ["", "### Errors / refusals / cancellations", ""]
+    if traj.get("error_rows"):
+        out += [_md_row(["kind", "agent", "category", "turn", "status", "reason"]),
+                _md_row(["---"] * 6)]
+        for r in traj["error_rows"]:
+            out.append(_md_row([_trajectory_missing(r.get(k), "not recorded")
+                                for k in ("kind", "agent_id", "category", "turn",
+                                          "status", "reason")]))
+    else:
+        out.append(f"*errors/refusals/cancellations: {MISSING} (no matching "
+                   "measurement status or event recorded).*")
     out.append("")
     return "\n".join(out)
 
@@ -1151,6 +1952,17 @@ def render_run_overview_html(model: dict) -> str:
                    '(Aggregat tok/s)</caption><thead><tr><th>Level</th>'
                    '<th>Aggregat tok/s</th></tr></thead><tbody>'
                    + c1_rows + "</tbody></table></div>")
+    if not chart:
+        # OC-V-01b: exactly ONE compact key chart sits directly after the
+        # overview KPIs so the first screen stays informative at 1600/1024/
+        # 390 px even without a C1..CX series: a compact Wattkurve from the
+        # same normalized power model (full curve stays in the power
+        # section). No power data -> no fabricated chart.
+        pm = model.get("power") or {}
+        if pm.get("available") and pm.get("gpus"):
+            chart = render_watt_svg(
+                [{"label": str(ov.get("model") or "Lauf"), "power": pm}],
+                height=172)
     context = (
         f'<p class="decision-context"><strong>Modell:</strong> '
         f'{_esc(ov.get("model", MISSING))} · <strong>GPU:</strong> '
@@ -1158,6 +1970,7 @@ def render_run_overview_html(model: dict) -> str:
         f'{_esc(ov.get("engine", MISSING))}; '
         f'{_esc(ov.get("patches", MISSING))} · <strong>Methode:</strong> '
         f'{_esc(ov.get("method", MISSING))}</p>')
+    traj = model.get("trajectory") or {}
     return (
         '<section class="b4 b4-overview">'
         '<h2>Überblick: was wurde gemessen</h2>'
@@ -1167,12 +1980,15 @@ def render_run_overview_html(model: dict) -> str:
         + context
         + f'<div class="b4-kpis">{cards}</div>'
         + chart + c1_html
+        + _trajectory_category_c_html(traj)
         + '<div class="tscroll"><table class="kv"><caption>Messgegenstand</caption>'
         '<thead><tr><th>Feld</th><th>Wert</th></tr></thead><tbody>'
         + "".join(meta_rows) + "</tbody></table></div>"
+        + _trajectory_recommendation_html(traj)
         + '<div class="b4-limits"><h3>Wichtigste Einschränkungen / Urteil</h3>'
         + lim_html + "</div>"
-        + _fairness_html(model.get("fairness"))
+        + _fairness_html(model.get("fairness"),
+                         hide_detail=bool(traj.get("present")))
         + "</section>"
     )
 
@@ -1196,6 +2012,8 @@ def render_run_overview_md(model: dict) -> str:
                 "| Level | Aggregat tok/s |", "|---|---:|"]
         for lv, val in sorted(conc.items(), key=lambda kv: float(kv[0])):
             out.append(f"| C{lv} | {_fmt_num(val, 1)} |")
+    traj = model.get("trajectory") or {}
+    out += _trajectory_category_c_md(traj).splitlines() if traj.get("present") else []
     out += ["", "| Messgegenstand | Wert |", "|---|---|",
             f"| Modell | {ov.get('model', MISSING)} |",
             f"| GPU | {ov.get('gpu', MISSING)} |",
@@ -1204,11 +2022,13 @@ def render_run_overview_md(model: dict) -> str:
             f"| Getestete PR-Patches | {ov.get('patches', MISSING)} |",
             f"| Methode | {ov.get('method', MISSING)} |",
             f"| Host / Zeit | {ov.get('host', MISSING)} · {ov.get('timestamp', MISSING)} |"]
+    out += _trajectory_recommendation_md(traj).splitlines() if traj.get("present") else []
     limits = ov.get("limitations") or []
     out += ["", "**Wichtigste Einschränkungen / Urteil:**", ""]
     out += [f"- {x}" for x in limits] if limits else ["- Keine bekannte Einschränkung aus den Rohdaten."]
     out.append("")
-    fair_md = _fairness_md(model.get("fairness"))
+    fair_md = _fairness_md(model.get("fairness"),
+                           hide_detail=bool(traj.get("present")))
     if fair_md:
         out.append(fair_md)
     return "\n".join(out)
@@ -1254,12 +2074,152 @@ def _power_series_table_md(rows: list[tuple]) -> str:
     return "\n".join(out)
 
 
+
+def _tele_reason(tele: dict, key: str) -> str | None:
+    """Reason for one missing field from missing[] or <field>_reason."""
+    for entry in (tele.get("missing") or []):
+        if isinstance(entry, dict) and entry.get("field") == key:
+            reason = entry.get("reason")
+            return str(reason) if reason else None
+    reason = tele.get(f"{key}_reason")
+    return str(reason) if reason else None
+
+
+def _tele_cell(tele: dict, key: str, *, fmt=None) -> str:
+    """One telemetry table cell: value, or 'not supplied (reason)' (§4.5)."""
+    val = (tele.get("kv_taxonomy") or {}).get(key)
+    if val is None:
+        val = tele.get(key)
+    if val is not None:
+        return fmt(val) if fmt else _clean(val)
+    reason = _tele_reason(tele, key)
+    return f"not supplied ({reason})" if reason else "not supplied"
+
+
+_TELEMETRY_KV_KEYS = (
+    "kv_allocated_tokens", "kv_reserved_tokens", "kv_used_tokens",
+    "kv_capacity_tokens", "kv_free_tokens", "kv_active_tokens",
+    "kv_retained_tokens", "kv_pinned_tokens", "kv_reclaimable_tokens",
+    "kv_active_blocks", "kv_retained_blocks", "kv_pinned_blocks",
+    "kv_reclaimable_blocks")
+_TELEMETRY_BYTE_KEYS = (
+    "expert_resident_gpu_bytes", "expert_resident_peer_bytes",
+    "expert_resident_ram_bytes", "expert_resident_ssd_bytes",
+    "ple_logical_bytes", "ple_allocated_bytes", "ple_mapped_bytes",
+    "ple_resident_unique_bytes", "ple_ssd_only_bytes")
+
+
+def _telemetry_html(model: dict) -> str:
+    tele = model.get("telemetry") or {}
+    if not isinstance(tele, dict):
+        return ""
+    parts = ['<section class="b4 b4-telemetry"><h2>Server-Telemetrie (KV / Expert / PLE)</h2>']
+    # KV taxonomy
+    rows = []
+    for key in _TELEMETRY_KV_KEYS:
+        rows.append(f"<tr><td>{_esc(key)}</td>"
+                    f"<td>{_esc(_tele_cell(tele, key))}</td></tr>")
+    # demand
+    dhr = tele.get("expert_demand_hit_rate")
+    if dhr is not None:
+        dhr_cell = _fmt_num(dhr, 4)
+    else:
+        reason = tele.get("expert_demand_reason")
+        dhr_cell = f"not supplied ({reason})" if reason else "not supplied"
+    rows.append(f"<tr><td>expert_demand_hit_rate</td><td>{_esc(dhr_cell)}</td></tr>")
+    for key in ("expert_lookups_total", "expert_lookups_delta",
+                "expert_eligible_lookups_delta"):
+        rows.append(f"<tr><td>{_esc(key)}</td>"
+                    f"<td>{_esc(_tele_cell(tele, key))}</td></tr>")
+    # residency + PLE bytes (same formatting as Markdown)
+    for key in _TELEMETRY_BYTE_KEYS:
+        rows.append(f"<tr><td>{_esc(key)}</td>"
+                    f"<td>{_esc(_tele_cell(tele, key, fmt=_fmt_bytes))}</td></tr>")
+    parts.append('<div class="tscroll"><table class="kv"><caption>KV / Expert / PLE</caption>'
+                '<thead><tr><th>Feld</th><th>Wert</th></tr></thead><tbody>'
+                + "".join(rows) + "</tbody></table></div>")
+    # events
+    evs = tele.get("events") or []
+    if evs:
+        ev_rows = []
+        for ev in evs:
+            if not isinstance(ev, dict):
+                continue
+            ev_rows.append(
+                f"<tr><td>{_esc(_clean(ev.get('event_id')))}</td>"
+                f"<td>{_esc(_clean(ev.get('kind')))}</td>"
+                f"<td>{_esc(_clean(ev.get('started_ns')))}</td>"
+                f"<td>{_esc(_clean(ev.get('ended_ns')))}</td>"
+                f"<td>{_esc(_clean(ev.get('duration_ms')))}</td>"
+                f"<td>{_esc(_clean(ev.get('before_used')))}</td>"
+                f"<td>{_esc(_clean(ev.get('after_used')))}</td>"
+                f"<td>{_esc(_clean(ev.get('reason')))}</td>"
+                f"<td>{_esc(_clean(ev.get('source')))}</td></tr>")
+        parts.append('<div class="tscroll"><table><caption>Lifecycle events</caption>'
+                    '<thead><tr><th>event_id</th><th>kind</th><th>started_ns</th>'
+                    '<th>ended_ns</th><th>duration_ms</th><th>before_used</th>'
+                    '<th>after_used</th><th>reason</th><th>source</th></tr></thead>'
+                    '<tbody>' + "".join(ev_rows) + "</tbody></table></div>")
+    else:
+        reason = tele.get("events_reason")
+        detail = _esc(reason) if reason else "keine serverseitigen Lifecycle-Events"
+        parts.append(f'<p class="note">events: not supplied ({detail}).</p>')
+    parts.append("</section>")
+    return "\n".join(parts)
+
+
+def _telemetry_md(model: dict) -> str:
+    tele = model.get("telemetry") or {}
+    if not isinstance(tele, dict):
+        return ""
+    out = ["### Server-Telemetrie (KV / Expert / PLE)", ""]
+    out += ["| Feld | Wert |", "|---|---|"]
+    for key in _TELEMETRY_KV_KEYS:
+        out.append(f"| {key} | {_tele_cell(tele, key)} |")
+    dhr = tele.get("expert_demand_hit_rate")
+    if dhr is not None:
+        dhr_cell = _fmt_num(dhr, 4)
+    else:
+        reason = tele.get("expert_demand_reason")
+        dhr_cell = f"not supplied ({reason})" if reason else "not supplied"
+    out.append(f"| expert_demand_hit_rate | {dhr_cell} |")
+    for key in ("expert_lookups_total", "expert_lookups_delta",
+                "expert_eligible_lookups_delta"):
+        out.append(f"| {key} | {_tele_cell(tele, key)} |")
+    for key in _TELEMETRY_BYTE_KEYS:
+        out.append(f"| {key} | {_tele_cell(tele, key, fmt=_fmt_bytes)} |")
+    evs = tele.get("events") or []
+    if evs:
+        out += ["", "| event_id | kind | started_ns | ended_ns | duration_ms | before_used | after_used | reason | source |",
+                "|---|---|---:|---:|---:|---:|---:|---|---|"]
+        for ev in evs:
+            if not isinstance(ev, dict):
+                continue
+            out.append("| " + " | ".join(
+                _clean(ev.get(k)) for k in ("event_id", "kind", "started_ns",
+                                            "ended_ns", "duration_ms",
+                                            "before_used", "after_used",
+                                            "reason", "source")) + " |")
+    else:
+        reason = tele.get("events_reason")
+        detail = reason or "keine serverseitigen Lifecycle-Events"
+        out += ["", f"events: not supplied ({detail})"]
+    out.append("")
+    return "\n".join(out)
+
+
 def render_run_b4_html(results: dict, provenance: dict | None = None) -> str:
     """Combined owner-fields + power/energy HTML section (details area)."""
     model = build_run_b4(results, provenance)
     pm = model["power"]
     single_label = str((model.get("overview") or {}).get("model") or "Lauf")
-    parts = [owner_fields_html(model)]
+    traj = model.get("trajectory") or {}
+    parts = []
+    if traj.get("present"):
+        parts.append(_trajectory_details_html(traj))
+    else:
+        parts.append(owner_fields_html(model))
+    parts.append(_telemetry_html(model))
     parts.append('<section class="b4 b4-power"><h2>Leistung, Wattkurve und Energie</h2>')
     if pm.get("available") and pm.get("gpus"):
         parts.append(render_watt_svg([{"label": single_label, "power": pm}]))
@@ -1280,13 +2240,20 @@ def render_run_b4_html(results: dict, provenance: dict | None = None) -> str:
         _power_series_rows_from_power(pm, single_label)))
     parts.append(energy_table_html(model))
     parts.append("</section>")
+    if traj.get("present"):
+        parts.append(owner_fields_html(model))
     return "\n".join(parts)
 
 
 def render_run_b4_markdown(results: dict, provenance: dict | None = None) -> str:
     model = build_run_b4(results, provenance)
     out = render_run_overview_md(model)
-    out += "\n" + owner_fields_md(model)
+    traj = model.get("trajectory") or {}
+    if traj.get("present"):
+        out += "\n" + _trajectory_details_md(traj)
+    else:
+        out += "\n" + owner_fields_md(model)
+    out += "\n" + _telemetry_md(model)
     pm = model["power"]
     out += "\n### Leistung, Wattkurve und Energie\n\n"
     if pm.get("available"):
@@ -1300,6 +2267,8 @@ def render_run_b4_markdown(results: dict, provenance: dict | None = None) -> str
     out += "\n" + _power_series_table_md(
         _power_series_rows_from_power(pm, single_label))
     out += "\n" + energy_table_md(model)
+    if traj.get("present"):
+        out += "\n" + owner_fields_md(model)
     return out
 
 
@@ -1598,39 +2567,88 @@ def _abba_metric_row(metric: str, label: str, higher_better: bool,
     }
 
 
+_ABBA_CYCLE = ("A1", "B1", "B2", "A2")
+
+
+def _abba_none(reason: str) -> dict:
+    """Strict ABBA failure: null rows plus one specific reason."""
+    return {"baseline": MISSING, "candidate": MISSING, "rows": [],
+            "mode": "none", "groups": {}, "reason": reason}
+
+
 def build_abba_diff(records: list[dict]) -> dict:
     """ABBA/variant diff table B - A for prefill, decode and energy/token.
 
-    Accepts either explicit ABBA arms (A1/A2 vs B1/B2) or arbitrary variant
-    labels (first variant is the baseline, every other variant is compared
-    against it).  Simple arm means are reported with raw per-block values.
+    Strict ABBA requires exact cycle slices of four in the order A1, B1,
+    B2, A2 and matched corpus/config/hardware/block identity across all
+    records (arm identity differs by definition and is not an identity key).
+    A missing member, an order mismatch or an identity mismatch yields
+    mode="none" with null rows and a specific reason — never an unweighted
+    mean fallback.
     """
     if not records:
-        return {"baseline": MISSING, "candidate": MISSING, "rows": [],
-                "mode": "none", "groups": {}}
-    arms: dict[str, list[dict]] = {"A": [], "B": []}
-    for rec in records:
-        arm = rec.get("arm") or _arm_of(str(rec.get("label", "")))
-        if arm in arms:
-            arms[arm].append(rec)
-    if arms["A"] and arms["B"]:
-        groups = [("A", arms["A"], "B", arms["B"])]
+        return _abba_none("no run records supplied")
+    labels = [str(r.get("label") or "") for r in records]
+
+    def _meta(rec, key):
+        if isinstance(rec.get(key), str):
+            return rec.get(key)
+        meta = rec.get("meta") if isinstance(rec.get("meta"), dict) else {}
+        v = meta.get(key)
+        if isinstance(v, str):
+            return v
+        sv = rec.get("server") if isinstance(rec.get("server"), dict) else {}
+        return sv.get(key)
+
+    abba_token = set(_ABBA_CYCLE)
+    if any(l in abba_token for l in labels):
+        # Strict ABBA path: every label must be a cycle member.
+        stray = [l for l in labels if l not in abba_token]
+        if stray:
+            return _abba_none(
+                "order mismatch: non-ABBA label(s) " + ", ".join(stray))
+        missing_members = [l for l in _ABBA_CYCLE if l not in set(labels)]
+        if missing_members:
+            return _abba_none("missing member: " + ", ".join(missing_members))
+        if len(labels) % 4 != 0:
+            return _abba_none(
+                "order mismatch: incomplete cycle "
+                f"({len(labels)} records, need multiples of 4)")
+        for c in range(0, len(labels), 4):
+            if tuple(labels[c:c + 4]) != _ABBA_CYCLE:
+                return _abba_none(
+                    "order mismatch: cycle "
+                    f"{c // 4 + 1} is {list(labels[c:c + 4])}, "
+                    f"expected {list(_ABBA_CYCLE)}")
+        # Matched identity across all records; arm is NOT an identity key.
+        for key in ("corpus_hash", "config_hash", "hardware",
+                    "block_id", "block"):
+            vals = [_meta(r, key) for r in records]
+            known = [v for v in vals if v is not None]
+            if known and len(set(known)) > 1:
+                return _abba_none(f"identity mismatch: {key}")
+        a_recs = [records[i] for i in range(len(records)) if i % 4 in (0, 3)]
+        b_recs = [records[i] for i in range(len(records)) if i % 4 in (1, 2)]
+        groups = [("A", a_recs, "B", b_recs)]
         mode = "abba"
     else:
-        labels: list[str] = []
+        # duplicate label check (variants path)
+        if len(set(labels)) != len(labels):
+            return _abba_none("duplicate run labels")
+        labels_u: list[str] = []
         by_label: dict[str, list[dict]] = {}
         for rec in records:
             lbl = str(rec.get("label") or MISSING)
             if lbl not in by_label:
-                labels.append(lbl)
+                labels_u.append(lbl)
                 by_label[lbl] = []
             by_label[lbl].append(rec)
-        if len(labels) < 2:
-            return {"baseline": labels[0] if labels else MISSING,
+        if len(labels_u) < 2:
+            return {"baseline": labels_u[0] if labels_u else MISSING,
                     "candidate": MISSING, "rows": [], "mode": "single",
-                    "groups": {l: by_label[l] for l in labels}}
-        groups = [(labels[0], by_label[labels[0]], lbl, by_label[lbl])
-                  for lbl in labels[1:]]
+                    "groups": {l: by_label[l] for l in labels_u}}
+        groups = [(labels_u[0], by_label[labels_u[0]], lbl, by_label[lbl])
+                  for lbl in labels_u[1:]]
         mode = "variants"
 
     rows: list[dict] = []
@@ -1671,6 +2689,7 @@ def build_abba_diff(records: list[dict]) -> dict:
         "pairs": [{"baseline": b, "candidate": c, "n_a": len(a), "n_b": len(bb)}
                   for b, a, c, bb in groups],
         "rows": rows,
+        "reason": None,
         "groups": {l: [r["label"] for r in recs]
                    for l, recs in [(r.get("label"), []) for r in []]},
     }
@@ -1866,10 +2885,60 @@ def _axis_tick_values(lo: float, hi: float, n: int = 5):
     return vals, [f"{v:,.{digits}f}" for v in vals]
 
 
+# Worst-case tick font in viewBox units.  The <=520px media query in
+# html_report.py renders .b4-chart .tick/.lab at 26 viewBox px
+# (26 * 390/860 ~= 10.1 px effective at a 390px viewport).  SVG generation
+# is viewport-independent, so tick spacing is computed from this worst-case
+# font: no adjacent tick may overlap below 2px at 390px.
+_TICK_FONT_VB = 26.0
+_TICK_CHAR_W = 0.6  # mean glyph-width ratio of the monospace tick font
+
+
+def _est_lab_w(label: Any) -> float:
+    """Estimated rendered label width in viewBox units for the actual font."""
+    return len(str(label)) * _TICK_FONT_VB * _TICK_CHAR_W + 4.0
+
+
+def _thin_tick_indices(xs: list[float], need: float) -> list[int]:
+    """Greedy selection on rendered positions: keep first, keep any tick
+    whose x is >= need px past the last kept tick, and always keep the
+    last tick (dropping the previous kept tick if that gap is violated)."""
+    if len(xs) <= 2:
+        return list(range(len(xs)))
+    keep = [0]
+    last_x = xs[0]
+    for i in range(1, len(xs) - 1):
+        if xs[i] - last_x >= need:
+            keep.append(i)
+            last_x = xs[i]
+    last = len(xs) - 1
+    if len(keep) >= 2 and xs[last] - xs[keep[-2]] < need:
+        keep.pop()
+    if last not in keep:
+        keep.append(last)
+    return keep
+
+
 def _svg_axes(width: int, height: int, pad: dict, xr, yr, xlabel, ylabel,
               *, xtick_values=None, xtick_labels=None, ytick_count: int = 5):
     x0, x1 = xr
     y0, y1 = yr
+    yvals, ylabs = _axis_tick_values(y0, y1, ytick_count)
+    if xtick_values is not None:
+        xvls = [float(v) for v in xtick_values]
+        xlabs = [str(l) for l in
+                 (xtick_labels or [f"{v:g}" for v in xtick_values])]
+    else:
+        xvls, xlabs = _axis_tick_values(x0, x1, 3)
+    # Reserve the actual (worst-case 26px viewBox) label widths so y tick
+    # labels and edge x tick labels cannot clip outside the viewBox at any
+    # viewport (CONTRACT-INTERFACE §10: y labels not clipped).
+    pad = dict(pad)
+    edge_w = max((_est_lab_w(l) for l in xlabs), default=0.0)
+    pad["l"] = max(pad["l"],
+                   max((_est_lab_w(l) for l in ylabs), default=0.0) + 6.0,
+                   edge_w / 2.0 + 2.0)
+    pad["r"] = max(pad["r"], edge_w / 2.0 + 2.0)
 
     def sx(v):
         return pad["l"] + (width - pad["l"] - pad["r"]) * (
@@ -1882,26 +2951,21 @@ def _svg_axes(width: int, height: int, pad: dict, xr, yr, xlabel, ylabel,
     parts = [f'<svg class="b4-chart" viewBox="0 0 {width} {height}" '
              f'width="100%" height="{height}" role="img" '
              f'aria-label="{_esc(xlabel)} gegen {_esc(ylabel)}">']
-    yvals, ylabs = _axis_tick_values(y0, y1, ytick_count)
     for yv, ylab in zip(yvals, ylabs):
         yy = sy(yv)
         parts.append(f'<line class="gridline" x1="{pad["l"]}" x2="{width - pad["r"]}" '
                      f'y1="{yy:.1f}" y2="{yy:.1f}"/>')
         parts.append(f'<text class="tick" x="{pad["l"] - 6}" y="{yy + 4:.1f}" '
                      f'text-anchor="end">{ylab}</text>')
-    if xtick_values is not None:
-        xvls = list(xtick_values)
-        xlabs = list(xtick_labels or [f"{v:g}" for v in xvls])
-        for xv, xlab in zip(xvls, xlabs):
-            xx = sx(float(xv))
-            parts.append(f'<text class="tick" x="{xx:.1f}" y="{height - pad["b"] + 17}" '
-                         f'text-anchor="middle">{_esc(xlab)}</text>')
-    else:
-        xvals, xlabs = _axis_tick_values(x0, x1, 5)
-        for xv, xlab in zip(xvals, xlabs):
-            xx = sx(xv)
-            parts.append(f'<text class="tick" x="{xx:.1f}" y="{height - pad["b"] + 17}" '
-                         f'text-anchor="middle">{xlab}</text>')
+    if len(xvls) > 2:
+        need = max(_est_lab_w(l) for l in xlabs) + 2.0
+        keep = _thin_tick_indices([sx(v) for v in xvls], need)
+        xvls = [xvls[i] for i in keep]
+        xlabs = [xlabs[i] for i in keep]
+    for xv, xlab in zip(xvls, xlabs):
+        xx = sx(float(xv))
+        parts.append(f'<text class="tick" x="{xx:.1f}" y="{height - pad["b"] + 17}" '
+                     f'text-anchor="middle">{_esc(xlab)}</text>')
     return parts, sx, sy
 
 

@@ -1174,8 +1174,11 @@ PAGE_CSS = r"""  :root {
     .b4-kpi strong { font-size:14px; }
     .b4-kpi small { font-size:9px; }
     .b4-chart-card { padding:6px; margin:4px 0 6px; }
-    .b4-chart .tick { font-size:27px; }
-    .b4-chart .lab { font-size:24px; }
+    /* 26 viewBox px (26 * 390/860 ~= 10.1 px at a 390px viewport) keeps
+       the effective tick font >= 10 px per CONTRACT-INTERFACE §10; the
+       matching est_lab_w in b4_report._svg_axes uses this font. */
+    .b4-chart .tick { font-size:26px; }
+    .b4-chart .lab { font-size:26px; }
     .axis-caption { font-size:11px; }
     .tile { padding:10px; }
     .tile .val { font-size:22px; }

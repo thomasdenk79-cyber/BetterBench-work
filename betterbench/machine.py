@@ -423,11 +423,11 @@ def concurrency_gate_issues(server_meta: dict | None,
         return ["config gate: max_running not supplied; refusing to assume "
                 f"capacity for target concurrency {int(target_concurrency)}"]
     raw = server_meta.get("max_running")
-    try:
-        max_running = int(raw)
-    except (TypeError, ValueError):
-        return [f"config gate: max_running={raw!r} is not numeric; "
-                "cannot verify concurrency target"]
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        return [f"config gate: max_running={raw!r} is not an integer; "
+                "refusing to assume capacity for target concurrency "
+                f"{int(target_concurrency)}"]
+    max_running = raw
     if max_running < int(target_concurrency):
         return [f"config gate: max_running={max_running} < target "
                 f"concurrency {int(target_concurrency)}; refusing to measure "
