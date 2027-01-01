@@ -1062,3 +1062,17 @@ def test_oc_v01b_first_screen_chart_visible():
                 key, "first_chart_top/bottom",
                 data["views"][key]["first_chart_top"],
                 data["views"][key]["first_chart_bottom"])
+
+
+def test_oc_clock_epoch_offset_aligns_recorder_relative_time():
+    """OC-X: recorder-relative monotonic t maps to wall epoch via T0-M0+origin."""
+    from betterbench import cli
+    started_wall = 1798805708.0
+    mono_at_start = 288700.0
+    origin_s = 288701.44
+    offset = cli._wall_epoch_offset(started_wall, mono_at_start, origin_s)
+    assert offset is not None
+    # t = 0.044 s after recorder origin -> epoch = started_wall + 0.044 + 1.44
+    assert abs((offset + 0.044) - (started_wall + 1.484)) < 1e-6
+    assert cli._wall_epoch_offset(started_wall, mono_at_start, None) is None
+    assert cli._wall_epoch_offset(started_wall, mono_at_start, True) is None
