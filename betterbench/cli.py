@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import math
 import os
 import sys
 import time
@@ -1087,13 +1088,50 @@ def _wall_epoch_offset(started_wall: float, mono_at_start: float,
     """
     if (isinstance(origin_s, (int, float))
             and not isinstance(origin_s, bool)):
-        return started_wall - mono_at_start + float(origin_s)
+        origin = float(origin_s)
+        if not math.isfinite(origin):
+            return None
+        return started_wall - mono_at_start + origin
     return None
 
 
 def _smart_power_groups(doc: dict, started: float, finished: float,
-                        wall_offset: float) -> dict:
-    """Group smart-run measurements into per-stage wall-clock windows."""
+                        wall_offset: float | None) -> dict:
+    """Group smart-run measurements into per-stage wall-clock windows.
+
+    ``wall_offset`` is the recorder-origin-to-epoch offset (``T0 - M0 +
+    origin_s`` for recorder-relative measurements; ``T0 - M0`` for absolute
+    monotonic-ms measurements).  When it is unknown the stage windows stay
+    null with a reason instead of mixing monotonic and epoch time.
+    """
+    if wall_offset is None:
+        tokens_by_stage: dict[str, dict] = {}
+        stage_reason = ("wall_offset_s unavailable; monotonic stage "
+                        "timestamps not mapped to wall epoch")
+        for measurement in doc.get("measurements") or []:
+            if not isinstance(measurement, dict):
+                continue
+            stage = measurement.get("stage")
+            if not isinstance(stage, str) or not stage:
+                continue
+            entry = tokens_by_stage.setdefault(stage, {
+                "start": None, "end": None, "tokens": 0,
+                "token_basis": "completion_tokens", "_has_tokens": False,
+                "stage_windows_reason": stage_reason,
+                "start_reason": stage_reason, "end_reason": stage_reason})
+            ct = measurement.get("completion_tokens")
+            if isinstance(ct, int) and not isinstance(ct, bool) and ct > 0:
+                entry["tokens"] += ct
+                entry["_has_tokens"] = True
+        for entry in tokens_by_stage.values():
+            if not entry.pop("_has_tokens", False):
+                entry["tokens"] = None
+                entry["token_basis"] = None
+        return {
+            "stages": tokens_by_stage,
+            "total": {"start": started, "end": finished,
+                      "tokens": None, "token_basis": None},
+        }
     stages: dict[str, dict] = {}
     for measurement in doc.get("measurements") or []:
         if not isinstance(measurement, dict):
@@ -1292,7 +1330,7 @@ def _cmd_smart_trajectory(args, cfg, key) -> None:
             args.endpoint, model=args.model, timeout_s=2.0,
             api_key=key,
             clock_ns=lambda: int(round(time.monotonic() * 1e9)),
-            clock_id="monotonic_ns:seam",
+            clock_id="monotonic_ns:absolute",
             expected_scope=(
                 getattr(args, "telemetry_scope", None)
                 or f"model:{args.model}"))
@@ -1396,13 +1434,21 @@ def _cmd_smart_trajectory(args, cfg, key) -> None:
     # energy windows align with the 1-Hz CSV across monotonic clock domains.
     origin_s = doc.get("run", {}).get("wall_origin_monotonic_s")
     wall_offset = _wall_epoch_offset(started_wall, mono_at_start, origin_s)
+    wall_offset_reason = None
     if wall_offset is None:
-        wall_offset = started_wall - time.monotonic()
+        wall_offset_reason = (
+            "run.wall_origin_monotonic_s missing/invalid; recorder-relative "
+            "timestamps cannot be mapped to wall epoch")
     power_groups = _smart_power_groups(doc, started_wall, finished_wall,
                                        wall_offset)
     doc["server_meta"] = meta_field
     doc["server_adapter"] = meta
-    doc.setdefault("run", {})["wall_offset_s"] = wall_offset
+    run_block = doc.setdefault("run", {})
+    run_block.setdefault("model", args.model)
+    run_block.setdefault("endpoint", args.endpoint)
+    run_block["wall_offset_s"] = wall_offset
+    if wall_offset_reason:
+        run_block["wall_offset_reason"] = wall_offset_reason
     from . import fairness
     _attach_power(doc, args, power_groups)
     fairness.attach_fairness(doc, power_series=doc.get("power_series"))
@@ -1438,8 +1484,6 @@ def _cmd_smart_trajectory(args, cfg, key) -> None:
     storage.apply_report_metadata(
         doc, run_id=None, comment=getattr(args, "comment", None),
         baseline_ref=getattr(args, "baseline_ref", None))
-    _attach_power(doc, args, power_groups)
-    fairness.attach_fairness(doc, power_series=doc.get("power_series"))
     try:
         _write_out_power_log(out, args)
     except PowerLogError as exc:
@@ -1603,7 +1647,8 @@ def cmd_smart_run(args):
             sys.exit("; ".join(budget_issues))
     try:
         smart_started_wall = time.time()
-        wall_offset = smart_started_wall - time.monotonic()
+        smart_mono_start = time.monotonic()
+        wall_offset = smart_started_wall - smart_mono_start
         doc = asyncio.run(smart_run(
             args.endpoint, args.model, stages, cats,
             replicates=args.replicates,
@@ -1634,6 +1679,9 @@ def cmd_smart_run(args):
     smart_finished_wall = time.time()
     smart_power_groups = _smart_power_groups(
         doc, smart_started_wall, smart_finished_wall, wall_offset)
+    doc.setdefault("run", {})["wall_offset_s"] = wall_offset
+    doc["run"].setdefault("model", args.model)
+    doc["run"].setdefault("endpoint", args.endpoint)
     doc["run"]["calibration"] = cal
     doc["server_meta"] = server_meta_field
     if server_meta is not None:
@@ -1875,7 +1923,7 @@ def cmd_peer_run(args):
                 first["endpoint"], model=first["model"], timeout_s=2.0,
                 api_key=key,
                 clock_ns=lambda: int(round(time.monotonic() * 1e9)),
-                clock_id="monotonic_ns:seam",
+                clock_id="monotonic_ns:absolute",
                 expected_scope=(getattr(args, "telemetry_scope", None)
                                 or f"model:{first['model']}"))
             telemetry_provider.start(int(round(time.monotonic() * 1e9)))
@@ -1980,9 +2028,144 @@ def cmd_power_sidecar(args):
         argv += ["--until-file", args.until_file]
     if args.nvidia_smi:
         argv += ["--nvidia-smi", args.nvidia_smi]
+    if getattr(args, "query_timeout", None) is not None:
+        argv += ["--query-timeout", str(args.query_timeout)]
+    if getattr(args, "max_retries", None) is not None:
+        argv += ["--max-retries", str(args.max_retries)]
     rc = power_sidecar.main(argv)
     if rc:
         sys.exit(rc)
+
+
+def _saved_power_groups(doc: dict) -> dict | None:
+    """Epoch window groups stored in a run document (no clock-domain guessing)."""
+    def _num(value):
+        if (isinstance(value, (int, float)) and not isinstance(value, bool)):
+            number = float(value)
+            return number if math.isfinite(number) else None
+        return None
+
+    pe = doc.get("power_energy") if isinstance(doc.get("power_energy"), dict) else {}
+    groups: dict = {}
+    for group_key in ("stages", "phases"):
+        src = pe.get(group_key)
+        if isinstance(src, dict) and src:
+            groups[group_key] = {
+                str(name): {
+                    "start": spec.get("start") if isinstance(spec, dict) else None,
+                    "end": spec.get("end") if isinstance(spec, dict) else None,
+                    "tokens": spec.get("tokens") if isinstance(spec, dict) else None,
+                    "token_basis": (spec.get("token_basis")
+                                    if isinstance(spec, dict) else None),
+                }
+                for name, spec in src.items() if isinstance(spec, dict)}
+    total = pe.get("total") if isinstance(pe.get("total"), dict) else None
+    if total is not None:
+        groups["total"] = {
+            "start": total.get("start"), "end": total.get("end"),
+            "tokens": total.get("tokens"),
+            "token_basis": total.get("token_basis")}
+    total = groups.get("total")
+    if (not isinstance(total, dict)
+            or _num(total.get("start")) is None
+            or _num(total.get("end")) is None
+            or _num(total.get("end")) <= _num(total.get("start"))):
+        run = doc.get("run") if isinstance(doc.get("run"), dict) else {}
+        offset = _num(run.get("wall_offset_s"))
+        wall_start = _num(run.get("wall_start"))
+        wall_end = _num(run.get("wall_end"))
+        if offset is not None and wall_start is not None and wall_end is not None \
+                and wall_end > wall_start:
+            total_start = offset + wall_start
+            total_end = offset + wall_end
+        elif offset is not None and isinstance(doc.get("measurements"), list):
+            spans = [(_num(m.get("start_monotonic_ms")),
+                      _num(m.get("end_monotonic_ms")))
+                     for m in doc["measurements"] if isinstance(m, dict)]
+            spans = [(a, b) for a, b in spans if a is not None and b is not None]
+            if not spans:
+                total_start = total_end = None
+            else:
+                total_start = offset + min(a for a, _ in spans) / 1000.0
+                total_end = offset + max(b for _, b in spans) / 1000.0
+        else:
+            total_start = total_end = None
+        tokens = total.get("tokens") if isinstance(total, dict) else None
+        basis = total.get("token_basis") if isinstance(total, dict) else None
+        groups["total"] = {"start": total_start, "end": total_end,
+                           "tokens": tokens, "token_basis": basis}
+        if ("stages" not in groups and offset is not None
+                and total_start is not None and total_end is not None):
+            groups["stages"] = _smart_power_groups(
+                doc, total_start, total_end, offset)["stages"]
+    return groups or None
+
+
+def cmd_power_attach(args):
+    """Attach an existing 1-Hz power CSV to a saved run and re-render HTML/MD.
+
+    Repeatable post-run path for evidence folders: reuses the document's own
+    epoch windows (never mixes monotonic/epoch domains), fails closed on an
+    unreadable power log, and re-renders both reports from the same normalized
+    model.  Missing overlap stays null with an honest reason.
+    """
+    import types
+    from . import checkpoint as checkpoint_mod, b4_report, fairness
+    src_path = Path(args.results)
+    try:
+        doc = json.loads(src_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        sys.exit(f"power-attach: cannot read {src_path}: {exc}")
+    if not isinstance(doc, dict):
+        sys.exit("power-attach: document must be a JSON object")
+    log_path = Path(args.power_log)
+    try:
+        power.read_power_log(log_path)
+    except PowerLogError as exc:
+        sys.exit(f"--power-log: {exc}")
+    out_path = Path(args.out) if getattr(args, "out", None) else src_path
+    prov = b4_report.load_provenance(str(src_path))
+    if prov is not None:
+        prov = dict(prov)
+        prov["power_log_path"] = str(log_path)
+        run = doc.get("run") if isinstance(doc.get("run"), dict) else {}
+        if not run.get("model") and prov.get("model"):
+            doc.setdefault("run", {})["model"] = prov.get("model")
+        if not run.get("endpoint") and prov.get("endpoint"):
+            doc.setdefault("run", {})["endpoint"] = prov.get("endpoint")
+    groups = _saved_power_groups(doc)
+    attach_args = types.SimpleNamespace(power_log=str(log_path), note=[])
+    _attach_power(doc, attach_args, groups)
+    if isinstance(doc.get("measurements"), list) or doc.get("schema") == "smart-run/1":
+        fairness.attach_fairness(doc, power_series=doc.get("power_series"))
+        from . import trajectory as trajectory_mod
+        trajectory_mod._honest_useful_rates(doc)
+    elif doc.get("schema") == "peer-load/1":
+        doc["fairness"] = fairness.peer_load_fairness(
+            doc, power_series=doc.get("power_series"))
+        if isinstance(doc.get("run"), dict):
+            doc["run"]["fairness_denominators"] = doc["fairness"]["denominators"]
+    checkpoint_mod.write_document(out_path, doc)
+    print(f"wrote {out_path}")
+    if prov is not None:
+        prov_path = out_path.with_suffix(".provenance.json")
+        _atomic_write(prov_path, json.dumps(prov, indent=2, ensure_ascii=False))
+    md, html_text = _render_reports_timed(
+        doc, detail=getattr(args, "report_detail", None) or "full",
+        source_path=str(out_path), markdown=True,
+        html=not getattr(args, "no_html", False))
+    md_path = out_path.with_suffix(".md")
+    _atomic_write(md_path, md)
+    print(f"wrote {md_path}")
+    if html_text is not None:
+        html_path = _html_path(str(out_path), getattr(args, "html_out", None))
+        _atomic_write(html_path, html_text)
+        print(f"wrote {html_path}")
+    elif getattr(args, "no_html", False):
+        stale_html = _html_path(str(out_path), getattr(args, "html_out", None))
+        if stale_html.exists():
+            print(f"warning: --no-html left stale HTML unchanged: {stale_html}")
+    print(md)
 
 
 def cmd_plan(args):
@@ -2377,7 +2560,32 @@ def main(argv=None):
     psc.add_argument("--duration", type=float, default=None)
     psc.add_argument("--until-file", default=None)
     psc.add_argument("--nvidia-smi", default=None)
+    psc.add_argument("--query-timeout", type=float, default=None, metavar="SEC",
+                     help="per-call nvidia-smi timeout (default 6 s)")
+    psc.add_argument("--max-retries", type=int, default=2, metavar="N",
+                     help="retries for a transient nvidia-smi timeout before "
+                          "recording an honest INVALID_POWER_GAP (default 2)")
     psc.set_defaults(func=cmd_power_sidecar)
+
+    pa = sub.add_parser(
+        "power-attach",
+        help="attach an existing 1-Hz power CSV to a saved run document and "
+             "re-render HTML/Markdown from the same normalized model",
+        parents=[common],
+    )
+    pa.add_argument("results", metavar="RUN_JSON",
+                    help="saved run document (report.json/smart-run.json)")
+    pa.add_argument("--power-log", required=True, metavar="CSV",
+                    help="finished 1-Hz power CSV (UUID keyed, UTC-Z)")
+    pa.add_argument("--out", default=None, metavar="JSON",
+                    help="output JSON path (default: update the input document)")
+    pa.add_argument("--html-out", default=None,
+                    help="HTML path (default: --out with .html)")
+    pa.add_argument("--no-html", action="store_true",
+                    help="write JSON and Markdown only")
+    pa.add_argument("--report-detail", choices=DETAILS, default=None,
+                    help="report detail grade (default full)")
+    pa.set_defaults(func=cmd_power_attach)
 
     args = p.parse_args(argv)
     args._argv = list(sys.argv[1:] if argv is None else argv)

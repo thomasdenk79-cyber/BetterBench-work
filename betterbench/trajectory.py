@@ -576,7 +576,11 @@ class _Recorder:
         self.events: list[dict] = []
         self.peak_active_decode = 0
         self.active_decode = 0
+        # Events/measurements are recorder-relative seconds/ns.  Server
+        # telemetry uses absolute monotonic ns; the two domains MUST carry
+        # different clock_id values (CONTRACT-INTERFACE §0 provenance).
         self.clock_id = "monotonic_ns:seam"
+        self.abs_clock_id = "monotonic_ns:absolute"
 
     def now_s(self) -> float:
         return self.clock() - self.origin_s
@@ -589,6 +593,12 @@ class _Recorder:
 
     def abs_now_ns(self) -> int:
         return int(round(self.clock() * 1e9))
+
+    def telemetry_clock_id(self) -> str:
+        """clock_id paired with abs_now_ns(); tests may override clock_id."""
+        if self.clock_id == "monotonic_ns:seam":
+            return self.abs_clock_id
+        return self.clock_id
 
     def emit(self, event: str, **fields) -> dict:
         rec = {
@@ -851,9 +861,10 @@ def _observe_telemetry(provider, recorder: _Recorder, max_age_s: float = 5.0) ->
     try:
         if hasattr(provider, "sample") and callable(provider.sample):
             if getattr(provider, "accepts_clock_id", False):
-                raw = provider.sample(
-                    recorder.abs_now_ns(),
-                    clock_id=getattr(recorder, "clock_id", None))
+                tcid = (recorder.telemetry_clock_id()
+                        if hasattr(recorder, "telemetry_clock_id")
+                        else getattr(recorder, "clock_id", None))
+                raw = provider.sample(recorder.abs_now_ns(), clock_id=tcid)
             else:
                 raw = provider.sample(recorder.abs_now_ns())
         elif callable(provider):
@@ -1421,6 +1432,8 @@ async def run_trajectory(endpoint: str, model: str, *,
         "quality_probes": qcfg,
         "profile_hash": cfg["profile_hash"],
         "profile_overrides": cfg.get("profile_overrides", {}),
+        "model": model,
+        "endpoint": endpoint,
         "admission_policy": admission_policy,
         "hold_policy": hold_policy,
         "admission_stagger_turns": cfg.get("admission_stagger_turns"),
@@ -2364,13 +2377,23 @@ def _honest_useful_rates(doc: dict, fair: dict | None = None) -> None:
     counts = use.get("quality_verified_counts") or {}
     n_useful = fair.get("useful_completions_total") or 0
     reason = None
+    existing_reason = fair.get("useful_completions_per_s_reason")
     if fair.get("wall_s") is None:
         reason = "wall_s not measured"
-    elif counts.get("true_with_source", 0) == 0 or n_useful <= 0:
-        reason = "no verified useful turns (quality_verified=true with source absent)"
+    elif n_useful <= 0:
+        if existing_reason:
+            reason = existing_reason
+        elif counts.get("true_with_source", 0) == 0:
+            reason = ("no verified useful turns (quality_verified true with "
+                      "source count=0)")
+        else:
+            reason = "no useful completions (N_useful=0)"
+    else:
+        reason = None
     fair["useful_completions_per_s"] = (None if reason
                                         else fair.get("useful_completions_per_s"))
-    fair["useful_completions_per_s_reason"] = reason
+    if reason is not None or existing_reason is None:
+        fair["useful_completions_per_s_reason"] = reason
 
 
 def summarize_trajectory(doc: dict) -> dict:
