@@ -1,6 +1,6 @@
-# Architecture review · 2026-12-30
+# Architecture review · 2026-12-30 (reconciled 2027-01-01)
 
-Audit base 13c08f914c39efd049c4e361b4bf3d3157018e59, bench/p1p2-20261228. Planning only. Three instruction commits after c685ac6. Both thomasdenk79-cyber/BetterBench and GGZ14/BetterBench main point to fee1c807 (merged multi-turn #9 and reasoning #10). Work delta from that base: 31 paths, +1901/−94. No open items returned on either personal repo. Upstream [#11](https://github.com/GGZ14/BetterBench/pull/11) overlaps measurement work. Recheck before submission. No tracked CI workflow in these 76 paths.
+Audit base 13c08f914c39efd049c4e361b4bf3d3157018e59, bench/p1p2-20261228. Planning baseline retained, but implementation has since landed on `bench/bba-smartrun` HEAD `1cafba7`. The gap matrix below is historical where B3/B4 commits supersede it; see `docs/CONTRACT-STATUS.md`. Upstream [#11](https://github.com/GGZ14/BetterBench/pull/11) still overlaps measurement work and must be rechecked before submission. No tracked CI workflow in these 76 paths.
 
 ## Reuse before development
 
@@ -29,3 +29,15 @@ P0 invalidates conclusions, P1 required coverage, P2 optional depth. S ≤1, M 2
 |tools/self_test.py, tests/test_ab_sign.py, test_pair_band.py|Present mock timing and null smoke. One pass cannot establish sequential coverage or remote overhead.|P1 M Lc|fixed design|
 
 Local python tools/self_test.py passed timing and both null checks, 24 pairs, decode Δ −2.17% CI [−5.50,+1.16]%, median gap +0.05% [−0.94,+1.05]%. Mock only. Next reconcile external patches and test ledger, then design and dependency plan.
+
+## Reconciliation note (HEAD 1cafba7)
+
+- B3 commit `81f5de8` implements the canonical General/Standard trajectory and supersedes
+  assumptions that the client timeline and trajectory runner were only partial.
+- B4 commits `1cbb322`, `80cbf34` and later implement report rendering and evidence; evidence is
+  synthetic fixture data only.
+- Gap-matrix rows for `client._Timeline` and paired comparison are partially addressed by M02-M05/M11,
+  but `reduce_intervals`/`reduce_steady` remain missing.
+- Concurrency sweep interpretation remains open: `runner.concurrency_sweep` still needs v4 event-clock
+  reduction.
+- Mock/test passes are not live evidence. See `docs/CONTRACT-STATUS.md`.

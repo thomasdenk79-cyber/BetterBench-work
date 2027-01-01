@@ -140,8 +140,11 @@ are rejected, never silently dropped.
 - **G1**: baseline/identity gate (warm-proof / identity evidence before
   comparison claims).
 - **G2b**: CV/stability gate; unstable cells are not accepted as final.
-- **B4b lock**: B4b remains blocked/locked unless its explicit evidence contract
-  is satisfied. Do not bypass or reinterpret the lock.
+- **B4b lock**: In the 2026-12-30 planning baseline "B4b remains blocked/locked";
+  render-timing and peer-group aggregation fields are now implemented and tested
+  (`b4b_metadata.json`, `measurements.json["b4b"]`). The lock remains only for
+  owner visual signoff and real-hardware evidence; do not claim acceptance from
+  synthetic fixtures.
 
 Gate outcomes must be reported as facts (`pass`/`fail`/`blocked`/`unknown`), not
 as inferred success.
@@ -200,7 +203,8 @@ planner.
   `pid:<pid>@<start>` in the mock), **not** a cache-reuse proof on a persistent
   server (determinism is tested with two fresh server instances; the same seed
   on the same server process would give real S1 cache hits /
-  `anomaly_s1_prefix_reuse`), and **not** an acceptance result. Open gates
+  `anomaly_s1_prefix_reuse`), and **not** an acceptance result. B4 evidence in
+  `docs/evidence/b4-20261231/` is synthetic fixture data, not a live run. Open gates
   before acceptance: G1, G2b, G2, engine instance ID, load/IO path,
   `attempt_index`/cascade.
 - The E2E test proves the structural resume chain (fresh warmup request,

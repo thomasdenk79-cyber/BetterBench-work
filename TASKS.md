@@ -1,6 +1,11 @@
 # Implementation backlog · 54 tasks
 
-Status proposed, all open. Binding sequence after owner approval. [Review](REVIEW.md) · [metrics](docs/MEASUREMENT-V4.md) · [plan](docs/ARCHITECTURE.md) · [sessions](docs/SESSIONS.md) · [telemetry](docs/TELEMETRY.md) · [external fixtures](docs/PRESSURE-EVIDENCE.md) at 8efefee. Definitions, pseudocode, units and null behavior in these documents are part of each task.
+Status reconciled against HEAD `1cafba7` on 2027-01-01. The original 54 rows remain the
+dependency plan; their statuses are no longer "all open". See
+`docs/CONTRACT-STATUS.md` and the reconciliation section below. Binding sequence after owner
+approval. [Review](REVIEW.md) · [metrics](docs/MEASUREMENT-V4.md) · [plan](docs/ARCHITECTURE.md) ·
+[sessions](docs/SESSIONS.md) · [telemetry](docs/TELEMETRY.md) · [external fixtures](docs/PRESSURE-EVIDENCE.md)
+at 8efefee. Definitions, pseudocode, units and null behavior in these documents are part of each task.
 
 Rows are topologically ordered, dependencies are AND. S approximately half to one engineering day, M one to two, estimates exclude hardware queues. Paths relative to betterbench/ except root docs, config, tests, tools, pyproject.toml and root Markdown. New symbols/files are planned. Test column X means add or extend tests/test_X.py and run python -m pytest -q tests/test_X.py. Each row is one independently reviewed commit with failing fixture first, regression command, recorded outcome and owner. Different agents touching the same file serialize edits or rebase and rerun. No edits to adjacent engine repositories.
 
@@ -68,3 +73,28 @@ Rows are topologically ordered, dependencies are AND. S approximately half to on
 3. T tasks can proceed with fake providers. Unsupported native builds, deficient permissions, absent REV17 or unavailable device prevent live evidence only. Disable provider on error, keep null reasons and partials. S tasks depend on observation contracts, not actual GPU installation. Disable feedback on missing denominator. Never silently rerun a different profile.
 4. R tasks share one summary. Keep old renderer fixtures. For I01 run python -m pytest -q and python tools/self_test.py from root, then install wheel in clean environment and repeat dry-run examples. No performance threshold for merge. Document absolute, relative, standalone and cumulative effects and reasons for any slowdown.
 5. I02–03 follow [verification matrix](docs/VERIFICATION.md). Local/free/cheap implementation first, independent reviewer and tester per commit, premium only with authorization. No automatic PR submission.
+
+## Status reconciliation (HEAD 1cafba7)
+
+Legend: **B+T** = built and unit/mock-tested; **B+U** = built but unverified on live hardware;
+**M** = genuinely missing; **P** = partial; **S** = superseded or redundant planned work.
+
+| Task IDs | Status | Evidence / note |
+|---|---|---|
+| M01, M02, M03, M04, M05, M11, P12, R01 | B+T | Commits `72d1d18`/`61f8da4`, `379895c`/`b560f29`, `f3f22c7`/`1c15352`, `4bda63c`, `9d78cb8`/`a51ef7c`, `781bb7d`, `2cc0299`, `ac57131`; tests `test_measurement_core.py`, `test_chunk_gaps.py`, `test_sample_gate.py` |
+| M06, M07 | M | `reduce_intervals` / `reduce_steady` not present in `betterbench/metrics.py` |
+| M08, M09, M10 | P | v4 envelope and normalized v1-3 reader not implemented; paired identity still partial |
+| P01-P04 | P | `smart_profile.py` strict profile exists, but universal `Config.load` strict v1 and dry-run envelope are not complete |
+| P05-P11, P13-P14 | M/P | Capability, token counting, workloads, scheduler, budgets, resume mostly planned; partial adapters exist |
+| P12 | B+T | Atomic temp names fixed (`2cc0299`) |
+| T01-T07 | P | Telemetry package and host/GPU/storage collectors partially present; fake providers only |
+| T08-T14 | P/M | Basalt metrics mock path exists; demand hit rate, tiered residency, PLE deltas missing |
+| S01-S08 | M/P | Stateful turns, compaction, retention, pressure control are design docs; B3 trajectory implements a narrower admission/compaction loop |
+| R02-R04 | P | B4 HTML/MD rendering exists; telemetry export and gallery live evidence partial |
+| I01-I03 | M | Integration, null-test and docs publication not started |
+| B3 trajectory tasks (T1-T20 in tests) | B+T | Commit `81f5de8`; `betterbench/trajectory.py` (1165 lines) and `tests/test_trajectory_acceptance.py` |
+| B4 report tasks | B+T (synthetic) | Commits `1cbb322`, `b4_report.py`; evidence is synthetic fixture data only |
+| OC gap package G1–G11 (2027-01-01 working tree) | B+T (synthetic/mock) | `docs/CONTRACT-INTERFACE.md`, `docs/CONTRACT-STATUS.md`, `tests/test_owner_contract_gaps.py` (26), `tests/OWNER-CONTRACT-TESTPLAN.md`; full suite 897 passed |
+
+Do not treat a mock pass or a profile/template as live evidence. Hardware benchmark claims remain
+owner-gated.

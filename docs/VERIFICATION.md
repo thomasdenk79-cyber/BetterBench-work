@@ -1,6 +1,6 @@
 # Final review and handoff · 2026-12-30
 
-Input 13c08f91. [Baseline tests](AUDIT-LEDGER.md) and [gap matrix](../REVIEW.md). Architecture and planning delivered. Implementation, native experiments and approval pending. No new runtime path. 54 tasks in [TASKS](../TASKS.md), all open. M01 and M02 independent roots. All dependencies point backward, final integration I01 then I02 and I03.
+Input HEAD `1cafba7` (reconciled 2027-01-01). [Baseline tests](AUDIT-LEDGER.md) and [gap matrix](../REVIEW.md). Architecture and planning baseline retained; implementation has landed partially on `bench/bba-smartrun`. 54 tasks in [TASKS](../TASKS.md) are reconciled in `docs/CONTRACT-STATUS.md`; they are not all open. M01 and M02 independent roots. All dependencies point backward, final integration I01 then I02 and I03.
 
 ## Additional executed baseline probes
 
