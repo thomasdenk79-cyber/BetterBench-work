@@ -1,0 +1,320 @@
+{
+  "animation": {
+    "distinct": true,
+    "reduced_motion_gif_display": "none",
+    "static_file": "oc-anim-static.png",
+    "static_pixels": {
+      "bottom_edge_nonwhite": 4800,
+      "height": 1000,
+      "nonwhite_fraction": 0.9979,
+      "right_edge_nonwhite": 3000,
+      "width": 1600
+    },
+    "t0_file": "oc-anim-t0.png",
+    "t0_pixels": {
+      "bottom_edge_nonwhite": 4800,
+      "height": 1000,
+      "nonwhite_fraction": 0.6835,
+      "right_edge_nonwhite": 3000,
+      "width": 1600
+    },
+    "t0_png": "300b3fb225bc334f7950b8d34061f06360ee2a1b5442a01b317ae25a4c6fe70e",
+    "t1_file": "oc-anim-t1.png",
+    "t1_pixels": {
+      "bottom_edge_nonwhite": 4800,
+      "height": 1000,
+      "nonwhite_fraction": 0.6842,
+      "right_edge_nonwhite": 3000,
+      "width": 1600
+    },
+    "t1_png": "2880ca28f6f0175ffafef2f2c757f7e240db9144594a6dde68ea1119bcab415e"
+  },
+  "parity": {
+    "core_needles": [
+      "120",
+      "200",
+      "0.8000",
+      "not supplied",
+      "Datenstatus: synthetisch"
+    ],
+    "html_md_core_numbers_identical": true,
+    "missing_html_md_reasons_identical": true
+  },
+  "screenshots": [
+    "oc-populated-1600.png",
+    "oc-populated-1024.png",
+    "oc-populated-390.png",
+    "oc-missing-1600.png",
+    "oc-missing-1024.png",
+    "oc-missing-390.png",
+    "oc-anim-t0.png",
+    "oc-anim-t1.png",
+    "oc-anim-static.png"
+  ],
+  "synthetic": true,
+  "ticks": {
+    "adjacent_overlap_px": 0,
+    "axis_captions_present": true,
+    "chart_first_screen_visible": {
+      "missing-1024": false,
+      "missing-1600": false,
+      "missing-390": false,
+      "populated-1024": true,
+      "populated-1600": true,
+      "populated-390": true
+    },
+    "kpi_first_screen_visible": {
+      "missing-1024": true,
+      "missing-1600": true,
+      "missing-390": true,
+      "populated-1024": true,
+      "populated-1600": true,
+      "populated-390": true
+    },
+    "left_clipped": false,
+    "min_effective_tick_px": 10.1,
+    "stress": {
+      "adjacent_overlap_px": 0,
+      "axis_caption_count": 1,
+      "effective_tick_px": 10.76,
+      "left_clipped": false,
+      "page_overflow": 0,
+      "tick_count": 8
+    }
+  },
+  "tool": {
+    "fallback_for": "Playwright (not installed in .venv)",
+    "kind": "edge-cdp",
+    "version": "Microsoft Edge 159.0.4402.72"
+  },
+  "views": {
+    "missing-1024": {
+      "axis_caption_count": 0,
+      "axis_caption_px": null,
+      "b4_kpis_top": 299,
+      "b4_overview_top": 165,
+      "chart_scale": null,
+      "console_errors": [],
+      "doc_height": 15519,
+      "effective_tick_px": null,
+      "external_network_requests": [],
+      "external_refs": 0,
+      "first_chart_bottom": null,
+      "first_chart_top": null,
+      "first_tile_top": null,
+      "gif_count": 0,
+      "max_table_overflow": 1058,
+      "network_requests": [
+        "file:///srv/community-repos/BetterBench-wt-bba/docs/evidence/oc-visual/oc-missing.html"
+      ],
+      "page_overflow": 0,
+      "pixels": {
+        "bottom_edge_nonwhite": 3072,
+        "height": 768,
+        "nonwhite_fraction": 0.9918,
+        "right_edge_nonwhite": 2304,
+        "width": 1024
+      },
+      "runtime_exceptions": [],
+      "screenshot_sha256": "09a558901f31376e534801265b823febe198780108b8abc5e38211b44e865bf3",
+      "sticky_first_col": true,
+      "synthetic_badge": true,
+      "tables_over": 5,
+      "tick_adjacent_overlap_px": 0,
+      "tick_count": 0,
+      "tick_left_clipped": false,
+      "viewport_height": 768,
+      "vw": 1024
+    },
+    "missing-1600": {
+      "axis_caption_count": 0,
+      "axis_caption_px": null,
+      "b4_kpis_top": 307,
+      "b4_overview_top": 173,
+      "chart_scale": null,
+      "console_errors": [],
+      "doc_height": 10683,
+      "effective_tick_px": null,
+      "external_network_requests": [],
+      "external_refs": 0,
+      "first_chart_bottom": null,
+      "first_chart_top": null,
+      "first_tile_top": null,
+      "gif_count": 0,
+      "max_table_overflow": 701,
+      "network_requests": [
+        "file:///srv/community-repos/BetterBench-wt-bba/docs/evidence/oc-visual/oc-missing.html"
+      ],
+      "page_overflow": 0,
+      "pixels": {
+        "bottom_edge_nonwhite": 4800,
+        "height": 1000,
+        "nonwhite_fraction": 0.9943,
+        "right_edge_nonwhite": 3000,
+        "width": 1600
+      },
+      "runtime_exceptions": [],
+      "screenshot_sha256": "902b3db3892b255c9d1c95d778b6ccbe59cc293934c0acbcecfac3d14c6a440f",
+      "sticky_first_col": true,
+      "synthetic_badge": true,
+      "tables_over": 2,
+      "tick_adjacent_overlap_px": 0,
+      "tick_count": 0,
+      "tick_left_clipped": false,
+      "viewport_height": 1000,
+      "vw": 1600
+    },
+    "missing-390": {
+      "axis_caption_count": 0,
+      "axis_caption_px": null,
+      "b4_kpis_top": 402,
+      "b4_overview_top": 244,
+      "chart_scale": null,
+      "console_errors": [],
+      "doc_height": 20179,
+      "effective_tick_px": null,
+      "external_network_requests": [],
+      "external_refs": 0,
+      "first_chart_bottom": null,
+      "first_chart_top": null,
+      "first_tile_top": null,
+      "gif_count": 0,
+      "max_table_overflow": 1611,
+      "network_requests": [
+        "file:///srv/community-repos/BetterBench-wt-bba/docs/evidence/oc-visual/oc-missing.html"
+      ],
+      "page_overflow": 0,
+      "pixels": {
+        "bottom_edge_nonwhite": 1170,
+        "height": 844,
+        "nonwhite_fraction": 0.9886,
+        "right_edge_nonwhite": 2532,
+        "width": 390
+      },
+      "runtime_exceptions": [],
+      "screenshot_sha256": "f3e8a5cf802d174b328628fc8ef097b9b80e605f2adf1745563f4d56d1046ece",
+      "sticky_first_col": true,
+      "synthetic_badge": true,
+      "tables_over": 7,
+      "tick_adjacent_overlap_px": 0,
+      "tick_count": 0,
+      "tick_left_clipped": false,
+      "viewport_height": 844,
+      "vw": 390
+    },
+    "populated-1024": {
+      "axis_caption_count": 2,
+      "axis_caption_px": 11.5,
+      "b4_kpis_top": 322,
+      "b4_overview_top": 165,
+      "chart_scale": 1.031,
+      "console_errors": [],
+      "doc_height": 17773,
+      "effective_tick_px": 11.34,
+      "external_network_requests": [],
+      "external_refs": 0,
+      "first_chart_bottom": 706,
+      "first_chart_top": 419,
+      "first_tile_top": null,
+      "gif_count": 1,
+      "max_table_overflow": 1058,
+      "network_requests": [
+        "file:///srv/community-repos/BetterBench-wt-bba/docs/evidence/oc-visual/oc-populated.html"
+      ],
+      "page_overflow": 0,
+      "pixels": {
+        "bottom_edge_nonwhite": 3072,
+        "height": 768,
+        "nonwhite_fraction": 0.9916,
+        "right_edge_nonwhite": 2304,
+        "width": 1024
+      },
+      "runtime_exceptions": [],
+      "screenshot_sha256": "d7003bc23b9d8a74ef35d6c7b0063c60e893a00cb8ed8625988721e753f0b53f",
+      "sticky_first_col": true,
+      "synthetic_badge": true,
+      "tables_over": 5,
+      "tick_adjacent_overlap_px": 0,
+      "tick_count": 16,
+      "tick_left_clipped": false,
+      "viewport_height": 768,
+      "vw": 1024
+    },
+    "populated-1600": {
+      "axis_caption_count": 2,
+      "axis_caption_px": 11.5,
+      "b4_kpis_top": 307,
+      "b4_overview_top": 173,
+      "chart_scale": 1.447,
+      "console_errors": [],
+      "doc_height": 9829,
+      "effective_tick_px": 15.91,
+      "external_network_requests": [],
+      "external_refs": 0,
+      "first_chart_bottom": 763,
+      "first_chart_top": 404,
+      "first_tile_top": null,
+      "gif_count": 1,
+      "max_table_overflow": 701,
+      "network_requests": [
+        "file:///srv/community-repos/BetterBench-wt-bba/docs/evidence/oc-visual/oc-populated.html"
+      ],
+      "page_overflow": 0,
+      "pixels": {
+        "bottom_edge_nonwhite": 4800,
+        "height": 1000,
+        "nonwhite_fraction": 0.9944,
+        "right_edge_nonwhite": 3000,
+        "width": 1600
+      },
+      "runtime_exceptions": [],
+      "screenshot_sha256": "280c45251ba497c6254b9af15add8c2d48ded54659d94aa17bd51a489533bdc6",
+      "sticky_first_col": true,
+      "synthetic_badge": true,
+      "tables_over": 1,
+      "tick_adjacent_overlap_px": 0,
+      "tick_count": 16,
+      "tick_left_clipped": false,
+      "viewport_height": 1000,
+      "vw": 1600
+    },
+    "populated-390": {
+      "axis_caption_count": 2,
+      "axis_caption_px": 11,
+      "b4_kpis_top": 402,
+      "b4_overview_top": 244,
+      "chart_scale": 0.388,
+      "console_errors": [],
+      "doc_height": 25518,
+      "effective_tick_px": 10.1,
+      "external_network_requests": [],
+      "external_refs": 0,
+      "first_chart_bottom": 656,
+      "first_chart_top": 496,
+      "first_tile_top": null,
+      "gif_count": 1,
+      "max_table_overflow": 1611,
+      "network_requests": [
+        "file:///srv/community-repos/BetterBench-wt-bba/docs/evidence/oc-visual/oc-populated.html"
+      ],
+      "page_overflow": 0,
+      "pixels": {
+        "bottom_edge_nonwhite": 1142,
+        "height": 844,
+        "nonwhite_fraction": 0.9871,
+        "right_edge_nonwhite": 2532,
+        "width": 390
+      },
+      "runtime_exceptions": [],
+      "screenshot_sha256": "7f4294b100e84d476930b93796c70930271c7db215ae5393038714eae3e7f1b0",
+      "sticky_first_col": true,
+      "synthetic_badge": true,
+      "tables_over": 8,
+      "tick_adjacent_overlap_px": 0,
+      "tick_count": 16,
+      "tick_left_clipped": false,
+      "viewport_height": 844,
+      "vw": 390
+    }
+  }
+}
