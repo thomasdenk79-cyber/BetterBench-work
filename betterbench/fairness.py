@@ -881,6 +881,9 @@ def fairness_summary(doc: dict, *, power_series: dict | None = None) -> dict:
             unknown_reasons_all.append("no useful completions (N_useful=0)")
     else:
         useful_per_s = (useful_total / wall if wall and wall > 0 else None)
+    useful_per_s_reason = None if useful_per_s is not None else (
+        "wall clock duration unavailable" if wall is None or wall <= 0
+        else "no useful completions (N_useful=0)")
     prod_tokens_per_s = (prod_ok_tokens / wall if wall and wall > 0 else None)
     comp_tokens_per_s = (comp_tokens / wall if wall and wall > 0 else None)
     prefill_tokens_per_s = (prod_prefill_tokens / wall if wall and wall > 0 else None)
@@ -1017,6 +1020,7 @@ def fairness_summary(doc: dict, *, power_series: dict | None = None) -> dict:
         "per_agent": per_agent,
         "per_agent_energy": per_agent_energy,
         "useful_completions_per_s": useful_per_s,
+        "useful_completions_per_s_reason": useful_per_s_reason,
         "useful_completions_per_s_basis": "N_useful / wall_s (completions/s)",
         "productive_output_tokens_per_s": prod_tokens_per_s,
         "productive_output_tokens_per_s_basis": (
