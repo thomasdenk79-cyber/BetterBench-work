@@ -1077,6 +1077,20 @@ def _load_profile_arg(value):
     return profile_obj.name, profile_obj
 
 
+def _wall_epoch_offset(started_wall: float, mono_at_start: float,
+                       origin_s) -> float | None:
+    """Convert recorder-relative monotonic seconds to wall-clock epoch.
+
+    ``epoch(t) = offset + t`` where ``t = monotonic - origin_s``.  Returns
+    ``None`` if ``origin_s`` is missing/invalid so callers can fail honestly
+    instead of mixing clock domains.
+    """
+    if (isinstance(origin_s, (int, float))
+            and not isinstance(origin_s, bool)):
+        return started_wall - mono_at_start + float(origin_s)
+    return None
+
+
 def _smart_power_groups(doc: dict, started: float, finished: float,
                         wall_offset: float) -> dict:
     """Group smart-run measurements into per-stage wall-clock windows."""
@@ -1270,7 +1284,7 @@ def _cmd_smart_trajectory(args, cfg, key) -> None:
         out = run_dir / "report.json"
     update.settle()
     started_wall = time.time()
-    wall_offset = started_wall - time.monotonic()
+    mono_at_start = time.monotonic()
     from . import server_kv
     telemetry_provider = None
     try:
@@ -1376,6 +1390,14 @@ def _cmd_smart_trajectory(args, cfg, key) -> None:
                 "error": f"telemetry.jsonl write failed: {exc}"}
         doc["telemetry"] = doc_telemetry
     finished_wall = time.time()
+    # Measurements are recorder-relative (t = monotonic - origin_s); power CSV
+    # timestamps are wall-clock epoch.  epoch(t) = (T0 - M0 + origin_s) + t,
+    # where T0/M0 are epoch and monotonic at CLI start.  Use that offset so
+    # energy windows align with the 1-Hz CSV across monotonic clock domains.
+    origin_s = doc.get("run", {}).get("wall_origin_monotonic_s")
+    wall_offset = _wall_epoch_offset(started_wall, mono_at_start, origin_s)
+    if wall_offset is None:
+        wall_offset = started_wall - time.monotonic()
     power_groups = _smart_power_groups(doc, started_wall, finished_wall,
                                        wall_offset)
     doc["server_meta"] = meta_field

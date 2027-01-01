@@ -1449,6 +1449,10 @@ async def run_trajectory(endpoint: str, model: str, *,
         "resumed": False,
         "clock_id": recorder.clock_id,
         "wall_start": recorder.now_s(),
+        # Absolute monotonic seconds at the recorder origin.  The CLI uses this
+        # to convert recorder-relative measurement timestamps into wall-clock
+        # windows for power/energy alignment; it is a clock reference only.
+        "wall_origin_monotonic_s": recorder.origin_s,
         "preflight": {"ok": not preflight_issues,
                       "issues": list(preflight_issues)},
     }
