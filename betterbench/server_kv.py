@@ -260,6 +260,49 @@ def _lookup_nested(doc: dict, names: tuple[str, ...]) -> Any:
     return None
 
 
+# Nullable taxonomy/residency/PLE fields that only exist when the engine
+# actually emits them (CONTRACT-INTERFACE §4.1/§4.3).  Absent => null with a
+# missing[] reason; never invented.
+TAXONOMY_FIELDS = (
+    "kv_allocated_tokens", "kv_reserved_tokens",
+    "kv_active_tokens", "kv_retained_tokens", "kv_pinned_tokens",
+    "kv_reclaimable_tokens",
+    "kv_active_blocks", "kv_retained_blocks", "kv_pinned_blocks",
+    "kv_reclaimable_blocks",
+    "expert_resident_gpu_bytes", "expert_resident_peer_bytes",
+    "expert_resident_ram_bytes", "expert_resident_ssd_bytes",
+    "ple_logical_bytes", "ple_allocated_bytes", "ple_mapped_bytes",
+    "ple_resident_unique_bytes", "ple_ssd_only_bytes",
+)
+
+
+def _taxonomy_pick(containers: list[dict | None], field: str) -> float | int | None:
+    """First numeric value for one taxonomy field across candidate containers.
+
+    Accepts the exact field name everywhere plus the unprefixed alias inside
+    the ``live.kv`` container (``allocated_tokens`` etc.).  Never invented.
+    """
+    alias = field[3:] if field.startswith("kv_") else None
+    for container in containers:
+        if not isinstance(container, dict):
+            continue
+        v = _num(container.get(field))
+        if v is None and alias is not None:
+            v = _num(container.get(alias))
+        if v is not None:
+            return v
+    return None
+
+
+def _events_from(doc: dict, engine: dict, live: dict) -> list | None:
+    """Lifecycle events pass-through; only lists the server actually emitted."""
+    for container in (doc, engine, live):
+        events = container.get("events") if isinstance(container, dict) else None
+        if isinstance(events, list):
+            return [dict(e) for e in events if isinstance(e, dict)]
+    return None
+
+
 def parse_metrics_json(doc: dict) -> dict:
     """Map one ``GET /metrics`` JSON document to raw collector fields."""
     if not isinstance(doc, dict):
@@ -341,6 +384,11 @@ def parse_metrics_json(doc: dict) -> dict:
                 gpus.append(entry)
     vram_parts = gpus or None
 
+    taxonomy_containers = [kv, engine, counters, doc]
+    taxonomy = {field: _taxonomy_pick(taxonomy_containers, field)
+                for field in TAXONOMY_FIELDS}
+    events = _events_from(doc, engine, live)
+
     return {
         "source": SOURCE_JSON,
         "model": engine.get("model") or doc.get("model"),
@@ -368,6 +416,8 @@ def parse_metrics_json(doc: dict) -> dict:
         "experts_map": doc.get("experts_map"),
         "elastic_kv_ceiling": elastic,
         "context_limited": context_limited,
+        **taxonomy,
+        "events": events,
     }
 
 
@@ -485,6 +535,47 @@ def parse_prometheus_text(text: str, *, model: str | None = None) -> dict:
         gpu_entry(labels)["expert_slots"] = value
     vram_parts = [gpu_entries[k] for k in sorted(gpu_entries)] or None
 
+    # Nullable taxonomy/residency/PLE fields: only series that actually
+    # exist are summed; absent series stay None (never invented).
+    def gauge(*metric_names: str) -> float | None:
+        for name in metric_names:
+            rs = rows(name)
+            if rs:
+                return sum(v for _, v in rs)
+        return None
+
+    taxonomy = {
+        "kv_allocated_tokens": gauge("basalt_kv_allocated_tokens",
+                                     "basalt_kv_cache_allocated_tokens"),
+        "kv_reserved_tokens": gauge("basalt_kv_reserved_tokens",
+                                    "basalt_kv_cache_reserved_tokens"),
+        "kv_active_tokens": gauge("basalt_kv_active_tokens",
+                                  "basalt_kv_cache_active_tokens"),
+        "kv_retained_tokens": gauge("basalt_kv_retained_tokens",
+                                    "basalt_kv_cache_retained_tokens"),
+        "kv_pinned_tokens": gauge("basalt_kv_pinned_tokens",
+                                  "basalt_kv_cache_pinned_tokens"),
+        "kv_reclaimable_tokens": gauge("basalt_kv_reclaimable_tokens",
+                                       "basalt_kv_cache_reclaimable_tokens"),
+        "kv_active_blocks": gauge("basalt_kv_active_blocks",
+                                  "basalt_kv_cache_active_blocks"),
+        "kv_retained_blocks": gauge("basalt_kv_retained_blocks",
+                                    "basalt_kv_cache_retained_blocks"),
+        "kv_pinned_blocks": gauge("basalt_kv_pinned_blocks",
+                                  "basalt_kv_cache_pinned_blocks"),
+        "kv_reclaimable_blocks": gauge("basalt_kv_reclaimable_blocks",
+                                       "basalt_kv_cache_reclaimable_blocks"),
+        "expert_resident_gpu_bytes": gauge("basalt_expert_resident_gpu_bytes"),
+        "expert_resident_peer_bytes": gauge("basalt_expert_resident_peer_bytes"),
+        "expert_resident_ram_bytes": gauge("basalt_expert_resident_ram_bytes"),
+        "expert_resident_ssd_bytes": gauge("basalt_expert_resident_ssd_bytes"),
+        "ple_logical_bytes": gauge("basalt_ple_logical_bytes"),
+        "ple_allocated_bytes": gauge("basalt_ple_allocated_bytes"),
+        "ple_mapped_bytes": gauge("basalt_ple_mapped_bytes"),
+        "ple_resident_unique_bytes": gauge("basalt_ple_resident_unique_bytes"),
+        "ple_ssd_only_bytes": gauge("basalt_ple_ssd_only_bytes"),
+    }
+
     detected_model = None
     for items in series.values():
         names = {it[0].get("model_name") for it in items
@@ -516,6 +607,9 @@ def parse_prometheus_text(text: str, *, model: str | None = None) -> dict:
         "experts_map": None,
         "elastic_kv_ceiling": None,
         "context_limited": None,
+        **taxonomy,
+        # Lifecycle events are not representable in Prometheus text.
+        "events": None,
     }
 
 
@@ -669,6 +763,8 @@ def normalize_sample(metrics: dict | None, *, t_ns: int, model: str | None = Non
         reason = error
         for field in TRACKED_FIELDS + ("kv_free_tokens",):
             _missing(missing, field, error)
+        for field in TAXONOMY_FIELDS:
+            _missing(missing, field, error)
         return {
             "t_ns": int(t_ns), "source": source, "unit": unit, "scope": scope,
             "interval_ns": interval_ns, "provider_version": PROVIDER_VERSION,
@@ -695,6 +791,22 @@ def normalize_sample(metrics: dict | None, *, t_ns: int, model: str | None = Non
             "reported_elastic_kv_ceiling": None,
             "kv_free_tokens": None, "kv_free_derived": False,
             "kv_free_reason": error, "ratio": None,
+            "kv_allocated_tokens": None, "kv_reserved_tokens": None,
+            "kv_active_tokens": None, "kv_retained_tokens": None,
+            "kv_pinned_tokens": None, "kv_reclaimable_tokens": None,
+            "kv_active_blocks": None, "kv_retained_blocks": None,
+            "kv_pinned_blocks": None, "kv_reclaimable_blocks": None,
+            "expert_resident_gpu_bytes": None, "expert_resident_peer_bytes": None,
+            "expert_resident_ram_bytes": None, "expert_resident_ssd_bytes": None,
+            "ple_logical_bytes": None, "ple_allocated_bytes": None,
+            "ple_mapped_bytes": None, "ple_resident_unique_bytes": None,
+            "ple_ssd_only_bytes": None,
+            "expert_lookups_total": None, "expert_lookups_delta": None,
+            "expert_eligible_lookups_delta": None, "expert_demand_hit_rate": None,
+            "expert_demand_n_known": 0, "expert_demand_n_unknown": 0,
+            "expert_demand_n_eligible": 0,
+            "expert_demand_reason": error,
+            "events": [], "events_reason": error,
             "kv_refused": None, "kv_refused_by_reason": None,
             "preempted": None, "preemptions": None,
             "expert_total": None, "experts_spilled": None,
@@ -938,6 +1050,29 @@ def normalize_sample(metrics: dict | None, *, t_ns: int, model: str | None = Non
         "kv_free_source": ("derived: kv_capacity_tokens - kv_used_tokens "
                            "(matched unit and scope)" if free_derived else None),
         "ratio": ratio,
+        "kv_allocated_tokens": _num(metrics.get("kv_allocated_tokens")),
+        "kv_reserved_tokens": _num(metrics.get("kv_reserved_tokens")),
+        "kv_active_tokens": _num(metrics.get("kv_active_tokens")),
+        "kv_retained_tokens": _num(metrics.get("kv_retained_tokens")),
+        "kv_pinned_tokens": _num(metrics.get("kv_pinned_tokens")),
+        "kv_reclaimable_tokens": _num(metrics.get("kv_reclaimable_tokens")),
+        "kv_active_blocks": _num(metrics.get("kv_active_blocks")),
+        "kv_retained_blocks": _num(metrics.get("kv_retained_blocks")),
+        "kv_pinned_blocks": _num(metrics.get("kv_pinned_blocks")),
+        "kv_reclaimable_blocks": _num(metrics.get("kv_reclaimable_blocks")),
+        "expert_resident_gpu_bytes": _num(metrics.get("expert_resident_gpu_bytes")),
+        "expert_resident_peer_bytes": _num(metrics.get("expert_resident_peer_bytes")),
+        # No fallback from generic expert_resident_bytes: a tier proxy is
+        # forbidden (CONTRACT-INTERFACE §4.3); absent tier stays null.
+        "expert_resident_ram_bytes": _num(metrics.get("expert_resident_ram_bytes")),
+        "expert_resident_ssd_bytes": _num(metrics.get("expert_resident_ssd_bytes")),
+        "ple_logical_bytes": _num(metrics.get("ple_logical_bytes")),
+        "ple_allocated_bytes": _num(metrics.get("ple_allocated_bytes")),
+        "ple_mapped_bytes": _num(metrics.get("ple_mapped_bytes")),
+        "ple_resident_unique_bytes": _num(metrics.get("ple_resident_unique_bytes")),
+        "ple_ssd_only_bytes": _num(metrics.get("ple_ssd_only_bytes")),
+        "expert_lookups_total": (
+            metrics.get("expert_lookups_total", metrics.get("expert_lookups"))),
         "kv_refused": metrics.get("kv_refused"),
         "kv_refused_by_reason": metrics.get("kv_refused_by_reason"),
         "preempted": metrics.get("preempted"),
@@ -946,6 +1081,16 @@ def normalize_sample(metrics: dict | None, *, t_ns: int, model: str | None = Non
         "experts_spilled": metrics.get("experts_spilled"),
         "expert_resident_bytes": metrics.get("expert_resident_bytes"),
         "expert_lookups": metrics.get("expert_lookups"),
+        "expert_lookups_delta": None,
+        "expert_eligible_lookups_delta": None,
+        "expert_demand_hit_rate": None,
+        "expert_demand_n_known": 0,
+        "expert_demand_n_unknown": 0,
+        "expert_demand_n_eligible": 0,
+        "expert_demand_reason": None,
+        "events": (metrics.get("events") if isinstance(metrics.get("events"), list)
+                   else []),
+        "events_reason": None,
         "expert_counts": ({
             "total": metrics.get("expert_total"),
             "spilled": metrics.get("experts_spilled"),
@@ -965,6 +1110,13 @@ def normalize_sample(metrics: dict | None, *, t_ns: int, model: str | None = Non
         "model": model_name,
         "missing": missing,
     }
+    # Nullable taxonomy/residency/PLE fields: honest null + reason when the
+    # engine did not emit them (CONTRACT-INTERFACE §0/§4).
+    for field in TAXONOMY_FIELDS:
+        if sample.get(field) is None:
+            _missing(missing, field, f"not emitted in {source}")
+    if not sample.get("events"):
+        sample["events_reason"] = f"events not emitted in {source}"
     return sample
 
 
@@ -1005,6 +1157,9 @@ class BasaltTelemetryProvider:
         self._latest_status: dict | None = None
         self._probe_signature = None
         self._last_fresh: dict | None = None
+        self._events: list[dict] = []
+        self._last_expert_lookups: dict | None = None
+        self._last_identity: tuple | None = None
         self._stale_logged_for: int | None = None
         self._lock = threading.Lock()
         self._stop = threading.Event()
@@ -1153,6 +1308,95 @@ class BasaltTelemetryProvider:
             self._probe_signature = sig
 
     # -- sampling ---------------------------------------------------------- #
+    def _expert_demand(self, metrics, prev_lookups, sample, clock_id):
+        """Counter-delta flow for expert demand hit rate.
+
+        Only an ``ok`` sample with a verified scope may yield a hit rate and
+        advance the counter baseline; unknown status (replica, missing
+        marker, state gate, scope mismatch) produces null + reason.
+        """
+        out = {
+            "expert_lookups_delta": None,
+            "expert_eligible_lookups_delta": None,
+            "expert_demand_hit_rate": None,
+            "expert_demand_n_known": 0,
+            "expert_demand_n_unknown": 0,
+            "expert_demand_n_eligible": 0,
+            "expert_demand_reason": None,
+        }
+        if not isinstance(metrics, dict):
+            out["expert_demand_reason"] = "metrics unavailable"
+            return out
+        if sample.get("status") != "ok":
+            out["expert_demand_reason"] = (
+                sample.get("reason")
+                or f"sample status {sample.get('status')!r}, not ok")
+            return out
+        cur = metrics.get("expert_lookups_total", metrics.get("expert_lookups"))
+        if not isinstance(cur, dict):
+            out["expert_demand_reason"] = "expert_lookups_total not emitted"
+            return out
+        if not isinstance(prev_lookups, dict):
+            out["expert_demand_reason"] = "no previous counter sample"
+            return out
+
+        def _norm_tier(tier) -> str:
+            # "vram" is an alias of "gpu"; normalizing keeps the hit rate
+            # from exceeding 1.0 when a producer switches tier spelling.
+            return "gpu" if str(tier).strip().lower() == "vram" \
+                else str(tier)
+
+        def _merge_tiers(src: dict) -> dict:
+            merged: dict[str, float] = {}
+            for tier, val in src.items():
+                v = _num(val)
+                if v is None:
+                    continue
+                key = _norm_tier(tier)
+                merged[key] = merged.get(key, 0.0) + v
+            return merged
+
+        cur_n = _merge_tiers(cur)
+        prev_n = _merge_tiers(prev_lookups)
+        known_tiers = {"gpu", "peer", "ram", "ssd"}
+        deltas = {}
+        reset = False
+        for tier, v in cur_n.items():
+            pval = prev_n.get(tier)
+            if pval is None:
+                continue
+            d = v - pval
+            if d < 0:
+                reset = True
+            deltas[tier] = d
+        if reset:
+            out["expert_demand_reason"] = "counter reset/wrap (delta<0)"
+            return out
+        # tiers present in prev but missing now -> 0? keep only current tiers
+        n_known = 0
+        n_unknown = 0
+        for tier, d in deltas.items():
+            if tier in known_tiers:
+                n_known += d
+            else:
+                n_unknown += d
+        eligible = n_known
+        gpu_delta = deltas.get("gpu", 0)
+        out["expert_lookups_delta"] = deltas if deltas else None
+        out["expert_demand_n_known"] = int(n_known)
+        out["expert_demand_n_unknown"] = int(n_unknown)
+        out["expert_demand_n_eligible"] = int(eligible)
+        if eligible <= 0:
+            out["expert_demand_reason"] = "zero eligible delta"
+            out["expert_eligible_lookups_delta"] = eligible
+            return out
+        if sample.get("stale") is True:
+            out["expert_demand_reason"] = "stale sample"
+            return out
+        out["expert_eligible_lookups_delta"] = int(eligible)
+        out["expert_demand_hit_rate"] = gpu_delta / eligible
+        return out
+
     def poll_once(self, now_ns: int | None = None,
                   clock_id: str | None = None) -> dict:
         t_ns = int(now_ns if now_ns is not None else self._clock_ns())
@@ -1172,6 +1416,28 @@ class BasaltTelemetryProvider:
             capacity_missing_reason=self.capacity_missing_reason,
             clock_id=cid, **identity)
         sample["endpoint"] = self.base_url
+        # Reset the counter baseline when server identity/epoch changes BEFORE
+        # computing the flow, so a delta never spans a restart/replacement.
+        ident = (sample.get("server_id"), sample.get("epoch"))
+        if self._last_identity is not None and ident != self._last_identity:
+            self._last_expert_lookups = None
+        self._last_identity = ident
+        # Expert demand hit rate as a FLOW over consecutive counter polls.
+        demand = self._expert_demand(metrics, self._last_expert_lookups, sample, cid)
+        sample.update(demand)
+        # Advance the baseline only when the flow is actually valid (status
+        # ok), so deltas never span unknown samples.
+        if isinstance(metrics, dict):
+            evs = metrics.get("events")
+            if isinstance(evs, list):
+                for ev in evs:
+                    if isinstance(ev, dict) and ev not in self._events:
+                        self._events.append(dict(ev))
+            if sample.get("status") == "ok":
+                lookups = metrics.get("expert_lookups_total",
+                                      metrics.get("expert_lookups"))
+                if isinstance(lookups, dict):
+                    self._last_expert_lookups = dict(lookups)
         with self._lock:
             prev = self._last_fresh
             gap_ns = None
@@ -1213,6 +1479,14 @@ class BasaltTelemetryProvider:
                       "kv_free_tokens"):
             _missing(missing, field, reason)
         stale["missing"] = missing
+        stale["expert_demand_hit_rate"] = None
+        stale["expert_lookups_delta"] = None
+        stale["expert_eligible_lookups_delta"] = None
+        stale["expert_demand_reason"] = reason
+        # Stale view carries no live counter flow: zero the demand counts so
+        # a stale sample never reports a nonzero known/eligible delta.
+        stale["expert_demand_n_known"] = 0
+        stale["expert_demand_n_eligible"] = 0
         return stale
 
     def _provider_payload(self, sample: dict) -> dict:
@@ -1227,6 +1501,16 @@ class BasaltTelemetryProvider:
             "kv_free_source": sample.get("kv_free_source"),
             "kv_used": sample["kv_used_tokens"],
             "kv_capacity": sample["kv_capacity_tokens"],
+            "kv_allocated_tokens": sample.get("kv_allocated_tokens"),
+            "kv_reserved_tokens": sample.get("kv_reserved_tokens"),
+            "kv_active_tokens": sample.get("kv_active_tokens"),
+            "kv_retained_tokens": sample.get("kv_retained_tokens"),
+            "kv_pinned_tokens": sample.get("kv_pinned_tokens"),
+            "kv_reclaimable_tokens": sample.get("kv_reclaimable_tokens"),
+            "kv_active_blocks": sample.get("kv_active_blocks"),
+            "kv_retained_blocks": sample.get("kv_retained_blocks"),
+            "kv_pinned_blocks": sample.get("kv_pinned_blocks"),
+            "kv_reclaimable_blocks": sample.get("kv_reclaimable_blocks"),
             "source": sample["source"],
             "unit": sample["unit"],
             "scope": sample["scope"],
@@ -1240,7 +1524,30 @@ class BasaltTelemetryProvider:
             "process_start": sample.get("process_start"),
             "ratio": sample["ratio"],
             "expert_resident_bytes": sample["expert_resident_bytes"],
-            "demand_hit_rate": None,
+            "expert_resident_gpu_bytes": sample.get("expert_resident_gpu_bytes"),
+            "expert_resident_peer_bytes": sample.get("expert_resident_peer_bytes"),
+            "expert_resident_ram_bytes": sample.get("expert_resident_ram_bytes"),
+            "expert_resident_ssd_bytes": sample.get("expert_resident_ssd_bytes"),
+            "ple_logical_bytes": sample.get("ple_logical_bytes"),
+            "ple_allocated_bytes": sample.get("ple_allocated_bytes"),
+            "ple_mapped_bytes": sample.get("ple_mapped_bytes"),
+            "ple_resident_unique_bytes": sample.get("ple_resident_unique_bytes"),
+            "ple_ssd_only_bytes": sample.get("ple_ssd_only_bytes"),
+            "expert_lookups_total": sample.get("expert_lookups_total"),
+            "expert_lookups_delta": sample.get("expert_lookups_delta"),
+            "expert_eligible_lookups_delta": sample.get("expert_eligible_lookups_delta"),
+            "expert_demand_hit_rate": sample.get("expert_demand_hit_rate"),
+            "expert_demand_n_known": sample.get("expert_demand_n_known", 0),
+            "expert_demand_n_unknown": sample.get("expert_demand_n_unknown", 0),
+            "expert_demand_n_eligible": sample.get("expert_demand_n_eligible", 0),
+            "expert_demand_reason": sample.get("expert_demand_reason"),
+            "events": list(sample.get("events") or []),
+            # OC-T-01: the expert demand hit rate propagates to measurement
+            # telemetry under the neutral key; reason and denominators
+            # (expert_demand_n_known/n_eligible) travel with it so a None
+            # rate stays honestly explained.
+            "demand_hit_rate": sample.get("expert_demand_hit_rate"),
+            "demand_hit_rate_reason": sample.get("expert_demand_reason"),
             "reason": sample["reason"],
             "expected_unit": self.expected_unit,
             "expected_scope": self.expected_scope,
@@ -1401,6 +1708,7 @@ class BasaltTelemetryProvider:
             "provider": self.describe(),
             "samples": samples,
             "probes": probes,
+            "events": [dict(e) for e in self._events],
             "summary": {
                 "sample_count": len(samples),
                 "status": status_counts,

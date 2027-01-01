@@ -90,9 +90,38 @@ def _quality_source(m: dict) -> str | None:
     return None
 
 
+# OC-Q-02 source taxonomy: these exact tokens name non-live/test provenance.
+# They never verify quality on a document that is not explicitly marked
+# synthetic/fixture; a declared real verifier (e.g. "captured_model_text" or
+# a named verifier id) is accepted with its provenance.
+NON_LIVE_QUALITY_SOURCES = frozenset(
+    {"fixture", "synthetic", "mock", "placeholder", "test"})
+
+
+def _doc_marks_synthetic(m: dict, doc: dict | None) -> bool:
+    """True only when the measurement or its run document is explicitly
+    marked synthetic/fixture (``synthetic: true`` or a fixture ``source``)."""
+    for owner in (m, doc):
+        if not isinstance(owner, dict):
+            continue
+        if owner.get("synthetic") is True:
+            return True
+        src = owner.get("source")
+        if (isinstance(src, str)
+                and src.strip().lower() in NON_LIVE_QUALITY_SOURCES):
+            return True
+    return False
+
+
 def usefulness_of(m: dict, events: list | None = None,
-                  sessions: list | None = None) -> tuple[str, str]:
-    """Classify one turn as ``verified``, ``not_useful`` or ``unknown``."""
+                  sessions: list | None = None,
+                  doc: dict | None = None) -> tuple[str, str]:
+    """Classify one turn as ``verified``, ``not_useful`` or ``unknown``.
+
+    ``doc`` supplies the run-document context for the OC-Q-02 source
+    taxonomy: a non-live quality source (``fixture``/``synthetic``/…) only
+    verifies on a document explicitly marked synthetic/fixture.
+    """
     if not isinstance(m, dict):
         return UNKNOWN, "measurement is not an object"
     kind = m.get("kind")
@@ -195,6 +224,14 @@ def usefulness_of(m: dict, events: list | None = None,
         if not source:
             return UNKNOWN, ("quality_verified true without provenance "
                              "(quality_verified_source missing)")
+        # OC-Q-02: non-live/test provenance never verifies on a document
+        # that is not explicitly marked synthetic/fixture -> quality stays
+        # unknown (None), never silently useful.
+        if (source.strip().lower() in NON_LIVE_QUALITY_SOURCES
+                and not _doc_marks_synthetic(m, doc)):
+            return UNKNOWN, (f"quality_verified true with non-live source "
+                             f"{source!r} on a non-synthetic document "
+                             f"(quality_verified=None/unknown)")
         return VERIFIED, (f"productive stop with verified context/headroom/"
                           f"quality (source={source})")
     return NOT_USEFUL, "quality_verified is false"
@@ -206,7 +243,7 @@ def annotate_measurements(doc: dict) -> None:
     sessions = doc.get("sessions") if isinstance(doc.get("sessions"), list) else []
     seen: set[int] = set()
     for m in measurements:
-        state, reason = usefulness_of(m, events, sessions)
+        state, reason = usefulness_of(m, events, sessions, doc)
         m["usefulness"] = state
         m["usefulness_reason"] = reason
         seen.add(id(m))
@@ -216,7 +253,7 @@ def annotate_measurements(doc: dict) -> None:
         for m in sess.get("measurements") or []:
             if not isinstance(m, dict) or id(m) in seen:
                 continue
-            state, reason = usefulness_of(m, events, sessions)
+            state, reason = usefulness_of(m, events, sessions, doc)
             m["usefulness"] = state
             m["usefulness_reason"] = reason
 
@@ -561,21 +598,82 @@ def _per_agent_energy(doc: dict, series: dict | None, agents: list[str],
     return out
 
 
-def _itl_summary(measurements: list[dict]) -> dict:
-    gaps: list[float] = []
+def _ttfa_summary(measurements: list[dict]) -> dict:
+    vals: list[float] = []
+    n_negative = 0
     for m in measurements:
         if not isinstance(m, dict):
             continue
-        raw = m.get("update_gaps_ms")
-        if isinstance(raw, list) and raw:
-            gaps.extend(float(g) for g in raw
-                        if isinstance(g, (int, float))
-                        and not isinstance(g, bool))
+        v = _num(m.get("ttfa_ms"))
+        if v is None:
+            continue
+        if v < 0:
+            n_negative += 1
+            continue
+        vals.append(v)
+    if n_negative:
+        return {"value": None,
+                "reason": f"negative ttfa_ms rejected ({n_negative} measurement(s) < 0)",
+                "ttfa_n": 0}
+    n = len(vals)
+    if n == 0:
+        return {"value": None, "reason": "ttfa_ms not captured in trajectory measurements",
+                "ttfa_n": 0}
+    return {"value": sum(vals) / n, "unit": "ms", "ttfa_n": n,
+            "basis": "mean of measurements[].ttfa_ms"}
+
+
+def _itl_summary(measurements: list[dict]) -> dict:
+    gaps: list[float] = []
+    n_turns = 0
+    n_negative = 0
+    chunkings: set[str] = set()
+    used_keys: set[str] = set()
+    for m in measurements:
+        if not isinstance(m, dict):
+            continue
+        n_turns += 1
+        chunking = m.get("chunking")
+        if isinstance(chunking, str) and chunking.strip():
+            chunkings.add(chunking.strip())
+        # client.py copies update_gaps_ms into raw_delivery_gaps_ms; take
+        # exactly ONE array per measurement so no gap is double counted.
+        key = "update_gaps_ms"
+        raw = m.get(key)
+        if not (isinstance(raw, list) and raw):
+            key = "raw_delivery_gaps_ms"
+            raw = m.get(key)
+        if isinstance(raw, list):
+            used_keys.add(key)
+            for g in raw:
+                if isinstance(g, (int, float)) and not isinstance(g, bool):
+                    if g < 0:
+                        n_negative += 1
+                    else:
+                        gaps.append(float(g))
+    n_gaps = len(gaps)
+    # itl_ms reported only when chunking == "per_token"
+    if chunkings != {"per_token"}:
+        reason = ("itl_ms reported only when chunking == per_token"
+                  if chunkings else
+                  "itl_ms not captured (chunking missing)")
+        return {"value": None, "reason": reason, "n_gaps": n_gaps,
+                "n_turns": n_turns, "chunking": sorted(chunkings)}
+    if n_negative:
+        return {"value": None,
+                "reason": f"negative update gap rejected ({n_negative} gap(s) < 0)",
+                "n_gaps": n_gaps, "n_turns": n_turns,
+                "chunking": sorted(chunkings)}
     if not gaps:
         return {"value": None,
-                "reason": "itl_ms not captured (update_gaps_ms absent in measurements)"}
+                "reason": "itl_ms not captured (update_gaps_ms/raw_delivery_gaps_ms absent)",
+                "n_gaps": 0, "n_turns": n_turns}
+    basis = ("mean of all measurements[].update_gaps_ms"
+             if used_keys == {"update_gaps_ms"} else
+             "mean of all measurements[].update_gaps_ms "
+             "(raw_delivery_gaps_ms fallback where update_gaps_ms absent)")
     return {"value": sum(gaps) / len(gaps), "unit": "ms",
-            "basis": "mean of measurements[].update_gaps_ms"}
+            "n_gaps": n_gaps, "n_turns": n_turns, "basis": basis}
 
 
 def fairness_summary(doc: dict, *, power_series: dict | None = None) -> dict:
@@ -588,7 +686,7 @@ def fairness_summary(doc: dict, *, power_series: dict | None = None) -> dict:
 
     states: dict[int, tuple[str, str]] = {}
     for m in measurements:
-        states[id(m)] = usefulness_of(m, events, sessions)
+        states[id(m)] = usefulness_of(m, events, sessions, doc)
     q_present = q_true = q_attributed = q_unattributed = 0
     q_false = q_missing = q_null = 0
     q_sources: list[str] = []
@@ -777,7 +875,12 @@ def fairness_summary(doc: dict, *, power_series: dict | None = None) -> dict:
                      if numeric_rates and max(numeric_rates) > 0 else None)
 
     wall = _wall_s(doc, events)
-    useful_per_s = (useful_total / wall if wall and wall > 0 else None)
+    if useful_total <= 0:
+        useful_per_s = None
+        if "no useful completions (N_useful=0)" not in unknown_reasons_all:
+            unknown_reasons_all.append("no useful completions (N_useful=0)")
+    else:
+        useful_per_s = (useful_total / wall if wall and wall > 0 else None)
     prod_tokens_per_s = (prod_ok_tokens / wall if wall and wall > 0 else None)
     comp_tokens_per_s = (comp_tokens / wall if wall and wall > 0 else None)
     prefill_tokens_per_s = (prod_prefill_tokens / wall if wall and wall > 0 else None)
@@ -938,7 +1041,7 @@ def fairness_summary(doc: dict, *, power_series: dict | None = None) -> dict:
         "unknown_reasons": sorted(set(unknown_reasons_all)),
         "denominators": denominators,
         "provenance": provenance,
-        "ttfa_ms": {"value": None, "reason": "ttfa_ms not captured in trajectory measurements"},
+        "ttfa_ms": _ttfa_summary(measurements),
         "itl_ms": _itl_summary(measurements),
     }
 
