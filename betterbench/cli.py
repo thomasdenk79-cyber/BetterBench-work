@@ -258,7 +258,8 @@ def _write_default_run(run_dir: Path, run_id: str, report: dict, *,
                        gpu_end: dict | None = None,
                        status: str = "complete",
                        reason: str | None = None,
-                       power_groups: dict | None = None) -> dict:
+                       power_groups: dict | None = None,
+                       extra_provenance: dict | None = None) -> dict:
     _attach_power(report, args, power_groups)
     storage.apply_report_metadata(
         report, run_id=run_id, comment=getattr(args, "comment", None),
@@ -275,6 +276,8 @@ def _write_default_run(run_dir: Path, run_id: str, report: dict, *,
         server_meta=server_meta, note=dict(getattr(args, "note", None) or []),
         gpu_snapshot_start=gpu_start, gpu_snapshot_end=gpu_end,
         results=report, status=status, reason=reason)
+    if isinstance(extra_provenance, dict):
+        prov.update(extra_provenance)
     for issue in storage.validate_provenance(prov):
         print(f"warning: provenance — {issue}")
     written = storage.write_run_bundle(
@@ -1123,10 +1126,66 @@ def _trajectory_profile_path(value: str) -> str:
     return str(p)
 
 
+def _load_capability_provider(value, *, raw_spec_off: bool = False):
+    """Parse declarative --capability-provider evidence (never enables RAW)."""
+    provider = None
+    if value:
+        p = Path(value)
+        if p.is_file():
+            try:
+                provider = json.loads(p.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                sys.exit(f"--capability-provider: invalid JSON file: {exc}")
+        else:
+            try:
+                provider = json.loads(value)
+            except json.JSONDecodeError:
+                provider = {"kind": str(value)}
+    if raw_spec_off and not (
+            isinstance(provider, dict) and isinstance(provider.get("raw_capability"), dict)):
+        provider = {"kind": "unverified",
+                    "raw_capability": {
+                        "verified": False,
+                        "reason": "--raw-spec-off requires verified engine evidence"}}
+    return provider
+
+
+def _trajectory_provenance_extra(doc: dict, args, *, server_meta: dict | None,
+                                 telemetry_artifact, out_path: Path | None) -> dict:
+    """Contract §7.3 provenance sidecar fields (unknown values stay null+reason)."""
+    run = doc.get("run") or {}
+    note = dict(getattr(args, "note", None) or [])
+    power_path = _power_log_source(args)
+    git_commit = (run.get("git_commit") or note.get("git_commit")
+                  or (server_meta or {}).get("git_commit"))
+    synthetic = bool(doc.get("synthetic") or getattr(args, "synthetic", False))
+    return {
+        "profile": run.get("profile"),
+        "profile_hash": run.get("profile_hash"),
+        "profile_overrides": run.get("profile_overrides", {}),
+        "server_meta": server_meta if isinstance(server_meta, dict) else None,
+        "server_meta_reason": (None if isinstance(server_meta, dict)
+                               else "--server-meta missing"),
+        "telemetry_artifact": telemetry_artifact,
+        "synthetic": synthetic,
+        "synthetic_reason": ("declared synthetic run" if synthetic
+                             else "not declared synthetic"),
+        "git_commit": git_commit,
+        "git_commit_reason": (None if git_commit
+                              else "git commit not supplied"),
+        "corpus_hash": run.get("corpus_hash"),
+        "capability_decision": run.get("capability_decision"),
+        "power_log_path": power_path,
+        "spec_control_arm": run.get("spec_control_arm"),
+        "out_path": str(out_path) if out_path else None,
+    }
+
+
 def _cmd_smart_trajectory(args, cfg, key) -> None:
     """Run the B3 General/Standard trajectory from the smart-run CLI."""
     from . import checkpoint as checkpoint_mod, growing, storage, trajectory
     from .smart_schema import validate_smart_run
+    import signal
     profile_path = _trajectory_profile_path(getattr(args, "trajectory", None))
     traj_missing_reason = ("server metadata missing (--server-meta missing); "
                            "trajectory requires max_running >= CX")
@@ -1135,11 +1194,70 @@ def _cmd_smart_trajectory(args, cfg, key) -> None:
         sys.exit("smart-run trajectory: --server-meta with verified max_running "
                  "is required (fail-closed)")
     meta = _load_server_meta(meta_path)
-    resolved = trajectory.resolve_trajectory_config(profile_path, {})
+
+    # Precedence: --trajectory profile < --profile < explicit CLI overrides.
+    overrides: dict = {}
+    profile_label = None
+    if getattr(args, "profile", None):
+        p = Path(args.profile)
+        if p.is_file():
+            try:
+                pdata = json.loads(p.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                sys.exit(f"--profile: invalid JSON: {exc}")
+            if isinstance(pdata, dict) and ("trajectory" in pdata or "cx" in pdata
+                                            or "turns_per_block" in pdata
+                                            or "blocks" in pdata):
+                profile_path = str(p)
+                profile_label = pdata.get("profile") or p.name
+            else:
+                profile_label, _ = _load_profile_arg(args.profile)
+        else:
+            profile_label, _ = _load_profile_arg(args.profile)
+        overrides["profile"] = profile_label
+    for flag, key in (("admission_policy", "admission_policy"),
+                      ("hold_policy", "hold_policy"),
+                      ("spec_control_arm", "spec_control_arm")):
+        val = getattr(args, flag, None)
+        if val is not None:
+            overrides[key] = val
+    if getattr(args, "categories", None) is not None:
+        overrides["blocks"] = list(args.categories)
+    capability_provider = _load_capability_provider(
+        getattr(args, "capability_provider", None),
+        raw_spec_off=bool(getattr(args, "raw_spec_off", False)))
+    if capability_provider is not None:
+        overrides["capability_provider"] = capability_provider
+    if getattr(args, "spec_control_arm", None) is not None:
+        overrides["spec_control_arm"] = args.spec_control_arm
+    overrides["profile_overrides"] = {
+        k: trajectory._json_safe(v) for k, v in overrides.items()
+        if k != "profile_overrides"}
+    try:
+        resolved = trajectory.resolve_trajectory_config(profile_path, overrides)
+    except ValueError as exc:
+        sys.exit(f"smart-run trajectory config error: {exc}")
     cx = int(resolved["cx"])
     gate_issues = concurrency_gate_issues(meta, cx)
     if gate_issues:
         sys.exit(f"smart-run trajectory (CX={cx}): " + "; ".join(gate_issues))
+
+    # Fail closed on unverified RAW/spec-off claims before any output write.
+    arm_match = trajectory._resolve_spec_control_arm(
+        resolved, resolved["profile_hash"], resolved.get("corpus_hash"))
+    cap_check = trajectory._capability(
+        resolved.get("capability_provider"), "raw",
+        spec_control_arm=(arm_match["arm"] if arm_match["matched"] is not False
+                          else None),
+        spec_control_match=arm_match)
+    provider = resolved.get("capability_provider")
+    declared_raw = (isinstance(provider, dict)
+                    and isinstance(provider.get("raw_capability"), dict)
+                    and provider["raw_capability"].get("verified") is True)
+    if (getattr(args, "raw_spec_off", False) or declared_raw) and cap_check["state"] != "verified":
+        sys.exit(f"smart-run trajectory: unverified raw spec-off claim "
+                 f"({cap_check['reason']}); refusing to enable RAW")
+
     meta_field = _server_meta_field(meta, missing_reason=traj_missing_reason)
     max_running = int(meta["max_running"])
     run_dir = run_id = gpu_start = None
@@ -1168,17 +1286,68 @@ def _cmd_smart_trajectory(args, cfg, key) -> None:
     except Exception as exc:
         print(f"warning: server-kv collector unavailable: {exc}")
         telemetry_provider = None
+
+    # G7: client-machine system sampler tagged with phase 'trajectory'.
+    sample_interval = (getattr(args, "system_sample_interval", None)
+                       or getattr(args, "sampler_interval", None) or 1.0)
+    sampling_enabled = getattr(args, "system_sampling", None)
+    if sampling_enabled is None:
+        sampling_enabled = True
     try:
-        doc = asyncio.run(growing.run_trajectory(
-            args.endpoint, args.model, profile=profile_path,
-            output_tokens=args.output_tokens,
-            temperature=0.0, top_p=cfg.top_p, top_k=cfg.top_k, seed=cfg.seed,
-            timeout=cfg.timeout_s, api_key=key,
-            extra_body=cfg.extra_body() or None,
-            max_running=max_running,
-            engine_instance_id=getattr(args, "engine_instance_id", "unknown"),
-            telemetry_provider=telemetry_provider,
-        ))
+        sampler = SystemSampler(interval=float(sample_interval),
+                                enabled=bool(sampling_enabled))
+    except Exception as exc:
+        print(f"warning: system sampler unavailable: {exc}")
+        sampler = None
+    # trajectory.run_trajectory owns phase 'trajectory', start/stop and the
+    # single client_machine system-document projection.
+
+    cancel_event = asyncio.Event()
+
+    async def _run_trajectory() -> dict:
+        loop = asyncio.get_running_loop()
+        prev_handler = None
+        installed_loop_handler = False
+        try:
+            prev_handler = signal.getsignal(signal.SIGINT)
+            loop.add_signal_handler(signal.SIGINT, cancel_event.set)
+            installed_loop_handler = True
+        except (NotImplementedError, RuntimeError, ValueError):
+            def _sigint(_signum, _frame):
+                cancel_event.set()  # cooperative only; never kill a stream
+            try:
+                signal.signal(signal.SIGINT, _sigint)
+            except (ValueError, OSError):
+                pass
+        try:
+            run_kwargs = dict(
+                trajectory=dict(resolved,
+                                system_sampler=sampler,
+                                telemetry_provider=telemetry_provider,
+                                cancel_event=cancel_event),
+                output_tokens=args.output_tokens,
+                temperature=0.0, top_p=cfg.top_p, top_k=cfg.top_k,
+                seed=cfg.seed, timeout=cfg.timeout_s, api_key=key,
+                extra_body=cfg.extra_body() or None,
+                max_running=max_running,
+                engine_instance_id=getattr(args, "engine_instance_id", "unknown"),
+            )
+            return await growing.run_trajectory(
+                args.endpoint, args.model, profile=profile_path, **run_kwargs)
+        finally:
+            if installed_loop_handler:
+                try:
+                    loop.remove_signal_handler(signal.SIGINT)
+                except (NotImplementedError, RuntimeError, ValueError):
+                    pass
+            if prev_handler is not None:
+                try:
+                    signal.signal(signal.SIGINT, prev_handler)
+                except (ValueError, OSError):
+                    pass
+
+    try:
+        doc = asyncio.run(_run_trajectory())
     finally:
         doc_telemetry = None
         if telemetry_provider is not None:
@@ -1218,6 +1387,14 @@ def _cmd_smart_trajectory(args, cfg, key) -> None:
     for issue in validate_smart_run(doc):
         print(f"warning: schema — {issue}")
     status = doc.get("status") or "complete"
+    out_path = Path(out) if not run_dir else None
+    provenance_extra = _trajectory_provenance_extra(
+        doc, args, server_meta=meta,
+        telemetry_artifact=doc.get("telemetry_artifact"),
+        out_path=out_path)
+    doc_synthetic = provenance_extra["synthetic"]
+    if doc_synthetic:
+        doc["synthetic"] = True
     if run_dir is not None:
         doc["status"] = status
         md, html_text = _render_reports_timed(
@@ -1233,21 +1410,40 @@ def _cmd_smart_trajectory(args, cfg, key) -> None:
             gpu_end=storage.capture_client_gpu_snapshot(
                 gpu_indices=_client_gpu_indices(args)),
             status=status, reason=doc.get("partial_reason"),
-            power_groups=power_groups)
+            power_groups=power_groups, extra_provenance=provenance_extra)
         print(md)
         return
     storage.apply_report_metadata(
         doc, run_id=None, comment=getattr(args, "comment", None),
         baseline_ref=getattr(args, "baseline_ref", None))
     _attach_power(doc, args, power_groups)
-    from . import fairness
     fairness.attach_fairness(doc, power_series=doc.get("power_series"))
     try:
         _write_out_power_log(out, args)
     except PowerLogError as exc:
         sys.exit(f"--power-log: {exc}")
+    md, html_text = _render_reports_timed(
+        doc, detail="full", source_path=str(out), markdown=True,
+        html=not getattr(args, "no_html", False))
     checkpoint_mod.write_document(out, doc)
     print(f"wrote {out}")
+    md_path = Path(out).with_suffix(".md")
+    _atomic_write(md_path, md)
+    print(f"wrote {md_path}")
+    if html_text is not None:
+        html_path = _html_path(str(out), getattr(args, "html_out", None))
+        _atomic_write(html_path, html_text)
+        print(f"wrote {html_path}")
+    prov = storage.build_provenance(
+        run_id, model=args.model, endpoint=args.endpoint,
+        argv=getattr(args, "_argv", None),
+        comment=getattr(args, "comment", None),
+        server_meta=meta, note=dict(getattr(args, "note", None) or []),
+        results=doc, status=status, reason=doc.get("partial_reason"))
+    prov.update(provenance_extra)
+    prov_path = Path(out).with_suffix(".provenance.json")
+    _atomic_write(prov_path, json.dumps(prov, indent=2))
+    print(f"wrote {prov_path}")
 
 
 def cmd_smart_run(args):
@@ -2060,8 +2256,41 @@ def main(argv=None):
     sr.add_argument("--out", default=None,
                     help="explicit output path; default: a versioned directory "
                          "under $BETTERBENCH_HOME/runs/ (smart-run.json)")
+    sr.add_argument("--no-html", action="store_true",
+                    help="skip the standalone HTML report (Markdown only beside --out)")
+    sr.add_argument("--html-out", default=None,
+                    help="path for the HTML report (default: --out with .html)")
     sr.add_argument("--server-meta", default=None, metavar="JSON",
                     help="server-adapter fields for the fail-closed max-running gate")
+    sr.add_argument("--capability-provider", default=None, metavar="JSON|PATH",
+                    help="declarative RAW/spec capability evidence (JSON or file); "
+                         "never silently enables RAW without verified evidence")
+    sr.add_argument("--spec-control-arm", default=None, metavar="ARM",
+                    help="declared matched spec-off control arm id; mismatched "
+                         "profile/seed/corpus/config hashes reject the comparison")
+    sr.add_argument("--raw-spec-off", action="store_true",
+                    help="explicit RAW spec-off claim; fails closed without "
+                         "verified engine evidence in --capability-provider")
+    sr.add_argument("--admission-policy",
+                    choices=("compaction_triggered", "initial", "staggered",
+                             "time", "pressure"), default=None,
+                    help="trajectory admission policy (default: compaction_triggered)")
+    sr.add_argument("--hold-policy", choices=("hold", "rotate"), default=None,
+                    help="trajectory hold/rotation policy (default: hold)")
+    sr.add_argument("--synthetic", action="store_true",
+                    help="mark this run as synthetic in provenance")
+    _sys_sr = sr.add_mutually_exclusive_group()
+    _sys_sr.add_argument("--system-sampling", dest="system_sampling",
+                         action="store_true", default=None,
+                         help="sample client system metrics (default on)")
+    _sys_sr.add_argument("--no-system-sampling", dest="system_sampling",
+                         action="store_false", default=None,
+                         help="disable the background system sampler")
+    _sys_sr.add_argument("--no-sampler", dest="system_sampling",
+                         action="store_false", default=None,
+                         help=argparse.SUPPRESS)
+    sr.add_argument("--system-sample-interval", type=float, default=None,
+                    metavar="SEC", help="system sampler poll interval (default 1.0 s)")
     _add_storage_flags(sr, has_hash_flags=False)
     sr.set_defaults(func=cmd_smart_run)
 
