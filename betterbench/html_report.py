@@ -18,7 +18,7 @@ from datetime import datetime
 
 from . import __version__
 from . import b4_report
-from .report import (cache_hits_by_phase, comment_header_lines,
+from .report import (cache_hits_by_phase, comment_header_lines, effective_env,
                      prefill_hot_note, validate_envelope_schema,
                      temperature_overrides,
                      DEFAULT_PHASES, PHASE_SECTIONS, cache_hits, cache_rows,
@@ -564,7 +564,7 @@ def render_sections(results: dict, detail: str | None = None,
     validate_envelope_schema(results)
     detail = resolve_detail(results, detail)
     cfg = results.get("config", {}) or {}
-    env = results.get("env", {}) or {}
+    env = effective_env(results, provenance)
     rows = single_rows(results)
     conc = concurrency_rows(results)
     pre = prefill_rows(results)
@@ -853,12 +853,14 @@ def render_html(results: dict, detail: str | None = None,
         return render_peer_load_html(results)
     resolved = resolve_detail(results, detail)
     prov = b4_report.load_provenance(source_path)
+    view = dict(results)
+    view["env"] = effective_env(results, prov)
     if resolved != "full":
-        md = render_hardening_markdown(results, resolved,
+        md = render_hardening_markdown(view, resolved,
                                        source_path=source_path)
-        if b4_report.needs_run_b4_section(results, prov):
-            md = b4_report.render_run_b4_markdown(results, prov) + "\n\n" + md
-        title = _esc(f'BetterBench — {results.get("env", {}).get("model", "run")}'
+        if b4_report.needs_run_b4_section(view, prov):
+            md = b4_report.render_run_b4_markdown(view, prov) + "\n\n" + md
+        title = _esc(f'BetterBench — {view.get("env", {}).get("model", "run")}'
                      f' ({resolved})')
         return ("<!doctype html><html><head><meta charset=\"utf-8\">"
                 f"<title>{title}</title><style>body{{font-family:system-ui,"
@@ -866,9 +868,9 @@ def render_html(results: dict, detail: str | None = None,
                 "pre{white-space:pre-wrap;font:13px/1.45 ui-monospace,"
                 "monospace}</style></head><body>"
                 f"<h1>{title}</h1><pre>{html.escape(md)}</pre></body></html>")
-    sections = render_sections(results, provenance=prov)
-    if hardening_present(results):
-        hard_md = render_hardening_markdown(results, "full")
+    sections = render_sections(view, provenance=prov)
+    if hardening_present(view):
+        hard_md = render_hardening_markdown(view, "full")
         sections["tables"] = sections["tables"] + (
             '\n  <details class="hardening"><summary>Detaillierte '
             'Hardening-Abschnitte</summary>'

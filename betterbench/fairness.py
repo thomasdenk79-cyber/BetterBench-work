@@ -881,12 +881,27 @@ def fairness_summary(doc: dict, *, power_series: dict | None = None) -> dict:
             unknown_reasons_all.append("no useful completions (N_useful=0)")
     else:
         useful_per_s = (useful_total / wall if wall and wall > 0 else None)
-    useful_per_s_reason = None if useful_per_s is not None else (
-        "wall clock duration unavailable" if wall is None or wall <= 0
-        else "no useful completions (N_useful=0)")
+    if useful_per_s is not None:
+        useful_per_s_reason = None
+    elif wall is None or wall <= 0:
+        useful_per_s_reason = "wall clock duration unavailable"
+    elif useful_total <= 0 and q_present > 0 and q_true == 0:
+        useful_per_s_reason = (
+            f"no verified useful turns (quality_verified true=0 of "
+            f"{q_present} present)")
+    else:
+        useful_per_s_reason = "no useful completions (N_useful=0)"
     prod_tokens_per_s = (prod_ok_tokens / wall if wall and wall > 0 else None)
     comp_tokens_per_s = (comp_tokens / wall if wall and wall > 0 else None)
     prefill_tokens_per_s = (prod_prefill_tokens / wall if wall and wall > 0 else None)
+    wall_rate_reason = ("wall clock duration unavailable"
+                        if wall is None or wall <= 0 else None)
+    prod_tokens_reason = wall_rate_reason or (
+        None if prod_ok_tokens > 0 else "no productive completion tokens measured")
+    comp_tokens_reason = wall_rate_reason or (
+        None if comp_tokens > 0 else "no compaction summary tokens measured")
+    prefill_tokens_reason = wall_rate_reason or (
+        None if prod_prefill_tokens > 0 else "no productive prompt_tokens measured")
     if wall is None or wall <= 0:
         if "wall clock duration unavailable" not in unknown_reasons_all:
             unknown_reasons_all.append("wall clock duration unavailable")
@@ -904,6 +919,8 @@ def fairness_summary(doc: dict, *, power_series: dict | None = None) -> dict:
             scaling[str(lv)] = {
                 "level": lv, "useful_rate_c": None, "dwell_s": None,
                 "useful_completions": None, "decode_rate_c": None,
+                "useful_rate_c_reason": "level not observed",
+                "decode_rate_c_reason": "level not observed",
                 "status": "not_observed", "reason": "level not observed"}
             continue
         useful_c = 0
@@ -922,12 +939,19 @@ def fairness_summary(doc: dict, *, power_series: dict | None = None) -> dict:
                     break
         dec = decode_by_level.get(lv)
         decode_rate_c = (dec[0] / dec[1] if dec and dec[1] > 0 else None)
+        useful_rate_c = (useful_c / dwell if useful_c > 0 else None)
+        useful_rate_reason = (
+            None if useful_c > 0
+            else "no verified useful completions at this level")
         scaling[str(lv)] = {
             "level": lv,
-            "useful_rate_c": useful_c / dwell,
+            "useful_rate_c": useful_rate_c,
+            "useful_rate_c_reason": useful_rate_reason,
             "dwell_s": dwell,
             "useful_completions": useful_c,
             "decode_rate_c": decode_rate_c,
+            "decode_rate_c_reason": (None if decode_rate_c is not None
+                                     else "no decode timing for this level"),
             "status": "observed",
             "reason": None,
         }
@@ -1023,10 +1047,13 @@ def fairness_summary(doc: dict, *, power_series: dict | None = None) -> dict:
         "useful_completions_per_s_reason": useful_per_s_reason,
         "useful_completions_per_s_basis": "N_useful / wall_s (completions/s)",
         "productive_output_tokens_per_s": prod_tokens_per_s,
+        "productive_output_tokens_per_s_reason": prod_tokens_reason,
         "productive_output_tokens_per_s_basis": (
             "sum completion_tokens(productiv, status ok) / wall_s (tok/s)"),
         "compaction_summary_tokens_per_s": comp_tokens_per_s,
+        "compaction_summary_tokens_per_s_reason": comp_tokens_reason,
         "prefill_tokens_per_s": prefill_tokens_per_s,
+        "prefill_tokens_per_s_reason": prefill_tokens_reason,
         "useful_completions_total": useful_total,
         "productive_completion_tokens": prod_ok_tokens,
         "compaction_summary_tokens": comp_tokens,

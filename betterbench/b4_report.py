@@ -169,21 +169,38 @@ def finalize_file_size(text: str, marker: str = "__FILESIZE__") -> str:
 # Provenance / server metadata
 # --------------------------------------------------------------------------- #
 def load_provenance(source_path: str | None) -> dict | None:
-    """Load sibling ``provenance.json`` for a report path, if it exists."""
+    """Load sibling provenance for a report path, if one of the names exists.
+
+    Supports run-dir ``provenance.json`` and the ``--out`` sidecars
+    ``<stem>.provenance.json`` / ``<name>.provenance.json`` written by the CLI.
+    """
     if not source_path:
         return None
     path = Path(source_path)
+    candidates: list[Path] = []
     if path.is_dir():
-        path = path / "provenance.json"
-    elif path.name != "provenance.json":
-        path = path.parent / "provenance.json"
-    if not path.is_file():
-        return None
-    try:
-        doc = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return doc if isinstance(doc, dict) else None
+        candidates.append(path / "provenance.json")
+    else:
+        if path.name == "provenance.json":
+            candidates.append(path)
+        # Prefer the stem/name-specific sidecar written by --out and
+        # power-attach BEFORE a generic run-dir provenance.json, so a mixed
+        # directory never loads or overwrites the wrong provenance.
+        candidates.extend([
+            path.with_suffix(".provenance.json"),
+            Path(str(path) + ".provenance.json"),
+            path.parent / "provenance.json",
+        ])
+    for cand in candidates:
+        if not cand.is_file():
+            continue
+        try:
+            doc = json.loads(cand.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(doc, dict):
+            return doc
+    return None
 
 
 def _server_from_block(block: Any) -> dict[str, Any]:
@@ -1000,7 +1017,8 @@ def build_run_b4(results: dict, provenance: dict | None = None) -> dict:
     ept, ept_src = total_energy_per_token(erows)
     pref, pref_src = _headline_prefill(results)
     dec, dec_src = _headline_decode(results)
-    env = results.get("env") if isinstance(results.get("env"), dict) else {}
+    from .report import effective_env
+    env = effective_env(results, prov)
     cfg = results.get("config") if isinstance(results.get("config"), dict) else {}
     measurement = results.get("measurement") if isinstance(
         results.get("measurement"), dict) else {}
@@ -1211,17 +1229,24 @@ def _fairness_core_rows(fair: dict) -> list[tuple[str, str]]:
          _fair_num(fair.get("fairness_index_tpot_rate"), 4,
                    fair.get("fairness_index_tpot_rate_reason"))),
         ("Useful completions/s (N_useful / wall_s)",
-         _fair_num(fair.get("useful_completions_per_s"), 4)),
+         _fair_num(fair.get("useful_completions_per_s"), 4,
+                   fair.get("useful_completions_per_s_reason"))),
         ("Productive output tokens/s",
-         _fair_num(fair.get("productive_output_tokens_per_s"), 2)),
+         _fair_num(fair.get("productive_output_tokens_per_s"), 2,
+                   fair.get("productive_output_tokens_per_s_reason"))),
         ("Compaction summary tokens/s",
-         _fair_num(fair.get("compaction_summary_tokens_per_s"), 2)),
+         _fair_num(fair.get("compaction_summary_tokens_per_s"), 2,
+                   fair.get("compaction_summary_tokens_per_s_reason"))),
         ("Energie pro nützlichem Task (J)",
          _fair_num(fair.get("energy_per_useful_task_j"), 4,
                    fair.get("energy_reason"))),
-        ("Energie gesamt (J)", _fair_num(fair.get("energy_j"), 2)),
-        ("Energie-Abdeckung", _fair_num(fair.get("energy_coverage_fraction"), 3)),
-        ("min/max Rate", _fair_num(fair.get("min_max_ratio"), 4)),
+        ("Energie gesamt (J)", _fair_num(fair.get("energy_j"), 2,
+                                         fair.get("energy_reason"))),
+        ("Energie-Abdeckung", _fair_num(fair.get("energy_coverage_fraction"), 3,
+                                        fair.get("energy_reason"))),
+        ("min/max Rate", _fair_num(fair.get("min_max_ratio"), 4,
+                                   fair.get("min_max_ratio_reason")
+                                   or "no numeric useful rates available")),
         ("matched_strata", ", ".join(fair.get("matched_strata") or []) or MISSING),
     ]
 
@@ -1249,7 +1274,7 @@ def _fairness_html(fair: dict | None, *, hide_detail: bool = False) -> str:
     sc_rows = "".join(
         "<tr>"
         f"<td>C{_esc(entry.get('level', lv))}</td>"
-        f"<td class=\"num\">{_esc(_fair_num(entry.get('useful_rate_c'), 4))}</td>"
+        f"<td class=\"num\">{_esc(_fair_num(entry.get('useful_rate_c'), 4, entry.get('useful_rate_c_reason')))}</td>"
         f"<td class=\"num\">{_esc(_fair_num(entry.get('dwell_s'), 3))}</td>"
         f"<td>{_esc(entry.get('status') or MISSING)}"
         f"{(' — ' + _esc(entry.get('reason'))) if entry.get('reason') else ''}</td>"
@@ -1326,8 +1351,8 @@ def _fairness_md(fair: dict | None, *, hide_detail: bool = False) -> str:
             reason = (f" — {entry.get('reason')}" if entry.get("reason") else "")
             out.append(
                 f"| C{entry.get('level', lv)} | "
-                f"{_fair_num(entry.get('useful_rate_c'), 4)} | "
-                f"{_fair_num(entry.get('dwell_s'), 3)} | "
+                f"{_fair_num(entry.get('useful_rate_c'), 4, entry.get('useful_rate_c_reason'))} | "
+                f"{_fair_num(entry.get('dwell_s'), 3, entry.get('reason'))} | "
                 f"{entry.get('status') or MISSING}{reason} |")
     missing = fair.get("missing_strata") or []
     out.append("")
@@ -1439,17 +1464,28 @@ def _trajectory_model(results: dict, fair: dict | None,
     block_rows = [with_rollup(k, _trajectory_group(v), "per_block", all_block)
                   for k, v in sorted(by_block.items())]
     scaling = fair.get("scaling_by_concurrency") or {}
-    c_levels = sorted(set(scaling) | set(by_c),
-                      key=lambda x: int(re.sub(r"\D", "", str(x)) or 0))
+
+    def _c_num(value) -> int:
+        return int(re.sub(r"\D", "", str(value)) or 0)
+
+    scaling_by_num = {_c_num(k): v for k, v in scaling.items()
+                      if isinstance(v, dict)}
+    by_c_by_num = {_c_num(k): v for k, v in by_c.items()}
+    all_c_by_num = {_c_num(k): v for k, v in all_c.items()}
+    per_c_rollups = rollups.get("per_c") if isinstance(
+        rollups.get("per_c"), dict) else {}
+    roll_by_num = {_c_num(k): v for k, v in per_c_rollups.items()
+                   if isinstance(v, dict)}
+    c_levels = sorted(set(scaling_by_num) | set(by_c_by_num))
     c_rows = []
     for lv in c_levels:
-        entry = scaling.get(lv) if isinstance(scaling.get(lv), dict) else None
-        roll = (rollups.get("per_c") or {}).get(lv) if isinstance(
-            rollups.get("per_c"), dict) else None
-        c_raw = _trajectory_group(by_c.get(lv, []))
-        c_raw["total"] = len(all_c.get(lv, []))
-        c_rows.append({"key": lv, "raw": c_raw,
-                       "scaling": entry, "rollup": roll if isinstance(roll, dict) else None})
+        key = f"C{lv}"
+        entry = scaling_by_num.get(lv)
+        roll = roll_by_num.get(lv)
+        c_raw = _trajectory_group(by_c_by_num.get(lv, []))
+        c_raw["total"] = len(all_c_by_num.get(lv, []))
+        c_rows.append({"key": key, "raw": c_raw, "scaling": entry,
+                       "rollup": roll if isinstance(roll, dict) else None})
 
     run = results.get("run") if isinstance(results.get("run"), dict) else {}
     sessions_by_agent = {str(s.get("agent_id")): s for s in sessions
@@ -1626,10 +1662,13 @@ def _trajectory_category_c_html(traj: dict) -> str:
             f"{raw.get('turns', 0)}/{raw.get('total', 0)}",
             _traj_roll_value(row, "useful_completions_total", raw.get("useful_completions"), reason),
             _fair_num(entry.get("useful_rate_c"), 4,
-                      entry.get("reason") or ("not observed" if status == "not_observed"
-                                               else status_reason)),
+                      entry.get("useful_rate_c_reason")
+                      or entry.get("reason")
+                      or ("not observed" if status == "not_observed"
+                          else status_reason)),
             _fair_num(entry.get("dwell_s"), 3, status_reason),
-            _fair_num(entry.get("decode_rate_c"), 2, status_reason),
+            _fair_num(entry.get("decode_rate_c"), 2,
+                      entry.get("decode_rate_c_reason") or status_reason),
             f"{status}{(' — ' + str(status_reason)) if status_reason else ''}",
         ]))
     return (
@@ -1700,10 +1739,13 @@ def _trajectory_category_c_md(traj: dict) -> str:
             f"{raw.get('turns', 0)}/{raw.get('total', 0)}",
             _traj_roll_value(row, "useful_completions_total", raw.get("useful_completions"), reason),
             _fair_num(entry.get("useful_rate_c"), 4,
-                      entry.get("reason") or ("not observed" if status == "not_observed"
-                                               else status_reason)),
+                      entry.get("useful_rate_c_reason")
+                      or entry.get("reason")
+                      or ("not observed" if status == "not_observed"
+                          else status_reason)),
             _fair_num(entry.get("dwell_s"), 3, status_reason),
-            _fair_num(entry.get("decode_rate_c"), 2, status_reason),
+            _fair_num(entry.get("decode_rate_c"), 2,
+                      entry.get("decode_rate_c_reason") or status_reason),
             f"{status}{(' — ' + str(status_reason)) if status_reason else ''}",
         ]))
     out.append("")

@@ -720,9 +720,38 @@ def build_measurement(results: dict) -> dict:
     }
 
 
-def provenance_warnings(results: dict) -> list[str]:
+def effective_env(results: dict, provenance: dict | None = None) -> dict:
+    """Header/model metadata from env, run/trajectory fields or provenance.
+
+    Smart-run/trajectory documents historically carried their model/endpoint
+    in the provenance sidecar and run block instead of ``env``; the report
+    view uses the same effective value without mutating the stored document.
+    """
+    env = dict(results.get("env") or {}) if isinstance(results, dict) else {}
+    run = results.get("run") if isinstance(results, dict) and isinstance(
+        results.get("run"), dict) else {}
+    prov = provenance if isinstance(provenance, dict) else {}
+
+    def pick(key, *candidates):
+        if env.get(key) not in (None, ""):
+            return env[key]
+        for value in candidates:
+            if value not in (None, ""):
+                env[key] = value
+                return value
+        return env.get(key)
+
+    pick("model", run.get("model"), prov.get("model"))
+    pick("endpoint", run.get("endpoint"), prov.get("endpoint"))
+    pick("corpus_hash", run.get("corpus_hash"), prov.get("corpus_hash"))
+    pick("revision", run.get("git_commit"), prov.get("git_commit"))
+    pick("timestamp", run.get("started_at"), prov.get("created_at"))
+    return env
+
+
+def provenance_warnings(results: dict, provenance: dict | None = None) -> list[str]:
     """Missing provenance, said out loud instead of left as silent nulls."""
-    fp = results.get("env", {})
+    fp = effective_env(results, provenance)
     out = []
     if not fp.get("revision"):
         out.append("run revision unknown (not a git checkout, or git "
@@ -734,9 +763,10 @@ def provenance_warnings(results: dict) -> list[str]:
     return out
 
 
-def _render_native_markdown(results: dict) -> str:
+def _render_native_markdown(results: dict,
+                            provenance: dict | None = None) -> str:
     L = []
-    fp = results.get("env", {})
+    fp = effective_env(results, provenance)
     cfg = results.get("config", {})
     phases = phases_present(results)
     L.append(f"# BetterBench report\n")
@@ -803,7 +833,7 @@ def _render_native_markdown(results: dict) -> str:
                  f"{m.get('tokenization', '?')} · token_source runs: {ts_txt}")
         if m.get("comparability_caveat"):
             L.append(f"  - caveat: {m['comparability_caveat']}")
-    for w in provenance_warnings(results):
+    for w in provenance_warnings(results, provenance):
         L.append(f"- **⚠️ provenance**: {w}")
     L.append("")
 
@@ -1221,18 +1251,22 @@ def render_markdown(results: dict, detail: str | None = None,
         return render_peer_load_markdown(results)
     resolved = resolve_detail(results, detail)
     prov = b4_report.load_provenance(source_path)
-    if resolved == "full" and not hardening_present(results):
-        out = _render_native_markdown(results)
+    # One view model: env falls back to run/provenance (model, endpoint,
+    # corpus hash) without rewriting the stored document.
+    view = dict(results)
+    view["env"] = effective_env(results, prov)
+    if resolved == "full" and not hardening_present(view):
+        out = _render_native_markdown(view, prov)
     else:
-        hard = render_hardening_markdown(results, resolved, source_path=source_path)
+        hard = render_hardening_markdown(view, resolved, source_path=source_path)
         if resolved == "full":
             # Native report first keeps the historical header at the top for
             # downstream parsers/tests; the hardening §1–§6 pattern follows it.
-            out = _render_native_markdown(results) + "\n\n---\n\n" + hard
+            out = _render_native_markdown(view, prov) + "\n\n---\n\n" + hard
         else:
             out = hard
-    if b4_report.needs_run_b4_section(results, prov):
-        b4_md = b4_report.render_run_b4_markdown(results, prov)
+    if b4_report.needs_run_b4_section(view, prov):
+        b4_md = b4_report.render_run_b4_markdown(view, prov)
         # Keep the compact run header at the very top (existing parsers/tests
         # read line 3), then the B4 decision overview, then all detail sections.
         lines = out.splitlines()
