@@ -93,11 +93,12 @@ def test_abba_diff_table_from_2x2_fake_raw_data():
         return {"label": label, "headline_prefill_tps": pref,
                 "headline_decode_tps": dec,
                 "energy_per_token_j": {"1k": energy}}
+    # Strict ABBA cycle order A1, B1, B2, A2 (OWNER CONTRACT OC-A-01).
     records = [
         b4_report.extract_run(rec("A1", 100.0, 50.0, 2.0)),
-        b4_report.extract_run(rec("A2", 110.0, 52.0, 2.2)),
         b4_report.extract_run(rec("B1", 120.0, 60.0, 1.8)),
         b4_report.extract_run(rec("B2", 130.0, 58.0, 2.0)),
+        b4_report.extract_run(rec("A2", 110.0, 52.0, 2.2)),
     ]
     diff = b4_report.build_abba_diff(records)
     assert diff["mode"] == "abba"
@@ -552,8 +553,8 @@ def test_sol_mobile_axes_html_caption_and_real_series_label(tmp_path):
     assert "Y: Aggregat tok/s" in html
     assert "X: Zeit seit erster Probe (s)" in html
     assert "Y: Leistung (W)" in html
-    # Responsive SVG tick font ~27 user units -> ~10.4 px effective at 390 px
-    assert ".b4-chart .tick { font-size:27px; }" in html
+    # Adaptive 390 px SVG tick font (12 user units, no collision)
+    assert ".b4-chart .tick { font-size:26px; }" in html
     assert ">A1</span></div>" in html
     assert ">Lauf</span>" not in html
     assert "A1: GPU-A" in html
@@ -805,3 +806,117 @@ def test_b4_vram_from_server_meta_only_and_not_invented():
     assert "GPU0 not supplied" in md_scalar
     assert "GPU1 not supplied" in md_scalar
     assert "100 / 1,000" not in md_scalar
+
+
+# ---------------------------------------------------------------------------
+# OWNER CONTRACT gap extensions (OC-T-04, OC-A-01, OC-A-02)
+# ---------------------------------------------------------------------------
+
+def test_oc_t04_html_md_parity_sections_and_honest_missing_reasons(monkeypatch):
+    """OC-T-04: one normalized model -> identical section order and numbers."""
+    from test_trajectory_acceptance import _mini_fake as _make_fake, _run, MINI
+    from betterbench import trajectory as traj
+    _make_fake(monkeypatch)
+    doc = _run(traj.run_trajectory("http://x", "m", **MINI))
+    for m in doc["measurements"]:
+        m["telemetry"].update({
+            "kv_used_tokens": 120, "kv_capacity_tokens": 200,
+            "expert_demand_hit_rate": 0.8, "ple_mapped_bytes": 100,
+            "ple_resident_unique_bytes": 70, "status": "ok"})
+    html = render_html(doc)
+    md = render_markdown(doc)
+    headings = [
+        "Trajectory evidence", "KV / expert / compaction time series",
+        "Raw / spec evidence", "Per-agent details",
+        "Errors / refusals / cancellations", "Server-Telemetrie (KV / Expert / PLE)"]
+    h_pos = [html.index(h) for h in headings]
+    m_pos = [md.index(h) for h in headings]
+    assert h_pos == sorted(h_pos) and m_pos == sorted(m_pos)
+    for needle in ("120", "200", "0.8000", "100", "70", "not supplied"):
+        assert needle in html and needle in md, needle
+    # Missing / stale telemetry: sections still present with honest reason,
+    # never a fabricated KV/expert series or GIF.
+    for m in doc["measurements"]:
+        m["telemetry"] = {"status": "unknown",
+                          "reason": "stale telemetry sample (age 9.0s)",
+                          "kv_used": None, "kv_capacity": None,
+                          "demand_hit_rate": None}
+    doc["power_series"] = {"available": False, "samples": [],
+                           "reason": "no power log supplied"}
+    h2 = render_html(doc)
+    m2 = render_markdown(doc)
+    for text in (h2, m2):
+        assert "stale telemetry sample (age 9.0s)" in text
+        assert "not supplied" in text
+        for h in headings[:5]:
+            assert h in text
+    assert "data:image/gif;base64," not in h2
+
+
+def _abba_rec(label, pref, dec, energy, **identity):
+    base = _simple_results()
+    if pref is None:
+        base["prefill"] = []
+    if dec is None:
+        base["single_stream"] = {}
+    if pref is None or dec is None:
+        base["concurrency"] = []
+    base["headline_prefill_tps"] = pref
+    base["headline_decode_tps"] = dec
+    base["energy_per_token_j"] = {"1k": energy}
+    rec = b4_report.extract_run(base, label=label)
+    rec.update({"corpus_hash": "c" * 64, "config_hash": "f" * 64,
+                "hardware": "hw-1", "block_id": "b1", "block": 1})
+    rec.update(identity)
+    return rec
+
+
+def test_oc_a01_strict_abba_order_matching_and_no_mean_fallback():
+    """OC-A-01: A1,B1,B2,A2 + matched hashes; missing/mismatch -> none."""
+    def good():
+        return [
+            _abba_rec("A1", 100.0, 50.0, 2.0),
+            _abba_rec("B1", 120.0, 60.0, 1.8),
+            _abba_rec("B2", 130.0, 58.0, 2.0),
+            _abba_rec("A2", 110.0, 52.0, 2.2),
+        ]
+    diff = b4_report.build_abba_diff(good())
+    assert diff["mode"] == "abba" and diff["rows"]
+    assert b4_report.build_comparison(good())["abba"]["mode"] == "abba"
+    recs = good()
+    for bad in (
+        [recs[0], recs[2], recs[1], recs[3]],          # A1,B2,B1,A2
+        [recs[0], recs[1], recs[2], recs[0]],          # duplicate A1
+        recs[:3],                                       # missing A2
+        [recs[0], recs[1], recs[3]],                    # missing B2
+        [dict(r, corpus_hash="d" * 64 if i == 2 else r["corpus_hash"])
+         for i, r in enumerate(recs)],                  # corpus_hash mismatch
+    ):
+        d = b4_report.build_abba_diff(bad)
+        assert d["mode"] == "none" and d["rows"] == [] and d["reason"], bad
+        assert b4_report.build_comparison(bad)["abba"]["mode"] == "none"
+
+
+def test_oc_a02_pareto_single_metric_and_missing_arms():
+    """OC-A-02: one X metric across variants; missing arms listed, not mixed."""
+    recs = [_abba_rec("A1", 100.0, 50.0, 2.0),
+            _abba_rec("B1", 120.0, 60.0, 1.8)]
+    recs[0]["prefill_tps"] = None
+    recs[1]["decode_tps"] = None
+    comp = b4_report.build_comparison(recs)
+    assert comp["pareto_x_metric"] == "prefill_tps"
+    assert comp["pareto_x_kind"] == "prefill tok/s"
+    assert comp["pareto_missing"] == ["A1"]
+    assert all(p["speed_kind"] == "prefill tok/s" for p in comp["pareto"])
+    md = b4_report.render_comparison_markdown(comp)
+    html = b4_report.render_comparison_html(comp)
+    assert "prefill tok/s" in md and "prefill tok/s" in html
+    assert "A1" in comp["pareto_caveat"]
+    # No common speed metric -> no mixed per-variant fallback
+    none_speed = [_abba_rec("A1", 100.0, 50.0, 2.0),
+                  _abba_rec("B1", 120.0, 60.0, 1.8)]
+    for r in none_speed:
+        r["prefill_tps"] = r["decode_tps"] = None
+    comp2 = b4_report.build_comparison(none_speed)
+    assert comp2["pareto_x_metric"] is None
+    assert all(p["x"] is None for p in comp2["pareto"])

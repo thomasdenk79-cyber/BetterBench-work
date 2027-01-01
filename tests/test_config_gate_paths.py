@@ -226,3 +226,68 @@ def test_smart_run_stages_gate_meta_and_c1_only_behavior(server, tmp_path):
     assert sm["status"] == "unknown" and sm["available"] is False
     assert "C1-only" in sm["reason"] and "--server-meta" in sm["reason"]
     assert "server_adapter" not in doc2
+
+
+def test_oc_p05_invalid_max_running_fails_closed_on_all_c2_paths(server, tmp_path):
+    """OC-P-05: max_running >= C gate on all run paths; invalid meta -> exit."""
+    base = server(ttft_ms=1.0, itl_ms=1.0, tokens=4, timings_tokens=True)
+    cfg_c2 = _write_json(tmp_path / "cfg_c2.json", CONCURRENCY_CFG)
+    traj = _write_json(tmp_path / "traj_c2.json", {
+        "profile": "mini", "cx": 2, "blocks": ["prose"],
+        "block_increment_tokens": 24, "initial_context_tokens": 16,
+        "hard_limit_tokens": 96, "reserve_output_tokens": 16,
+        "reserve_summary_tokens": 12, "requested_trigger_tokens": 80,
+        "compact_to_tokens": 16, "max_cycles_per_agent": 1,
+        "max_running": 2, "seed": 7, "output_tokens": 4})
+    targets2 = _write_json(tmp_path / "targets2.json", [
+        {"id": "a", "endpoint": base, "model": "mock",
+         "gpu_uuids": ["GPU-A"], "slots": 1, "weight": 1.0},
+        {"id": "b", "endpoint": base, "model": "mock",
+         "gpu_uuids": ["GPU-B"], "slots": 1, "weight": 1.0},
+    ])
+    paths = {
+        "run": (["run", "--endpoint", base, "--model", "mock",
+                 "--config", str(cfg_c2)], ["--no-html"]),
+        "peer_run": (["peer-run", "--targets", str(targets2), "--arm", "B_Test",
+                      "--pair-id", "gate-oc", "--client-count", "2",
+                      "--context", "1k", "--output-tokens", "4",
+                      "--requests-per-client", "1"], []),
+        "smart_run_trajectory": (["smart-run", "--endpoint", base,
+                                  "--model", "mock", "--trajectory", str(traj)],
+                                 ["--no-html"]),
+        "ab__abba": (["ab", "--endpoint-a", base, "--endpoint-b", base,
+                      "--model", "mock", "--abba",
+                      "--config", str(_write_json(tmp_path / "ab_cfg.json", {
+                          "warmup": 0, "abba_repetitions": 1}))], []),
+    }
+    for label, (argv, extra) in paths.items():
+        out = tmp_path / (label + ".json")
+        # missing meta on C>1 paths fails closed; ab --abba is C1-only
+        if label != "ab__abba":
+            with pytest.raises(SystemExit) as exc:
+                main(argv + extra + ["--out", str(out)])
+            msg = str(exc.value)
+            assert ("config gate" in msg or "fail-closed" in msg), (label, msg)
+            assert not out.exists(), label
+        # invalid / insufficient max_running values
+        bad_values = (None, -1, 0) if label == "ab__abba" else (None, -1, True, 1)
+        for bad in bad_values:
+            meta = _write_json(tmp_path / "bad_meta.json", {"max_running": bad})
+            with pytest.raises(SystemExit) as exc:
+                main(argv + ["--server-meta", str(meta)] + extra
+                     + ["--out", str(out)])
+            assert "config gate" in str(exc.value), (label, bad, exc.value)
+            assert not out.exists(), (label, bad)
+
+
+def test_oc_p05_string_max_running_rejected(server, tmp_path):
+    """OC-P-05 adversarial: string max_running='4' must fail closed."""
+    base = server(ttft_ms=1.0, itl_ms=1.0, tokens=4, timings_tokens=True)
+    cfg = _write_json(tmp_path / "cfg_c2.json", CONCURRENCY_CFG)
+    meta = _write_json(tmp_path / "str_meta.json", {"max_running": "4"})
+    out = tmp_path / "should_not_exist.json"
+    with pytest.raises(SystemExit) as exc:
+        main(["run", "--endpoint", base, "--model", "mock", "--config", str(cfg),
+              "--server-meta", str(meta), "--out", str(out), "--no-html"])
+    assert "config gate" in str(exc.value)
+    assert not out.exists()

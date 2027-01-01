@@ -93,6 +93,46 @@ def test_rectangular_curve_energy_exact_and_per_token():
     assert "overlap" in result["outside"]["reason"]
 
 
+def test_oc_q04_energy_per_useful_task_null_rules():
+    """OC-Q-04: null + reason for n_useful=0, missing power and gap windows."""
+    from betterbench import fairness
+    series = power.parse_power_csv(_csv_1hz())
+    doc = {"run": {"duration_s": 10.0},
+           "events": [{"event": "run_started", "t_ns": 0},
+                      {"event": "run_ended", "t_ns": int(10e9)}]}
+    # power log present, no verified useful completions
+    e0 = fairness._energy_summary(doc, series, 0)
+    assert e0["energy_per_useful_task_j"] is None
+    assert "no useful completions" in (e0["energy_reason"] or "")
+    # useful completions > 0, no power log
+    e_no_power = fairness._energy_summary(
+        doc, {"available": False, "reason": "no power log supplied"}, 2)
+    assert e_no_power["energy_per_useful_task_j"] is None
+    assert "no power log" in (e_no_power["energy_reason"] or "")
+    # unavailable / gapped power window keeps gap_overlap_s defaults (0/None)
+    bad = power.parse_power_csv("W,12.3\nW,14.5\n")
+    win = power.energy_windows(bad, {"full_run": {"start": 0.0, "end": 10.0,
+                                                  "tokens": 2}})
+    assert win["full_run"]["gap_s"] == 0.0
+    assert win["full_run"]["gap_detected"] is False
+    e_bad = fairness._energy_summary(doc, bad, 2)
+    assert e_bad["energy_per_useful_task_j"] is None and e_bad["energy_reason"]
+    # A gap in the middle of the power window -> incomplete coverage -> None
+    gap_lines = [
+        "1970-01-01T00:16:40+00:00, 0, GPU-gap, 1, 1, 200, 1, 1",
+        "1970-01-01T00:16:41+00:00, 0, GPU-gap, 1, 1, 200, 1, 1",
+        "1970-01-01T00:16:45+00:00, 0, GPU-gap, 1, 1, 200, 1, 1",
+        "1970-01-01T00:16:46+00:00, 0, GPU-gap, 1, 1, 200, 1, 1",
+    ]
+    gap_series = power.parse_power_csv("\n".join(gap_lines) + "\n")
+    gap_series["power_gaps"] = [{"t_epoch_s": 1005.0, "gap_s": 4.0}]
+    gap_doc = dict(doc, power_energy={"total": {"start": 1000.0, "end": 1006.0}})
+    e_gap = fairness._energy_summary(gap_doc, gap_series, 2)
+    assert e_gap["energy_per_useful_task_j"] is None
+    assert e_gap["energy_reason"]
+    assert "coverage" in e_gap["energy_reason"]
+
+
 def test_run_out_power_log_copied_parsed_and_referenced(server, tmp_path):
     out = tmp_path / "out" / "results.json"
     log = tmp_path / "power-1hz.csv"

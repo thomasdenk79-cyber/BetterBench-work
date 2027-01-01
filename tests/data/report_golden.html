@@ -249,8 +249,11 @@
     .b4-kpi strong { font-size:14px; }
     .b4-kpi small { font-size:9px; }
     .b4-chart-card { padding:6px; margin:4px 0 6px; }
-    .b4-chart .tick { font-size:27px; }
-    .b4-chart .lab { font-size:24px; }
+    /* 26 viewBox px (26 * 390/860 ~= 10.1 px at a 390px viewport) keeps
+       the effective tick font >= 10 px per CONTRACT-INTERFACE §10; the
+       matching est_lab_w in b4_report._svg_axes uses this font. */
+    .b4-chart .tick { font-size:26px; }
+    .b4-chart .lab { font-size:26px; }
     .axis-caption { font-size:11px; }
     .tile { padding:10px; }
     .tile .val { font-size:22px; }
@@ -280,7 +283,7 @@
           <svg viewBox="0 0 32 24" aria-hidden="true"><path d="M0 21 4 11H10L6 21ZM9 21 15 6H21L15 21ZM18 21 26 1H32L24 21Z"/></svg>
           BetterBench <small>v26.12.3.0</small>
         </div>
-        <div class="origin"><span>Run from · fixture-host</span><span class="file-size">Dateigröße: 61,474 B</span><span class="date">01 Jan 2025 · 00:00</span></div>
+        <div class="origin"><span>Run from · fixture-host</span><span class="file-size">Dateigröße: 61,688 B</span><span class="date">01 Jan 2025 · 00:00</span></div>
         <button hidden id="theme" type="button" aria-label="Switch to light mode">
           <svg aria-hidden="true" viewBox="0 0 24 24">
             <g class="sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></g>

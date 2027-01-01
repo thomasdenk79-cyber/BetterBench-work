@@ -108,7 +108,14 @@ def test_collector_maps_full_fields_from_mock_and_seam(server):
     assert sample["context_limited"] is True
     assert sample["context_limited_source"] == "health:/health"
     assert sample["elastic_kv_ceiling"] == 200
-    assert sample["missing"] == []
+    # Taxonomy fields not emitted by the mock carry explicit missing reasons;
+    # no core KV or expert field may be silently missing.
+    assert all(isinstance(entry, dict) and entry.get("field") and entry.get("reason")
+               for entry in sample["missing"])
+    core = {entry["field"] for entry in sample["missing"]} & {
+        "kv_used_tokens", "kv_capacity_tokens", "kv_free_tokens",
+        "expert_lookups_total", "expert_resident_bytes"}
+    assert core == set(), core
     # /health + /v1/status probed at start
     assert len(provider._probes) == 1
     event = provider._probes[0]
@@ -628,3 +635,200 @@ def test_clock_domain_mismatch_is_unknown_not_mixed(server):
         assert mism["stale"] is False
     finally:
         p.stop(t0 + 2_000_000_000)
+
+
+# ---------------------------------------------------------------------------
+# OWNER CONTRACT gap extensions (OC-T-01..03)
+# ---------------------------------------------------------------------------
+
+def _prom_metrics(lookups, *, used=120, cap=200, extra=""):
+    lines = [
+        f'basalt_kv_cache_used_tokens{{model_name="mock"}} {used}',
+        f'basalt_kv_cache_capacity_tokens{{model_name="mock"}} {cap}',
+    ]
+    for tier, val in lookups.items():
+        lines.append(
+            f'basalt_expert_lookups_total{{model_name="mock",tier="{tier}"}} {val}')
+    if extra:
+        lines.append(extra)
+    parsed = server_kv.parse_prometheus_text("\n".join(lines), model="mock")
+    parsed["replica_marker"] = False  # mock seam declares verified primary marker
+    return parsed
+
+
+def _demand_provider(monkeypatch, server, sequence):
+    url = _full_mock(server)
+    p = server_kv.BasaltTelemetryProvider(url, model="mock", timeout_s=2.0)
+    it = iter(_prom_metrics(item) if isinstance(item, dict)
+              and set(item) <= {"gpu", "vram", "peer", "ram", "ssd"} else item
+              for item in sequence)
+
+    def fetch():
+        return next(it), None, server_kv.SOURCE_PROM
+
+    monkeypatch.setattr(p, "_fetch_metrics", fetch)
+    return p
+
+
+def test_oc_t01_demand_hit_rate_counter_delta_flow_and_adversarial(monkeypatch, server):
+    """OC-T-01: flow from counter deltas; reset/zero/stale -> unknown, never 1.0."""
+    first = {"vram": 100, "ram": 90, "ssd": 80}
+    second = {"vram": 140, "ram": 100, "ssd": 80}  # +40 gpu, +10 ram, +0 ssd
+    p = _demand_provider(monkeypatch, server, [first, second])
+    s0 = p.poll_once(now_ns=10_000_000_000)
+    assert s0["expert_demand_hit_rate"] is None
+    assert "no previous counter sample" in (s0["expert_demand_reason"] or "")
+    s1 = p.poll_once(now_ns=11_000_000_000)
+    assert s1["expert_lookups_delta"] == {"gpu": 40.0, "ram": 10.0, "ssd": 0.0}
+    assert s1["expert_eligible_lookups_delta"] == 50
+    assert s1["expert_demand_n_known"] == 50 and s1["expert_demand_n_unknown"] == 0
+    assert s1["expert_demand_hit_rate"] == pytest.approx(0.8)
+    payload = p._provider_payload(s1)
+    assert payload["expert_demand_hit_rate"] == pytest.approx(0.8)
+    assert 0 <= payload["expert_demand_hit_rate"] < 1.0
+
+    # Counter reset/wrap (delta < 0) -> None + reason
+    p_reset = _demand_provider(monkeypatch, server, [first, {"vram": 5, "ram": 90}])
+    p_reset.poll_once(now_ns=10_000_000_000)
+    sr = p_reset.poll_once(now_ns=11_000_000_000)
+    assert sr["expert_demand_hit_rate"] is None
+    assert "counter reset" in (sr["expert_demand_reason"] or "")
+
+    # Zero eligible delta -> None + reason (never 1.0)
+    p_zero = _demand_provider(monkeypatch, server, [first, first])
+    p_zero.poll_once(now_ns=10_000_000_000)
+    sz = p_zero.poll_once(now_ns=11_000_000_000)
+    assert sz["expert_demand_hit_rate"] is None
+    assert "zero eligible delta" in (sz["expert_demand_reason"] or "")
+
+    # Stale sample -> None + reason
+    stale = p._stale_view(s1, 10_000_000_000 + int((p.stale_after_s + 5) * 1e9),
+                          s1.get("clock_id"))
+    assert stale is not None and stale["expert_demand_hit_rate"] is None
+    assert stale["expert_demand_reason"]
+
+
+def test_oc_t01_demand_hit_rate_propagates_to_measurement_telemetry(monkeypatch, server):
+    """OC-T-01: propagated through _provider_payload -> _observe_telemetry -> doc."""
+    first = {"vram": 100, "ram": 90, "ssd": 80}
+    second = {"vram": 140, "ram": 100, "ssd": 80}
+    provider = _demand_provider(
+        monkeypatch, server, [first] + [second] * 40)
+    _fake_stream(monkeypatch)
+    doc = _run(trajectory.run_trajectory(
+        _full_mock(server), "mock", **MINI,
+        telemetry_provider=provider, clock=lambda: 10.0))
+    assert doc["measurements"]
+    tel = next(m["telemetry"] for m in doc["measurements"]
+               if (m["telemetry"].get("raw") or {}).get("expert_demand_hit_rate")
+               is not None)
+    assert tel["status"] == "ok"
+    assert tel["raw"]["expert_demand_hit_rate"] == pytest.approx(0.8)
+    assert tel["demand_hit_rate"] == pytest.approx(0.8)
+
+
+def test_oc_t02_normalize_sample_tiers_vram_parts_ple_and_no_proxy(server, monkeypatch):
+    """OC-T-02: KV/expert/PLE taxonomy; mapped != resident; no client proxy."""
+    raw = {
+        "replica_marker": False,
+        "kv_used_tokens": 120, "kv_capacity_tokens": 200,
+        "kv_allocated_tokens": 180, "kv_reserved_tokens": 160,
+        "kv_active_tokens": 90, "kv_retained_tokens": 30,
+        "kv_pinned_tokens": 10, "kv_reclaimable_tokens": 20,
+        "kv_active_blocks": 45, "kv_retained_blocks": 15,
+        "kv_pinned_blocks": 5, "kv_reclaimable_blocks": 10,
+        "vram_parts": {"experts": 1048576, "kv": 2097152, "other": 524366},
+        "expert_resident_bytes": 3 * 1024 * 1024,
+        "expert_resident_gpu_bytes": 1024 * 1024,
+        "expert_resident_peer_bytes": 512 * 1024,
+        "expert_resident_ram_bytes": 3 * 1024 * 1024,
+        "expert_resident_ssd_bytes": 256 * 1024,
+        "ple_logical_bytes": 8 * 1024 * 1024,
+        "ple_allocated_bytes": 9 * 1024 * 1024,
+        "ple_mapped_bytes": 10 * 1024 * 1024,
+        "ple_resident_unique_bytes": 7 * 1024 * 1024,
+        "ple_ssd_only_bytes": 1 * 1024 * 1024,
+    }
+    import time as _time
+    t_ns = int(_time.time() * 1e9)
+    s = server_kv.normalize_sample(raw, t_ns=t_ns, model="mock")
+    for key, val in raw.items():
+        if key == "replica_marker":
+            continue
+        assert s[key] == val, key
+    assert s["replica_marker"] == "present_false"
+    assert s["ple_mapped_bytes"] != s["ple_resident_unique_bytes"]
+    assert s["kv_free_tokens"] == 80 and s["kv_free_derived"] is True
+    # Replica marker -> capacity unknown (not trusted)
+    rep = server_kv.normalize_sample(
+        {**raw, "replica": True, "replica_marker": True}, t_ns=t_ns, model="mock")
+    assert rep["replica"] is True
+    assert rep["kv_capacity_tokens"] is None
+    assert rep["capacity_trust"] != "verified"
+    # Changing client context/VRAM leaves server telemetry unchanged
+    url = _full_mock(server)
+    provider = server_kv.BasaltTelemetryProvider(url, model="mock", timeout_s=2.0)
+    before = provider.poll_once(now_ns=10_000_000_000)
+    for inc in (16, 128, 1024):
+        _fake_stream(monkeypatch)
+        _run(trajectory.run_trajectory(
+            url, "mock", **dict(MINI, initial_context_tokens=inc)))
+    after = provider.poll_once(now_ns=11_000_000_000)
+    assert before["kv_used_tokens"] == after["kv_used_tokens"] == 120
+    assert before["kv_capacity_tokens"] == after["kv_capacity_tokens"] == 200
+    assert before["expert_resident_bytes"] == after["expert_resident_bytes"]
+
+
+def test_oc_t03_html_md_parity_for_same_normalized_telemetry(monkeypatch, server):
+    """OC-T-03: HTML/MD surface identical normalized values and missing reasons."""
+    from betterbench import b4_report
+    from betterbench.html_report import render_html
+    from betterbench.report import render_markdown
+    raw = {
+        "kv_used_tokens": 120, "kv_capacity_tokens": 200,
+        "kv_allocated_tokens": 180, "expert_lookups_total": {"vram": 140, "ram": 100},
+        "ple_mapped_bytes": 10 * 1024 * 1024,
+        "ple_resident_unique_bytes": 7 * 1024 * 1024,
+    }
+    t_ns = int(10 * 1e9)
+    sample = server_kv.normalize_sample(raw, t_ns=t_ns, model="mock")
+    sample["expert_demand_hit_rate"] = 0.8
+    _fake_stream(monkeypatch)
+    doc = _run(trajectory.run_trajectory(
+        "http://x", "m", **MINI,
+        telemetry_provider=lambda now: {
+            "kv_used": 120.0, "kv_capacity": 200.0,
+            "kv_used_tokens": 120, "kv_capacity_tokens": 200,
+            "kv_allocated_tokens": 180,
+            "ple_mapped_bytes": 10 * 1024 * 1024,
+            "ple_resident_unique_bytes": 7 * 1024 * 1024,
+            "expert_demand_hit_rate": 0.8, "replica_marker": False,
+            "source": "mock-prometheus", "unit": "tokens",
+            "scope": "model:m", "t_ns": int(now), "status": "ok"},
+        clock=lambda: 10.0))
+    doc["telemetry"] = {
+        "schema": server_kv.SCHEMA, "available": True,
+        "samples": [sample], "probes": []}
+    for m in doc["measurements"]:
+        m["telemetry"].update({
+            "kv_used_tokens": 120, "kv_capacity_tokens": 200,
+            "kv_allocated_tokens": 180, "expert_demand_hit_rate": 0.8,
+            "ple_mapped_bytes": 10 * 1024 * 1024,
+            "ple_resident_unique_bytes": 7 * 1024 * 1024})
+    model = b4_report.build_run_b4(doc)
+    assert model["telemetry"]["kv_used_tokens"] == 120
+    assert model["telemetry"]["expert_demand_hit_rate"] == 0.8
+    html = render_html(doc)
+    md = render_markdown(doc)
+    for needle in ("120", "200", "0.8000", "not supplied"):
+        assert needle in html and needle in md, needle
+    # Provider exception -> both formats unknown with the same reason
+    def broken(now):
+        raise RuntimeError("mock scrape unavailable")
+
+    d_err = _run(trajectory.run_trajectory(
+        "http://x", "m", **MINI,
+        telemetry_provider=broken, clock=lambda: 10.0))
+    reason = d_err["measurements"][0]["telemetry"]["reason"]
+    assert "mock scrape unavailable" in reason
+    assert reason in render_html(d_err) and reason in render_markdown(d_err)

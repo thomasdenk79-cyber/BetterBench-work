@@ -128,6 +128,36 @@ def test_abba_extended_ci_per_cycle_difference(monkeypatch):
     assert r2["summary"]["ci"]["n_cycles"] == 2
 
 
+# --- OWNER CONTRACT gap extension (OC-A-03) ---
+
+def test_oc_a03_ci_only_from_complete_cycles():
+    from betterbench.runner import _aggregate_abba_cycles
+    complete = {"cycle": 1, "summary": {"a_med": 100.0, "b_med": 110.0,
+                                        "pct_diff": 10.0}}
+    partial = {"cycle": 2, "summary": {"a_med": 100.0, "b_med": None,
+                                       "pct_diff": None}}
+    agg = _aggregate_abba_cycles([complete, partial], "http://a", "http://b",
+                                 "m", planned=2, threshold=1.0, conf=0.95,
+                                 stop_reason="test")
+    assert agg["summary"]["ci"] is None
+    assert agg["summary"]["per_cycle_pct_diff"] == [10.0, None]
+    assert agg["summary"]["significant"] is None
+
+
+def test_oc_a03_incomplete_cycle_has_no_mean_fallback():
+    from betterbench.runner import summarize_abba_blocks
+    blocks = [
+        {"label": "A1", "side": "a", "decode_tps": [100.0]},
+        {"label": "B1", "side": "b", "decode_tps": [110.0]},
+        {"label": "B2", "side": "b", "decode_tps": [120.0]},
+        # A2 missing -> incomplete cycle, no unweighted mean of one A block
+    ]
+    s = summarize_abba_blocks(blocks)
+    assert s["a_med"] is None and s["b_med"] is None
+    assert s["pct_diff"] is None
+    assert s.get("reason")
+
+
 # --- additional BBA-12 acceptance checks (iceman) ---
 
 import json

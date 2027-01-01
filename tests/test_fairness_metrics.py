@@ -482,3 +482,169 @@ def test_trajectory_missing_quality_verified_yields_unknown_per_turn(monkeypatch
     assert fair["provenance"]["usefulness"]["verified_source"] == "none"
     assert fair["provenance"]["usefulness"]["quality_verified_counts"][
         "missing_key"] == len(doc["measurements"])
+
+
+# ---------------------------------------------------------------------------
+# OWNER CONTRACT gap extensions (OC-Q-02, OC-M-01..03)
+# ---------------------------------------------------------------------------
+
+def test_oc_q02_usefulness_requires_verified_source_provenance():
+    """OC-Q-02: True without provenance -> UNKNOWN; accepted source taxonomy."""
+    m = _m("A1", quality_verified_source="captured_model_text")
+    st, reason = fairness.usefulness_of(m)
+    assert st == fairness.VERIFIED and "captured_model_text" in reason
+    no_src = _m("A1")
+    no_src.pop("quality_verified_source", None)
+    st, reason = fairness.usefulness_of(no_src)
+    assert st == fairness.UNKNOWN and "without provenance" in reason
+    no_src = _m("A1", cycle=2)
+    no_src.pop("quality_verified_source", None)
+    ms = [
+        _m("A1", cycle=1, quality_verified_source="captured_model_text"),
+        no_src,
+        _m("A1", cycle=3, quality_verified=None, quality_verified_source=None),
+    ]
+    doc = _doc({"A1": (0.0, 10.0)}, measurements=ms)
+    s = fairness.fairness_summary(doc)
+    assert s["useful_completions_total"] == 1
+    prov = s["provenance"]["usefulness"]
+    assert prov["verified_source"] == "captured_model_text"
+    assert prov["quality_verified_counts"] == {
+        "present": 3, "true": 2, "true_with_source": 1,
+        "true_without_source": 1, "false": 0, "null": 1, "missing_key": 0}
+    assert prov["quality_verified_sources"] == ["captured_model_text"]
+
+
+def test_oc_q02_fixture_source_rejected_on_live_doc():
+    """OC-Q-02 adversarial: source='fixture' is not accepted on a live doc."""
+    m = _m("A1", quality_verified=True, quality_verified_source="fixture")
+    doc = _doc({"A1": (0.0, 10.0)}, measurements=[m])
+    doc["synthetic"] = False
+    s = fairness.fairness_summary(doc)
+    assert s["useful_completions_total"] == 0
+    assert fairness.usefulness_of(m)[0] == fairness.UNKNOWN
+
+
+def _result_with_gaps(**kw):
+    from test_trajectory_acceptance import Result as _TR
+    base = {k: kw.pop(k) for k in ("ok", "error", "text", "prompt_tokens",
+                                   "completion_tokens", "timings") if k in kw}
+    r = _TR(**base)
+    for key, val in (("ttfa_ms", 45.0), ("update_gaps_ms", [10.0, 12.0, 14.0]),
+                     ("raw_delivery_gaps_ms", [9.0, 11.0]),
+                     ("chunking", "per_token"), ("tokens_per_update", 1.0),
+                     ("n_chunks", 8), ("decode_wall_ms", 80.0),
+                     ("reasoning_tokens", 0), ("answer_tokens", 8),
+                     ("reasoning_source", "heuristic"),
+                     ("terminal_status", "stop"), ("completed", True),
+                     ("partial", False)):
+        setattr(r, key, kw.get(key, val))
+    return r
+
+
+def test_oc_m01_ttfa_propagation_and_null_reasons(monkeypatch):
+    """OC-M-01: Result.ttfa_ms -> measurement -> fairness_summary ttfa_ms."""
+    from test_trajectory_acceptance import _run, _mini_fake as _make_fake
+    seen = []
+
+    async def fake(endpoint, model, messages, **kw):
+        seen.append(kw.get("prompt_id"))
+        return _result_with_gaps(
+            text="answer", prompt_tokens=32, completion_tokens=8,
+            ttfa_ms=42.5)
+
+    monkeypatch.setattr(growing, "stream_chat", fake)
+    cfg = dict(
+        cx=1, blocks=["prose"], block_increment_tokens=24,
+        initial_context_tokens=16, hard_limit_tokens=512,
+        reserve_output_tokens=16, reserve_summary_tokens=12,
+        requested_trigger_tokens=80, compact_to_tokens=16,
+        max_cycles_per_agent=1, max_running=1, seed=7)
+    doc = _run(trajectory.run_trajectory("http://x", "m", **cfg))
+    assert seen and all(m["ttfa_ms"] == 42.5 for m in doc["measurements"])
+    s = fairness.fairness_summary(doc)
+    assert s["ttfa_ms"]["value"] == pytest.approx(42.5)
+    assert s["ttfa_ms"]["ttfa_n"] == len(doc["measurements"])
+    assert s["ttfa_ms"]["basis"] == "mean of measurements[].ttfa_ms"
+    # None / non-numeric -> None + reason
+    ms = [_m("A1", ttfa_ms=None), _m("A1", cycle=2, ttfa_ms="42")]
+    s2 = fairness.fairness_summary(
+        _doc({"A1": (0.0, 10.0)}, measurements=ms))
+    assert s2["ttfa_ms"]["value"] is None and s2["ttfa_ms"]["ttfa_n"] == 0
+    assert s2["ttfa_ms"]["reason"]
+
+
+def test_oc_m01_negative_ttfa_ms_rejected():
+    """OC-M-01 adversarial: negative ttfa_ms must not enter the average."""
+    ms = [_m("A1", ttfa_ms=-5.0), _m("A1", cycle=2, ttfa_ms=40.0)]
+    s = fairness.fairness_summary(
+        _doc({"A1": (0.0, 10.0)}, measurements=ms))
+    assert s["ttfa_ms"]["value"] is None
+    assert "negative" in s["ttfa_ms"]["reason"]
+    assert s["ttfa_ms"]["ttfa_n"] == 0
+
+
+def test_oc_m02_update_gaps_reduced_with_all_gaps_and_denominators(monkeypatch):
+    """OC-M-02: gap arrays pooled across turns; coalesced -> None, never 0."""
+    from test_trajectory_acceptance import _run
+    ms = [
+        _m("A1", cycle=1, chunking="per_token",
+           update_gaps_ms=[10.0, 12.0], raw_delivery_gaps_ms=[8.0]),
+        _m("A2", cycle=1, chunking="per_token",
+           update_gaps_ms=[20.0], raw_delivery_gaps_ms=[]),
+    ]
+    s = fairness.fairness_summary(
+        _doc({"A1": (0.0, 10.0), "A2": (0.0, 10.0)}, measurements=ms))
+    assert s["itl_ms"]["value"] == pytest.approx(42.0 / 3)
+    assert s["itl_ms"]["n_gaps"] == 3 and s["itl_ms"]["n_turns"] == 2
+    assert "all measurements" in s["itl_ms"]["basis"]
+    # Real Result seam propagation (coalesced updates -> empty gap arrays)
+    async def fake(endpoint, model, messages, **kw):
+        r = _result_with_gaps(text="answer", prompt_tokens=32,
+                              completion_tokens=8, chunking="coalesced")
+        r.update_gaps_ms = []
+        r.raw_delivery_gaps_ms = []
+        return r
+
+    monkeypatch.setattr(growing, "stream_chat", fake)
+    cfg = dict(
+        cx=1, blocks=["prose"], block_increment_tokens=24,
+        initial_context_tokens=16, hard_limit_tokens=512,
+        reserve_output_tokens=16, reserve_summary_tokens=12,
+        requested_trigger_tokens=80, compact_to_tokens=16,
+        max_cycles_per_agent=1, max_running=1, seed=7)
+    doc = _run(trajectory.run_trajectory("http://x", "m", **cfg))
+    assert doc["measurements"]
+    assert all(m["update_gaps_ms"] == [] for m in doc["measurements"])
+    s2 = fairness.fairness_summary(doc)
+    assert s2["itl_ms"]["value"] is None and s2["itl_ms"]["reason"]
+    assert s2["itl_ms"]["n_gaps"] == 0
+
+
+def test_oc_m03_shared_wall_s_and_productive_vs_compaction_denominators():
+    """OC-M-03: wall_s from events; matched token denominators; HTML/MD parity."""
+    from betterbench.html_report import render_html
+    from betterbench.report import render_markdown
+    from betterbench import trajectory as traj
+    ms = [
+        _m("A1", cycle=1, quality_verified_source="captured_model_text"),
+        _m("A1", cycle=2, quality_verified_source="captured_model_text"),
+        _m("A1", cycle=1, kind="compaction", completion_tokens=4,
+           quality_verified=None, quality_verified_source=None),
+    ]
+    doc = _doc({"A1": (0.0, 10.0)}, duration_s=10.0, cx=1, measurements=ms)
+    fairness.attach_fairness(doc)
+    traj._honest_useful_rates(doc)
+    s = doc["fairness"]
+    assert s["wall_s"] == pytest.approx(10.0)
+    assert s["useful_completions_total"] == 2
+    assert s["useful_completions_per_s"] == pytest.approx(0.2)
+    assert s["productive_completion_tokens"] == 16
+    assert s["compaction_summary_tokens"] == 4
+    assert s["productive_output_tokens_per_s"] == pytest.approx(1.6)
+    assert s["compaction_summary_tokens_per_s"] == pytest.approx(0.4)
+    html = render_html(doc)
+    md = render_markdown(doc)
+    for text in (html, md):
+        assert "0.2000" in text or "0.20" in text
+        assert "1.6000" in text or "1.60" in text
