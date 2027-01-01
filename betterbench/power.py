@@ -417,6 +417,54 @@ def _series_gpu_samples(series: dict) -> dict[str, list[tuple[float, float]]]:
     return per_gpu
 
 
+def _gap_intervals(series: dict) -> list[tuple[float, float]]:
+    """Return sorted (gap_start_epoch_s, gap_end_epoch_s) intervals > 0s."""
+    intervals: list[tuple[float, float]] = []
+    for gap in series.get("power_gaps") or []:
+        if not isinstance(gap, dict):
+            continue
+        gt = gap.get("t_epoch_s")
+        gs = gap.get("gap_s")
+        if _is_num(gt) and _is_num(gs) and float(gs) > 0:
+            start = float(gt) - float(gs)
+            end = float(gt)
+            if end > start:
+                intervals.append((start, end))
+    intervals.sort()
+    return intervals
+
+
+def _covered_segments(start: float, end: float,
+                      gaps: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    """Split [start, end] around gap intervals (never integrate across a gap)."""
+    segments = [(start, end)]
+    for gs, ge in gaps:
+        next_segments: list[tuple[float, float]] = []
+        for a, b in segments:
+            if ge <= a or gs >= b:
+                next_segments.append((a, b))
+                continue
+            if gs > a:
+                next_segments.append((a, gs))
+            if ge < b:
+                next_segments.append((ge, b))
+        segments = next_segments
+    return [(a, b) for a, b in segments if b > a]
+
+
+def _integrate_segments(samples: list[tuple[float, float]],
+                        segments: list[tuple[float, float]]) -> float | None:
+    """Sum trapezoid integrals over measured segments; None if no overlap."""
+    total = 0.0
+    found = False
+    for a, b in segments:
+        part = integrate_energy_j(samples, a, b)
+        if part is not None:
+            total += part
+            found = True
+    return total if found else None
+
+
 def energy_windows(series: dict, windows: dict[str, dict]) -> dict[str, dict]:
     """Integrate energy per GPU and per named window; sum for total J/token."""
     out: dict[str, dict] = {}
@@ -450,7 +498,10 @@ def energy_windows(series: dict, windows: dict[str, dict]) -> dict[str, dict]:
             reason = "power series has no samples"
         else:
             gpu_energies: list[float] = []
-            coverages: list[float] = []
+            coverage_fractions: list[float] = []
+            covered_seconds: list[float] = []
+            window_touches_samples = False
+            gaps = _gap_intervals(series)
             for gap in series.get("power_gaps") or []:
                 if not isinstance(gap, dict):
                     continue
@@ -461,16 +512,31 @@ def energy_windows(series: dict, windows: dict[str, dict]) -> dict[str, dict]:
                     gend = float(gt)
                     gap_overlap_s += max(
                         0.0, min(float(end), gend) - max(float(start), gstart))
+            segments = _covered_segments(float(start), float(end), gaps)
             for key, samples in per_gpu_samples.items():
-                gpu_energy = integrate_energy_j(samples, float(start), float(end))
+                # Never stack/integrate across INVALID_POWER_GAP: only sum
+                # trapezoids over measured sub-intervals outside gaps.
+                gpu_energy = _integrate_segments(samples, segments)
                 gpu_covered: float | None = None
                 raw_covered = None
-                if gpu_energy is not None and samples:
+                gpu_reason = None
+                if samples:
                     lo = max(float(start), samples[0][0])
                     hi = min(float(end), samples[-1][0])
+                    if hi > lo:
+                        window_touches_samples = True
                     raw_covered = max(0.0, hi - lo)
+                if gpu_energy is not None and samples:
                     gpu_covered = max(0.0, raw_covered - min(
                         raw_covered, gap_overlap_s))
+                elif gpu_energy is None and raw_covered and raw_covered > 0:
+                    # Samples exist in the window, but gaps removed every
+                    # measured sub-interval -> honest zero coverage, no energy.
+                    if gap_overlap_s > 0:
+                        gpu_covered = 0.0
+                        gpu_reason = "power window covered only by INVALID_POWER_GAP"
+                    else:
+                        gpu_reason = "no power samples overlap window"
                 fraction = (gpu_covered / duration
                             if gpu_covered is not None and duration and duration > 0
                             else None)
@@ -484,20 +550,36 @@ def energy_windows(series: dict, windows: dict[str, dict]) -> dict[str, dict]:
                     "energy_per_token_j": (gpu_energy / tokens
                                            if gpu_energy is not None and tokens
                                            else None),
-                    "reason": None if gpu_energy is not None
-                    else "no power samples overlap window",
+                    "reason": gpu_reason or (None if gpu_energy is not None
+                                             else "no power samples overlap window"),
                 }
                 if gpu_energy is None:
                     missing_gpus.append(key)
+                    if fraction is not None:
+                        coverage_fractions.append(fraction)
+                    if gpu_covered is not None:
+                        covered_seconds.append(gpu_covered)
                 else:
                     gpu_energies.append(gpu_energy)
                     if gpu_covered is not None:
-                        coverages.append(gpu_covered)
+                        covered_seconds.append(gpu_covered)
+                    if fraction is not None:
+                        coverage_fractions.append(fraction)
             if gpu_energies:
                 energy = sum(gpu_energies)
-                coverage = max(coverages) if coverages else 0.0
+                # Combined GPU coverage is the WORST GPU, never the best:
+                # one GPU with partial/no coverage cannot be hidden by another.
+                coverage = (min(covered_seconds) if covered_seconds else 0.0)
+                if coverage_fractions and len(coverage_fractions) < len(
+                        per_gpu_samples):
+                    coverage = 0.0
             else:
-                reason = "no power samples overlap window"
+                if window_touches_samples:
+                    coverage = (min(covered_seconds) if covered_seconds else 0.0)
+                reason = (
+                    "power window covered only by INVALID_POWER_GAP"
+                    if gap_overlap_s > 0 and window_touches_samples
+                    else "no power samples overlap window")
         if not per_gpu and available and reason:
             # Honest per-GPU visibility even when the window is invalid.
             for key in per_gpu_samples:

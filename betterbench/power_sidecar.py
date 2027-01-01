@@ -17,15 +17,26 @@ never used for identity.
 
 Honesty rules:
 * UUIDs are mandatory (``--uuids`` or derived from ``--targets``).  A missing
-  requested UUID, an unexpected/unknown UUID, a duplicate UUID, a failing or
-  empty ``nvidia-smi`` call, or an unparseable field is a hard error (nonzero
-  exit, no success CSV).
+  requested UUID, an unexpected/unknown UUID, a duplicate UUID, a nonzero
+  ``nvidia-smi`` exit, an empty/unparseable response or a malformed field is a
+  hard error (nonzero exit, no success CSV) and is NEVER retried.
+* Transient ``nvidia-smi`` timeouts are retried a bounded number of times
+  (``--query-timeout`` default 6 s per call; ``--max-retries`` default 2).
+  Identity/format/rc errors fail immediately; only timeouts enter the retry
+  loop.  A first-sample timeout after retries still fails closed before the
+  output file is opened.
 * A scheduling gap longer than the 1-Hz threshold writes an explicit
   ``INVALID_POWER_GAP`` marker line (skipped by the parser and visible in
   ``rows_skipped``); there is no zero-fill and no interpolation by this tool.
-* Output is written to a temp file and renamed only after a clean finish; an
-  error leaves no half CSV behind.
-* SIGTERM/SIGINT trigger a graceful stop with one final sample line.
+  An exhausted poll timeout and an exhausted final-sample timeout also write
+  such an honest marker and keep the CSV instead of destroying the window.
+* Output is written to a temp file and renamed only after a clean finish; a
+  hard error leaves no half CSV behind.
+* SIGTERM/SIGINT trigger a graceful stop with one final sample attempt.  On
+  shutdown the final sample uses a single attempt with a short timeout (at
+  most 2 s, no retries) so stopping never burns ``max_retries x
+  query_timeout`` seconds; if it still times out, an honest
+  ``INVALID_POWER_GAP`` marker is written and the CSV closes cleanly.
 
 Guest deployment (standalone, stdlib only): this file is self-contained and
 imports no ``betterbench`` package module, so it can be copied as one file
@@ -69,10 +80,16 @@ REQUIRED_NUMERIC = (
     "temperature.gpu", "memory.used",
 )
 GAP_MARKER = "INVALID_POWER_GAP"
+DEFAULT_QUERY_TIMEOUT_S = 6.0
+DEFAULT_MAX_RETRIES = 2
 
 
 class SidecarError(RuntimeError):
     """A hard sidecar failure (no silent zeros, no half success CSV)."""
+
+
+class SidecarTimeout(SidecarError):
+    """A transient nvidia-smi timeout (retried; identity errors are not)."""
 
 
 def _normalize_uuids(values) -> list[str]:
@@ -144,7 +161,7 @@ def _query_rows(nvidia_smi: str, uuids: list[str], timeout_s: float) -> dict[str
     except FileNotFoundError as exc:
         raise SidecarError(f"nvidia-smi not found: {nvidia_smi}") from exc
     except subprocess.TimeoutExpired as exc:
-        raise SidecarError(
+        raise SidecarTimeout(
             f"nvidia-smi timed out after {timeout_s:.1f}s") from exc
     except OSError as exc:
         raise SidecarError(f"cannot run nvidia-smi: {exc}") from exc
@@ -203,14 +220,47 @@ def _sample_row_text(uuid: str, row: dict, wall_iso: str) -> str:
     ])
 
 
+def _query_with_retry(nvidia_smi: str, uuids: list[str], timeout_s: float,
+                      max_retries: int, *, stop=None,
+                      retry_backoff_s: float = 0.05):
+    """Run nvidia-smi with bounded retries for transient timeouts only.
+
+    Identity/format/rc errors (``SidecarError`` but not ``SidecarTimeout``)
+    fail closed immediately without retry.  Timeouts are retried
+    ``max_retries`` times; if every attempt times out, ``SidecarTimeout`` is
+    raised so the caller can record an honest gap marker.
+    """
+    attempts = int(max_retries) + 1
+    for attempt in range(attempts):
+        try:
+            return _query_rows(nvidia_smi, uuids, timeout_s)
+        except SidecarTimeout:
+            if attempt >= attempts - 1:
+                raise
+            if stop is not None and stop.is_set():
+                raise
+            backoff = min(0.5, retry_backoff_s * (2 ** attempt))
+            if stop is not None:
+                stop.wait(backoff)
+            else:
+                time.sleep(backoff)
+    raise SidecarTimeout(f"nvidia-smi timed out after {timeout_s:.1f}s")
+
+
 def run_sidecar(*, uuids=None, targets=None, out, interval: float = 1.0,
                 duration: float | None = None, until_file: str | None = None,
                 nvidia_smi: str | None = None, stop_event=None,
-                timeout_s: float | None = None, wall_clock=None) -> dict:
+                timeout_s: float | None = None, query_timeout: float | None = None,
+                max_retries: int = DEFAULT_MAX_RETRIES,
+                wall_clock=None) -> dict:
     """Sample GPU power at 1 Hz into the headerless 8-column power CSV.
 
     Returns a small summary dict; raises :class:`SidecarError` on any hard
-    failure. The output is atomically renamed only after a clean finish.
+    failure (identity/format/rc errors and first-sample timeout).  A transient
+    timeout while polling is retried and, if still failing, recorded as an
+    explicit ``INVALID_POWER_GAP`` marker (never zero-filled or interpolated)
+    instead of destroying the whole window.  The output is atomically renamed
+    only after a clean finish.
     """
     if uuids:
         wanted = _normalize_uuids(uuids)
@@ -241,20 +291,36 @@ def run_sidecar(*, uuids=None, targets=None, out, interval: float = 1.0,
     exe = nvidia_smi or shutil.which("nvidia-smi")
     if not exe:
         raise SidecarError("nvidia-smi not found in PATH")
-    timeout = (timeout_s if timeout_s is not None
-               else max(2.0, min(10.0, interval_s * 2.0)))
+    chosen_timeout = (query_timeout if query_timeout is not None
+                      else timeout_s if timeout_s is not None
+                      else DEFAULT_QUERY_TIMEOUT_S)
+    try:
+        timeout = float(chosen_timeout)
+    except (TypeError, ValueError) as exc:
+        raise SidecarError(
+            f"invalid --query-timeout: {chosen_timeout!r}") from exc
+    if not (timeout > 0) or timeout != timeout or timeout in (
+            float("inf"), float("-inf")):
+        raise SidecarError(
+            f"--query-timeout must be a positive finite number: {chosen_timeout!r}")
+    if (isinstance(max_retries, bool) or not isinstance(max_retries, int)
+            or max_retries < 0):
+        raise SidecarError(
+            f"--max-retries must be a non-negative integer: {max_retries!r}")
     stop = stop_event if stop_event is not None else threading.Event()
     wall_now = wall_clock if wall_clock is not None else time.time
 
     # First sample and UUID validation happen before creating any output file.
-    start_wall = time.time()
     start_mono = time.monotonic()
-    rows = _query_rows(exe, wanted, timeout)
+    # First-sample timeouts are retried too; if nvidia-smi still cannot answer,
+    # fail closed before any CSV exists (identity cannot be verified).
+    rows = _query_with_retry(exe, wanted, timeout, max_retries, stop=stop)
     last_wall_epoch: float | None = None
     last_emit_mono: float | None = None
     gap_threshold = max(interval_s * 1.5, interval_s + 0.5)
     samples = 0
     gaps = 0
+    failed_queries = 0
     stop_reason = "duration"
     out_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = out_path.with_name(out_path.name + ".tmp")
@@ -264,21 +330,34 @@ def run_sidecar(*, uuids=None, targets=None, out, interval: float = 1.0,
     try:
         handle = tmp_path.open("x", encoding="utf-8")
 
-        def emit(rows_now: dict[str, dict]) -> None:
-            nonlocal last_wall_epoch, last_emit_mono, samples, gaps
+        def _next_wall_epoch() -> float:
+            nonlocal last_wall_epoch
             wall_epoch = float(wall_now())
             if last_wall_epoch is not None and wall_epoch <= last_wall_epoch:
                 wall_epoch = last_wall_epoch + 0.001
             last_wall_epoch = wall_epoch
+            return wall_epoch
+
+        def write_gap(gap_s: float) -> None:
+            """Explicit gap marker covering elapsed sampling time (no rows)."""
+            nonlocal gaps
+            gaps += 1
+            wall_epoch = _next_wall_epoch()
+            handle.write(
+                f"{GAP_MARKER}, {_wall_iso(wall_epoch)}, "
+                f"gap_s={max(0.0, float(gap_s)):.3f}\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+
+        def emit(rows_now: dict[str, dict]) -> None:
+            nonlocal last_emit_mono, samples
             mono_s = time.monotonic()
             if last_emit_mono is not None:
                 delta = mono_s - last_emit_mono
                 if delta > gap_threshold:
-                    gaps += 1
-                    handle.write(
-                        f"{GAP_MARKER}, {_wall_iso(wall_epoch)}, "
-                        f"gap_s={delta:.3f}\n")
+                    write_gap(delta)
             last_emit_mono = mono_s
+            wall_epoch = _next_wall_epoch()
             wall_iso = _wall_iso(wall_epoch)
             for uuid in wanted:
                 handle.write(_sample_row_text(
@@ -286,6 +365,15 @@ def run_sidecar(*, uuids=None, targets=None, out, interval: float = 1.0,
             handle.flush()
             os.fsync(handle.fileno())
             samples += 1
+
+        def mark_query_gap() -> None:
+            """Record a failed query tick as an honest gap without aborting."""
+            nonlocal last_emit_mono
+            mono_s = time.monotonic()
+            delta = (mono_s - last_emit_mono
+                     if last_emit_mono is not None else interval_s)
+            write_gap(delta)
+            last_emit_mono = mono_s
 
         emit(rows)
         next_tick = start_mono + interval_s
@@ -308,13 +396,33 @@ def run_sidecar(*, uuids=None, targets=None, out, interval: float = 1.0,
                 stop_reason = "until-file"
                 break
             if time.monotonic() >= next_tick:
-                rows = _query_rows(exe, wanted, timeout)
-                emit(rows)
+                try:
+                    rows = _query_with_retry(
+                        exe, wanted, timeout, max_retries, stop=stop)
+                except SidecarTimeout:
+                    # Transient timeout after bounded retries: honest gap
+                    # marker, keep sampling; never lose the whole CSV.
+                    mark_query_gap()
+                    failed_queries += 1
+                else:
+                    emit(rows)
                 while next_tick <= time.monotonic():
                     next_tick += interval_s
-        # Graceful stop: always write one final line (unique wall timestamp).
-        rows = _query_rows(exe, wanted, timeout)
-        emit(rows)
+        # Graceful stop: one final sample line.  During signal shutdown use a
+        # single attempt with a short timeout (<=2 s, no retries) so stop does
+        # not burn max_retries x query_timeout; a final timeout is recorded as
+        # an honest gap marker and the CSV still closes cleanly.
+        shutting_down = stop.is_set() or stop_reason == "signal"
+        final_timeout = (min(timeout, 2.0) if shutting_down else timeout)
+        final_retries = 0 if shutting_down else max_retries
+        try:
+            rows = _query_with_retry(
+                exe, wanted, final_timeout, final_retries, stop=stop)
+        except SidecarTimeout:
+            mark_query_gap()
+            failed_queries += 1
+        else:
+            emit(rows)
         handle.flush()
         os.fsync(handle.fileno())
         handle.close()
@@ -338,8 +446,11 @@ def run_sidecar(*, uuids=None, targets=None, out, interval: float = 1.0,
         "samples": samples,
         "rows": samples * len(wanted),
         "gaps": gaps,
+        "failed_queries": failed_queries,
+        "query_timeout_s": timeout,
+        "max_retries": max_retries,
         "interval_s": interval_s,
-        "duration_s": round(time.time() - start_wall, 6),
+        "duration_s": round(time.monotonic() - start_mono, 6),
         "stop_reason": stop_reason,
         "format": "headerless-8-column-nvidia-smi",
     }
@@ -364,6 +475,15 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="stop cleanly when this file exists")
     p.add_argument("--nvidia-smi", default=None,
                    help="override nvidia-smi executable (default: PATH)")
+    p.add_argument("--query-timeout", type=float, default=None,
+                   metavar="SEC",
+                   help="per-call nvidia-smi timeout in seconds "
+                        f"(default {DEFAULT_QUERY_TIMEOUT_S:g})")
+    p.add_argument("--max-retries", type=int, default=DEFAULT_MAX_RETRIES,
+                   metavar="N",
+                   help="retry a transient nvidia-smi timeout N times before "
+                        f"recording an INVALID_POWER_GAP (default "
+                        f"{DEFAULT_MAX_RETRIES})")
     return p
 
 
@@ -382,7 +502,8 @@ def main(argv=None) -> int:
             uuids=args.uuids, targets=args.targets, out=args.out,
             interval=args.interval, duration=args.duration,
             until_file=args.until_file, nvidia_smi=args.nvidia_smi,
-            stop_event=stop)
+            stop_event=stop, query_timeout=args.query_timeout,
+            max_retries=args.max_retries)
     except SidecarError as exc:
         print(f"power-sidecar: {exc}", file=sys.stderr)
         return 2
@@ -391,7 +512,8 @@ def main(argv=None) -> int:
         signal.signal(signal.SIGINT, old_int)
     print(f"power-sidecar: wrote {summary['out']} "
           f"({summary['samples']} samples, {len(summary['uuids'])} UUIDs, "
-          f"gaps={summary['gaps']}, stop={summary['stop_reason']})")
+          f"gaps={summary['gaps']}, failed_queries={summary.get('failed_queries', 0)}, "
+          f"stop={summary['stop_reason']})")
     return 0
 
 
