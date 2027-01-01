@@ -105,3 +105,40 @@ Both fixes are in the working tree and covered by targeted tests.
   attempts remain in the evidence folder as honest records.
 - Cleanup: isolated Ada bench server on `18088` stopped, SSH tunnel removed,
   HP Qwen4 production active on `8088` with `--max-running 1` (restored).
+
+## 6. Architect hardening follow-up (2027-01-01, code/tests only — no new live run)
+
+The live power failure (`nvidia-smi timed out after 2.0s` / `4.0s`, guest
+contention) exposed a hard 2 s timeout with no retry and whole-window abort.
+Implemented in the working tree:
+
+- `power_sidecar.py`: default query timeout **6 s** (`--query-timeout`),
+  bounded transient-timeout retries (`--max-retries`, default 2); UUID/format/
+  rc errors remain strict fail-closed and are never retried; exhausted
+  polling/final timeouts emit an explicit `INVALID_POWER_GAP` marker with
+  `gap_s=` and keep the CSV (no zero fill, no interpolation).
+- `power.py`: integrals run only over measured sub-intervals outside gap
+  markers; multi-GPU coverage uses the worst GPU; fully gapped windows give
+  null energy with reason and coverage 0.
+- Clock domains: recorder events remain `monotonic_ns:seam` (relative), server
+  telemetry uses `monotonic_ns:absolute`; missing `wall_origin_monotonic_s`
+  no longer falls back to a monotonic/epoch mix. New
+  `betterbench power-attach RUN_JSON --power-log CSV` post-processes a saved
+  document with a finished CSV, recomputes fairness and re-renders HTML/MD
+  from one normalized model; `report-aligned`-style ad-hoc scripts are no
+  longer needed.
+- Live-evidence render defects fixed in code: model/endpoint/corpus hash now
+  resolve from `env`/`run`/provenance sidecar (previous saved reports showed
+  `Modell: not supplied`, endpoint `?`, false corpus-hash warning even though
+  `report.provenance.json` existed); per-C table duplicate `C1`/`1` and
+  "scaling entry missing" fixed; null rates/energy render with reasons;
+  unverified useful rate at an observed C level is null+reason instead of
+  `0.0000`.
+
+Targeted tests: 22 + 228 + 74 passed (see `docs/CONTRACT-STATUS.md`).
+Not re-proven: live power CSV overlap after the clock fix (no new hardware
+run), live repeated `nvidia-smi` under contention, and human visual re-sight
+after the report change. The saved live reports in this folder were not
+mutated by this pass; the orchestrator can re-render them via
+`betterbench power-attach docs/evidence/live-qwen4-ada-20270101/report-final.json --power-log <csv>`
+once a matching CSV is available.

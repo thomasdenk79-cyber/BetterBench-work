@@ -48,3 +48,84 @@ power or quality verification has been run.
 - All B4/OC screenshots and report numbers are synthetic fixture data.
 - Playwright is unavailable in `.venv`; Edge/CDP fallback was used. Human/vision re-sight pending.
 - Real rotation under load, CLI SIGINT against an engine, and live power/VRAM remain owner-gated.
+
+## Architect hardening pass (2027-01-01, working tree on top of 06b9a81)
+
+Scope: P0/P1 fixes from the live-evidence over-review (no runner redesign, no
+production/engine changes, no live hardware starts). Additive internal fields
+only (`useful_rate_c_reason`, `decode_rate_c_reason`,
+`productive_output_tokens_per_s_reason`, `compaction_summary_tokens_per_s_reason`,
+`prefill_tokens_per_s_reason`, `run.wall_offset_reason`); CONTRACT-INTERFACE
+field names remain unchanged.
+
+- **Power sidecar hardening** (`power_sidecar.py:run_sidecar`,
+  `_query_with_retry`, `SidecarTimeout`; `cli.py:cmd_power_sidecar`):
+  default per-call timeout 6 s (`--query-timeout`), bounded timeout retry
+  (`--max-retries`, default 2). Identity/format/rc errors still fail closed
+  immediately (never retried) and first-sample timeout still fails before any
+  CSV exists. Exhausted polling/final timeouts write a real
+  `INVALID_POWER_GAP, <UTC-Z>, gap_s=<s>` marker and keep the CSV instead of
+  destroying the whole window; no zero-fill and no interpolation.
+- **Power integration** (`power.py:energy_windows`, `_gap_intervals`,
+  `_covered_segments`, `_integrate_segments`): energy is integrated only over
+  measured sub-intervals outside `INVALID_POWER_GAP` (no trapezoid bridging a
+  gap); multi-GPU coverage is the worst GPU (min), not the best (max); a window
+  fully inside a gap is `energy_j=null` with reason and coverage 0.
+- **Clock-domain discipline** (`trajectory.py:_Recorder.telemetry_clock_id`,
+  `cli.py:_cmd_smart_trajectory`, `cmd_smart_run`): recorder events stay
+  `monotonic_ns:seam` (relative); server telemetry providers now use
+  `monotonic_ns:absolute` (absolute). Removed the silent
+  `started_wall - time.monotonic()` fallback for missing
+  `run.wall_origin_monotonic_s`; missing offset yields
+  `wall_offset_s=null` + `run.wall_offset_reason` and null stage windows with
+  a reason. Smart-run non-trajectory captures wall+monotonic at one instant.
+- **New `betterbench power-attach RUN_JSON --power-log CSV [--out] [--no-html]`**
+  (`cli.py:cmd_power_attach`, `_saved_power_groups`): repeatable post-run
+  path that reuses the document's own epoch windows, attaches the CSV, returns
+  honest `no power samples overlap window` / invalid-window reasons, recomputes
+  fairness, preserves specific usefulness reasons via
+  `trajectory._honest_useful_rates`, updates the provenance `power_log_path`,
+  and re-renders HTML+MD from the same normalized model. It never invents a
+  wall offset. The run-dir trajectory path still re-attaches power idempotently
+  inside `_write_default_run` (same source groups; no second measurement).
+- **Report / normalized-model fixes** (`report.py:effective_env`,
+  `provenance_warnings`; `html_report.py:render_sections/render_html`;
+  `b4_report.py:load_provenance`, `build_run_b4`, `_trajectory_model`,
+  `_fairness_core_rows`): model/endpoint/corpus hash/revision now resolve from
+  `env` → `run` → provenance sidecar (fixes live reports showing
+  `Modell: not supplied`, endpoint `?` and false "corpus hash missing" while a
+  `report.provenance.json` existed); `load_provenance` finds
+  `<stem>.provenance.json`/`<name>.provenance.json`; per-C table no longer
+  duplicates `C1` and `1` or reports "scaling_by_concurrency entry missing";
+  every null rate/energy row carries its reason in HTML and Markdown.
+- **Usefulness honesty** (`fairness.py:fairness_summary`,
+  `trajectory.py:_honest_useful_rates`): observed concurrency level with zero
+  verified useful turns now has `useful_rate_c=null` + reason instead of
+  `0.0000`; rate null reasons are explicit and `_honest_useful_rates` no
+  longer overwrites a more specific reason or claims "source absent" when
+  `quality_verified` was explicitly false/unknown.
+
+### Targeted test evidence (2027-01-01)
+
+- `.venv/bin/python -m pytest -q tests/test_power_sidecar.py tests/test_power_clock_hardening.py` → **22 passed**
+- `.venv/bin/python -m pytest -q tests/test_b4_report.py tests/test_report_render.py tests/test_peer_run_evidence.py tests/test_trajectory_acceptance.py tests/test_owner_contract_gaps.py tests/test_fairness_metrics.py tests/test_server_kv.py tests/test_power_energy.py tests/test_abba_extend.py tests/test_config_gate_paths.py tests/test_gallery.py tests/test_storage_contract.py` → **228 passed**
+- `.venv/bin/python -m pytest -q tests/test_smart_run_e2e.py tests/test_smart_schema.py tests/test_peer_load.py tests/test_ab_sign.py tests/test_b1_command_warm_cold.py tests/test_g2_window.py tests/test_resolve_out.py` → **74 passed**
+- New regression tests: transient timeout retry + gap marker + final-sample
+  timeout retention + identity-no-retry + CLI knobs (`test_power_sidecar.py`);
+  gap non-interpolation, worst-GPU coverage, clock-domain distinctness,
+  missing-offset refusal, `power-attach` end-to-end / out-of-window /
+  missing-offset, out-sidecar provenance loading, per-C dedup, null-with-reason,
+  scaling useful-rate null (`test_power_clock_hardening.py`).
+
+### Remaining limits after hardening
+
+- No live GPU/engine run was started (owner-gated); live `power-attach` on the
+  stored Ada evidence is not performed here, and the earlier misaligned
+  `report-c1.json`/`report.json` attempts remain as labelled historical
+  evidence until the orchestrator reruns `power-attach` with the correct CSV.
+- `nvidia-smi` timeout under real guest contention is mitigated by retries and
+  honest gaps but not proven live; a single gap makes
+  `energy_per_useful_task_j` null per coverage ≥ 0.999999.
+- Report `host`/`sampling`/`corpus version` remain legacy-envelope unknowns for
+  smart-run documents; human/vision re-sight of the new report rendering is
+  still pending.
