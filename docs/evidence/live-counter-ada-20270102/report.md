@@ -47,6 +47,15 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | C1 | 14/14 | 9 | 0.4072 | 22.100 | 166.28 | observed |
 
+### E2E und FT2T Latenz (ms, Client, p50/p95 nearest-rank)
+
+| Scope | Kategorie/Level | n | E2E p50 | E2E p95 | FT2T p50 | FT2T p95 | Reason |
+|---|---|---:|---:|---:|---:|---:|---|
+| trajectory | all (productive) | 12 | 858.5 | 1,387.6 | 110.5 | 718.2 | — |
+| trajectory | conv | 4 | 771.9 | 1,207.4 | 97.2 | 158.1 | — |
+| trajectory | prose | 4 | 1,082.0 | 1,387.6 | 220.3 | 718.2 | — |
+| trajectory | struct | 4 | 830.4 | 866.8 | 124.4 | 143.3 | — |
+
 | Messgegenstand | Wert |
 |---|---|
 | Modell | qwen4-ada-bench |
@@ -55,7 +64,20 @@
 | Engine | binary_path=/srv/llm-tools/basalt-qwen4-ada/bin/basalt · binary_version=v0.10.0 (728e697488-dirty) · build_commit=728e697488 · SHA d087ee01b82e7401c2395cd1df32add66d5318daa4a641138d519d1e9958a4af |
 | Getestete PR-Patches | not supplied |
 | Methode | smart-run/1 (wachsende Kontexte, Engine-Timings) |
-| Host / Zeit | p16-ubuntu2604 · 2027-01-02T02:33:06Z |
+| Host / Zeit | p16-ubuntu2604 · 2027-01-02T03:33:38+01:00 |
+| Provider | not supplied (provider not supplied (--provider or --note provider missing)) |
+| Modellname | qwen4-ada-bench |
+| BetterBench-Version | 26.12.3.0 @ not supplied |
+| Server-PC: Host / CPU | p16-ubuntu2604 · 13th Gen Intel(R) Core(TM) i9-13950HX · 16 logical |
+| Server-PC: GPU / Wattlimit | NVIDIA RTX PRO 6000 Blackwell Workstation Edition / Wattlimit 450 W / draw 62.44 W (snapshot) / VRAM 89,642/97,887 MiB · NVIDIA RTX 3500 Ada Generation Laptop GPU / Wattlimit not supplied / draw 7.47 W (snapshot) / VRAM 11,784/12,282 MiB |
+| Server-PC: Load (Snapshot 1m/5m/15m) | loadavg_1m=3.58 · loadavg_5m=2.20 · loadavg_15m=1.60 |
+| Client-PC: CPU | not supplied · not supplied logical |
+| Client-PC: GPU / Wattlimit | NVIDIA RTX PRO 4000 Blackwell Generation Laptop GPU (Wattlimit not supplied: power_limit_w unavailable from client system sampler) |
+| Client-PC: Avg Load 1m / CPU % | 9.46 · 25.4 % |
+| Client-PC: Swap belegt (mean/min/max/delta) | 20.77 GiB (min 20.75 / max 20.78 / delta 0.03 GiB) |
+| Engine: Worker Pools / Parameter | pool_workers=8 · max_running=1 · max_queue=2 · kv=int8 · spec_flags=--spec 8 · ple_io=ram |
+| Engine: Flags / KV-Caps / Row-Cache | --engine-bin /srv/llm-tools/basalt-qwen4-ada/bin/basalt --model /srv/llm-models/qwen4-ple-ab/Swift-Qwen4-35B-A3B-Basalt/Swift-Qwen4-35B-A3B-NVFP4.basalt --alias qwen4-ada-bench --host 0.0.0.0 --port 18088 --gpu 1 --kv int8 --kv-pool auto --max-context 1048576 --max-running 1 --max-queue 2 --expert-cache auto --ple-io ram --spec 8 --pool-workers 8 --prompt-cache 2 --conversation-cache-slots 2 --conversation-cache-mib 2048 --conversation-cache-dir /home/z000g9hu/.cache/basalt/qwen4-ada-bench/conversations --vram-reserve-mib 0 · KV-Caps={\"kv_pool\":\"auto\",\"max_context\":\"1048576\",\"prompt_cache\":\"2\",\"conversation_cache_mib\":\"2048\"} · row_cache=not supplied · cuda_graphs=not supplied |
+| Swapping (Client / Server) | client swap mean=20.77 GiB (min 20.75 / max 20.78 / delta 0.03 GiB) (delta>0 = active growth during run) · server requests_swapped=not supplied (server telemetry exposes no requests_swapped) |
 **Recommendation (single report):** Measure energy before an optimization decision; the throughput/useful-work evidence is recorded below.
 
 **Evidence:**
@@ -336,7 +358,7 @@ Keine Watt-Zeitreihe (not supplied).
 
 ### Pflichtfelder je Lauf
 
-*Quelle: results machine.server/server_adapter. Fehlende Metadaten bleiben `not supplied`.*
+*Quelle: provenance.json.server. Fehlende Metadaten bleiben `not supplied`.*
 
 | Feld | Wert |
 |---|---|
@@ -363,7 +385,7 @@ Keine Watt-Zeitreihe (not supplied).
 
 | Field | Value |
 |---|---|
-| Date/window (UTC/local) | not supplied · sampler 2027-01-02T03:33:16+0100 · 22.2 s |
+| Date/window (UTC/local) | 2027-01-02T03:33:38+01:00 · sampler 2027-01-02T03:33:16+0100 · 22.2 s |
 | Host (client local) | not supplied · not supplied |
 | Kernel (client local) | not supplied · not supplied |
 | Scheduler (client hint) | not supplied |

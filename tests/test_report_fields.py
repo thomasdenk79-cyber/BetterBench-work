@@ -153,3 +153,40 @@ def test_server_pc_and_swap_delta_and_gpu_fallback_without_machine():
                        "ClientGPU", "delta 1.00 GiB",
                        "active growth during run"):
             assert needle in text, needle
+
+
+def test_trajectory_e2e_ft2t_and_provenance_version():
+    doc = {
+        "schema": "smart-run/1",
+        "run": {"model": "m", "endpoint": "http://x/v1"},
+        "measurements": [
+            {"category": "prose", "kind": "productive", "status": "ok",
+             "wall_ms": 100.0, "decode_wall_ms": 80.0},
+            {"category": "prose", "kind": "productive", "status": "ok",
+             "wall_ms": 200.0, "decode_wall_ms": 160.0},
+            {"category": "struct", "kind": "productive", "status": "ok",
+             "wall_ms": 300.0, "decode_wall_ms": 240.0},
+            {"category": "compaction", "kind": "compaction", "status": "ok",
+             "wall_ms": 9000.0, "decode_wall_ms": 8800.0},
+            {"category": "conv", "kind": "productive", "status": "error",
+             "wall_ms": 50.0, "decode_wall_ms": None},
+        ],
+    }
+    prov = {"betterbench_version": "26.12.3.0", "git_commit": "abc123"}
+    model = b4_report.build_run_b4(doc, provenance=prov)
+    ov = model["overview"]
+    assert ov["betterbench_version"] == "26.12.3.0"
+    assert ov["betterbench_revision"] == "abc123"
+    traj = ov["latency"]["trajectory"]
+    assert "compaction" not in traj and "conv" not in traj
+    assert traj["all"]["n"] == 3
+    assert traj["all"]["e2e"]["p50_ms"] == 200.0
+    assert traj["all"]["ft2t"]["p50_ms"] == 160.0
+    assert traj["prose"]["n"] == 2
+    md = b4_report.render_run_overview_md(model)
+    html = b4_report.render_run_overview_html(model)
+    for text in (md, html):
+        for needle in ("trajectory", "all (productive)", "struct", "prose",
+                       "200.0", "160.0", "26.12.3.0", "abc123"):
+            assert needle in text, needle
+        assert "9000.0" not in text  # compaction excluded from traffic latency

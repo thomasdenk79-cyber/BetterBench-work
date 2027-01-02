@@ -1186,6 +1186,36 @@ def _latency_model(results: dict) -> dict:
         conc[str(row["level"])] = {
             "ok": row.get("ok"), "requests": row.get("requests"),
             "e2e": e2e, "ft2t": ft2t, "reason": reason}
+    traj: dict[str, dict] = {}
+    meas = results.get("measurements")
+    if isinstance(meas, list) and meas:
+        valid = [m for m in meas if isinstance(m, dict)
+                 and m.get("status") == "ok"
+                 and not m.get("excluded_from_aggregates")
+                 and m.get("kind") != "compaction"]
+        by_cat: dict[str, list[dict]] = {}
+        for m in valid:
+            cat = m.get("category")
+            by_cat.setdefault(str(cat) if cat else "unknown", []).append(m)
+
+        def traj_entry(items: list[dict]) -> dict:
+            if not items:
+                return {"n": 0, "e2e": _stat_summary([]),
+                        "ft2t": _stat_summary([]),
+                        "reason": "no non-compaction trajectory measurements"}
+            e2e = _stat_summary([m.get("wall_ms") for m in items])
+            ft2t = _stat_summary([m.get("decode_wall_ms") for m in items])
+            return {
+                "n": len(items), "e2e": e2e, "ft2t": ft2t,
+                "reason": (None if e2e["n"] or ft2t["n"] else
+                           "wall_ms/decode_wall_ms not recorded in "
+                           "trajectory measurements"),
+            }
+
+        if valid:
+            traj["all"] = traj_entry(valid)
+        for cat in sorted(by_cat):
+            traj[cat] = traj_entry(by_cat[cat])
     return {
         "definitions": {
             "e2e": "wall_ms: client request start to stream end",
@@ -1193,6 +1223,7 @@ def _latency_model(results: dict) -> dict:
         },
         "single_stream": single,
         "concurrency": conc,
+        "trajectory": traj,
     }
 
 
@@ -1571,13 +1602,16 @@ def build_run_b4(results: dict, provenance: dict | None = None) -> dict:
                 or (notes.get("provider") if isinstance(notes, dict) else None)
                 or run_block.get("provider")
                 or results.get("provider"))
+    prov_dict = prov if isinstance(prov, dict) else {}
     bb_ver = (results.get("betterbench_version")
               or (((results.get("machine") or {}).get("tools") or {})
                   .get("betterbench") or {}).get("version")
+              or prov_dict.get("betterbench_version")
               or MISSING)
     bb_rev = (env.get("revision")
               or (((results.get("machine") or {}).get("tools") or {})
                   .get("betterbench") or {}).get("revision")
+              or prov_dict.get("git_commit")
               or MISSING)
     tele_latest = telemetry.get("latest_sample") if isinstance(
         telemetry.get("latest_sample"), dict) else {}
@@ -2549,6 +2583,20 @@ def _latency_table_rows(ov: dict) -> list[dict]:
             "reason": entry.get("reason") or e2e.get("reason")
                       or ft2t.get("reason"),
         })
+    for key, entry in (lat.get("trajectory") or {}).items():
+        if not isinstance(entry, dict):
+            continue
+        e2e = entry.get("e2e") or {}
+        ft2t = entry.get("ft2t") or {}
+        rows.append({
+            "scope": "trajectory",
+            "key": "all (productive)" if key == "all" else str(key),
+            "n": entry.get("n") or e2e.get("n") or ft2t.get("n"),
+            "e2e_p50": e2e.get("p50_ms"), "e2e_p95": e2e.get("p95_ms"),
+            "ft2t_p50": ft2t.get("p50_ms"), "ft2t_p95": ft2t.get("p95_ms"),
+            "reason": entry.get("reason") or e2e.get("reason")
+                      or ft2t.get("reason"),
+        })
     return rows
 
 
@@ -2671,7 +2719,7 @@ def render_run_overview_html(model: dict) -> str:
             f"<td class=\"num\">{_esc(_fmt_num(r.get('e2e_p95'), 1))}</td>"
             f"<td class=\"num\">{_esc(_fmt_num(r.get('ft2t_p50'), 1))}</td>"
             f"<td class=\"num\">{_esc(_fmt_num(r.get('ft2t_p95'), 1))}</td>"
-            f"<td>{_esc(_clean(r.get('reason')))}</td></tr>"
+            f"<td>{_esc(_clean(r.get('reason')) if r.get('reason') else '—')}</td></tr>"
             for r in latency_rows)
         latency_html = (
             '<div class="tscroll"><table><caption>E2E und FT2T Latenz '
@@ -2801,7 +2849,7 @@ def render_run_overview_md(model: dict) -> str:
                 f"{_fmt_num(r.get('e2e_p95'), 1)} | "
                 f"{_fmt_num(r.get('ft2t_p50'), 1)} | "
                 f"{_fmt_num(r.get('ft2t_p95'), 1)} | "
-                f"{_clean(r.get('reason'))} |")
+                f"{_clean(r.get('reason')) if r.get('reason') else '—'} |")
     out += ["", "| Messgegenstand | Wert |", "|---|---|",
             f"| Modell | {ov.get('model', MISSING)} |",
             f"| GPU | {ov.get('gpu', MISSING)} |",
