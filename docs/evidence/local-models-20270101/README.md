@@ -118,3 +118,20 @@ compatibility; no replacement value was invented"*.
 Still a tiny 2-prompt C1 smoke run (`server_meta` missing reason recorded; no
 `--trajectory`); it proves the compatibility flag and that iceman-free becomes
 benchable with a reasoning-sized token budget, not a publishable benchmark.
+
+## 7. Siemens provider model-tier check (2027-01-02)
+
+Direct `https://api.siemens.com/llm/v1/models` lists many models, but the
+provider account is not entitled to all of them. Live tiny probe results:
+
+- `deepseek-v4.1-flash` -> HTTP 200 (benchable; tiny run above).
+- `nemotron-nano-3-30b`, `glm-5.4`, `kimi-k3`, `mistral-large-4` -> HTTP 402
+  `gold_only` (`requires the gold tier or higher`); not benchable with this
+  account. A tiny BetterBench run against `nemotron-nano-3-30b` recorded the
+  honest HTTP 402 errors in
+  `runs/siemens-nemotron-nano-3-30b/results.json` (no metrics fabricated).
+
+The gateway free routes (`beam-free`, `iceman-free`, `muse-glimmer-1.5-30b`,
+`local-failover`, `deepseek-v4.1-flash`) remain usable as documented above.
+OpenRouter/Nemotron free quota was not routed through this gateway in this
+pass; no result is claimed for it.
