@@ -5,6 +5,7 @@ Each test here pins one shape of stream that a real server produces.
 from __future__ import annotations
 
 import statistics
+import time
 
 import pytest
 
@@ -143,15 +144,41 @@ def test_delivery_fusion_threshold_is_pinned_and_separates_burst_from_real_sub_m
 
 
 def test_sub_ms_stream_updates_are_retained_with_native_itl(server):
+    """Sub-ms updates stay native ITL — deterministic, not scheduling luck.
+
+    Flake root cause: the mock server paces chunks 0.4 ms apart, but a
+    scheduler hiccup can collapse two update timestamps below
+    DELIVERY_FUSION_GAP_MS (0.1 ms); ``_finalize`` then fuses deliveries, and
+    ``classify_chunking(30, <=27)`` flips to "batched" (observed once in the
+    full suite). The injected clock keeps every consecutive update at least
+    0.2 ms apart — still sub-ms, still the measured native gap — so the
+    contract (no fusion, no legacy 1 ms grouping, ITL == raw gaps) is
+    asserted deterministically instead of hoping the host keeps up.
+    """
+    from betterbench.client import DELIVERY_FUSION_GAP_MS
     base = server(ttft_ms=5.0, itl_ms=0.4, tokens=30)
-    r = _run(base, max_tokens=30)
+    floor_ns = int(DELIVERY_FUSION_GAP_MS * 2 * 1e6)   # 0.2 ms, above fusion
+    last_ns = [0]
+
+    def paced_clock() -> int:
+        now = time.perf_counter_ns()
+        stamped = max(now, last_ns[0] + floor_ns)
+        last_ns[0] = stamped
+        return stamped
+
+    r = stream_chat_sync(base, "mock", MSGS, max_tokens=30, temperature=0.0,
+                         clock=paced_clock)
+    assert r.ok, r.error
     assert r.n_chunks == 30
     assert len(r.update_gaps_ms) == 29
     assert r.raw_delivery_gaps_ms == r.update_gaps_ms
     assert r.update_count == 30
+    # Every measured gap survives the fusion threshold: n_deliveries ==
+    # n_chunks == 30, so classification is per_token by construction.
+    assert min(r.update_gaps_ms) >= DELIVERY_FUSION_GAP_MS
     assert r.chunking == "per_token"
     assert r.decode_tps is not None
-    assert len(r.itl_ms) == 29
+    assert r.itl_ms == r.update_gaps_ms        # gap *is* the ITL, unscaled
     assert statistics.median(r.itl_ms) > 0.2
 
 

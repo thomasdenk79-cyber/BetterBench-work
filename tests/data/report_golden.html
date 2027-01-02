@@ -89,9 +89,10 @@
   .charts > figure.pair:last-child { grid-column:auto; }
   @supports (grid-template-rows: subgrid) {
     .charts { row-gap:0; }
-    .charts > figure { display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:subgrid; grid-row:span 4;
+    .charts > figure { display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:subgrid; grid-row:span 5;
                        gap:0; margin-bottom:14px; }
     .charts > figure > .chartbox { margin-top:0; align-self:start; }
+    .charts > figure > .chart-data { align-self:start; }
     .charts > figure > .note { align-self:end; }
   }
   @media (max-width: 880px) { .charts { grid-template-columns:minmax(0,1fr); } }
@@ -114,6 +115,15 @@
   .chartbox svg { display:block; overflow:visible; }
   .note { font-size:12px; color:var(--muted); margin:12px 0 0; line-height:1.5; }
   .note:empty { margin:0; }
+  .chart-data { background:transparent; border:0; border-radius:0; box-shadow:none;
+                padding:0; margin:8px 0 0; }
+  .chart-data > summary { padding:8px 0; font-size:12.5px; }
+  .chart-text { font-size:12px; color:var(--ink-2); margin:6px 0 0; line-height:1.45; }
+  .gif-motion-control { display:inline-flex; align-items:center; justify-content:center;
+                        min-width:32px; min-height:32px; margin:4px 0; padding:4px 10px;
+                        color:var(--ink); background:var(--surface-2); border:1px solid var(--border);
+                        border-radius:8px; font:600 12px/1 var(--sans); cursor:pointer; }
+  .gif-motion-control:focus-visible { outline:2px solid var(--s2); outline-offset:2px; }
 
   text { font-family:var(--mono); }
   .tick { font-size:11px; fill:var(--muted); font-variant-numeric:tabular-nums; }
@@ -270,7 +280,6 @@
   .b4-motion-note { display:none; }
   @media (prefers-reduced-motion: reduce) {
     * { transition:none !important; }
-    .b4-gif { display:none; }
     .b4-motion-note { display:block; }
   }
 </style>
@@ -283,7 +292,7 @@
           <svg viewBox="0 0 32 24" aria-hidden="true"><path d="M0 21 4 11H10L6 21ZM9 21 15 6H21L15 21ZM18 21 26 1H32L24 21Z"/></svg>
           BetterBench <small>v26.12.3.0</small>
         </div>
-        <div class="origin"><span>Run from · fixture-host</span><span class="file-size">Dateigröße: 61,688 B</span><span class="date">01 Jan 2025 · 00:00</span></div>
+        <div class="origin"><span>Run from · fixture-host</span><span class="file-size">Dateigröße: 66,756 B</span><span class="date">01 Jan 2025 · 00:00</span></div>
         <button hidden id="theme" type="button" aria-label="Switch to light mode">
           <svg aria-hidden="true" viewBox="0 0 24 24">
             <g class="sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></g>
@@ -346,6 +355,14 @@
     </figcaption>
     <div class="legend"><span><span class="swatch" style="background:var(--s1)"></span>Median</span><span><svg class="key-range" viewBox="0 0 22 10" width="22" height="10" aria-hidden="true"><line x1="2" x2="20" y1="5" y2="5"/><circle cx="3" cy="5" r="2"/><circle cx="9" cy="5" r="2"/><circle cx="12" cy="5" r="2"/><circle cx="19" cy="5" r="2"/></svg>Individual passes</span></div>
     <div class="chartbox" id="cb-decode"></div>
+    <details class="chart-data"><summary>Daten & kurze Beschreibung: Decode throughput by category</summary><div class="tscroll">      <table>
+        <caption>Decode-Daten je Kategorie</caption>
+        <thead><tr><th>Kategorie</th><th>Median tok/s</th><th>IQR</th><th>Einzelpasses</th></tr></thead>
+        <tbody>
+<tr><td>prose</td><td>100.0</td><td>0.0</td><td>100.0</td></tr>
+<tr><td>code</td><td>100.0</td><td>0.0</td><td>100.0</td></tr>
+        </tbody>
+      </table></div><p class="chart-text">Median single-stream token rate. The dashed line marks the weighted score.</p></details>
     <p class="note"></p>
   </figure>
   <figure>
@@ -355,6 +372,14 @@
     </figcaption>
     <div class="legend"><span><span class="swatch" style="background:var(--s1)"></span>Median gap</span><span><span class="swatch" style="background:var(--s2)"></span>99th percentile</span></div>
     <div class="chartbox" id="cb-itl"></div>
+    <details class="chart-data"><summary>Daten & kurze Beschreibung: Stream-update gap by category</summary><div class="tscroll">      <table>
+        <caption>Stream-Update-Daten je Kategorie</caption>
+        <thead><tr><th>Kategorie</th><th>Update p50 (ms)</th><th>Update p99 (ms)</th></tr></thead>
+        <tbody>
+<tr><td>prose</td><td>20.0</td><td>20.0</td></tr>
+<tr><td>code</td><td>20.0</td><td>20.0</td></tr>
+        </tbody>
+      </table></div><p class="chart-text">Time between batches of tokens. Lower values mean shorter pauses. Batch sizes can vary across servers.</p></details>
     <p class="note"></p>
   </figure>
   <figure>
@@ -364,6 +389,15 @@
     </figcaption>
     <div class="legend"><span><span class="key-line" style="background:var(--s1)"></span>Total</span><span><span class="key-line" style="background:var(--s2)"></span>Per request</span><span><span class="swatch" style="background:var(--s2-wash)"></span>Request range</span></div>
     <div class="chartbox" id="cb-conc"></div>
+    <details class="chart-data"><summary>Daten & kurze Beschreibung: Aggregate throughput under concurrency</summary><div class="tscroll">      <table>
+        <caption>Concurrency-Daten</caption>
+        <thead><tr><th>Level</th><th>Aggregate tok/s</th><th>Pro Request tok/s</th><th>ok/req</th></tr></thead>
+        <tbody>
+<tr><td>1</td><td>120.5</td><td>120.5</td><td>5/5</td></tr>
+<tr><td>4</td><td>410.2</td><td>102.5</td><td>4/4</td></tr>
+<tr><td>8</td><td>733.9</td><td>91.7</td><td>7/8</td></tr>
+        </tbody>
+      </table></div><p class="chart-text">Total token rate and median rate per request as simultaneous requests increase.</p></details>
     <p class="note"></p>
   </figure>
   <figure>
@@ -373,6 +407,15 @@
     </figcaption>
     <div class="legend"><span><span class="key-line" style="background:var(--s1)"></span>Median</span><span><span class="key-line" style="background:var(--s2)"></span>99th percentile</span></div>
     <div class="chartbox" id="cb-ttft"></div>
+    <details class="chart-data"><summary>Daten & kurze Beschreibung: Time to first token under concurrency</summary><div class="tscroll">      <table>
+        <caption>TTFT-Daten je Concurrency-Level</caption>
+        <thead><tr><th>Level</th><th>Median ms</th><th>99. Percent ms</th></tr></thead>
+        <tbody>
+<tr><td>1</td><td>40.0</td><td>41.0</td></tr>
+<tr><td>4</td><td>120.0</td><td>122.0</td></tr>
+<tr><td>8</td><td>310.0</td><td>323.7</td></tr>
+        </tbody>
+      </table></div><p class="chart-text">Typical and long waits for the first token. With few requests, p99 can reflect a single delay.</p></details>
     <p class="note"></p>
   </figure>
   <figure class="wide">
@@ -382,6 +425,15 @@
     </figcaption>
     <div class="legend"><span><span class="key-line" style="background:var(--s1)"></span>median</span><span><span class="swatch" style="background:var(--s1-band)"></span>1% low → 99% high</span></div>
     <div class="chartbox" id="cb-prefill"></div>
+    <details class="chart-data"><summary>Daten & kurze Beschreibung: Prompt processing throughput by depth</summary><div class="tscroll">      <table>
+        <caption>Prefill-Daten je Tiefe</caption>
+        <thead><tr><th>Tokens</th><th>Prompt tok med</th><th>1% low</th><th>Median</th><th>99% high</th></tr></thead>
+        <tbody>
+<tr><td>1,024</td><td>1,022.0</td><td>108.7</td><td>111.2</td><td>113.6</td></tr>
+<tr><td>4,096</td><td>4,089.0</td><td>107.7</td><td>108.8</td><td>109.9</td></tr>
+<tr><td>16,384</td><td>16,375.0</td><td>108.5</td><td>108.8</td><td>109.0</td></tr>
+        </tbody>
+      </table></div><p class="chart-text">Prompt tokens divided by time to first token at each input length.</p></details>
     <p class="note">Skipped depth 32,768 — deeper than the model's context window.</p>
   </figure>
   </section>
@@ -436,6 +488,27 @@ if (theme) {
     theme.setAttribute("aria-label", light ? "Switch to dark mode" : "Switch to light mode");
   };
 }
+const gifImages = Array.from(document.querySelectorAll(".b4-gif[data-bb-gif-static]"));
+const gifButtons = Array.from(document.querySelectorAll("[data-bb-gif-toggle]"));
+const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+function setGifPaused(img, paused) {
+  img.src = paused ? img.dataset.bbGifStatic : img.dataset.bbGifAnimated;
+  const button = gifButtons.find(b => b.dataset.bbGifToggle === img.id);
+  if (button) {
+    button.textContent = paused ? "Play" : "Pause";
+    button.setAttribute("aria-label", paused ? "Play animation" : "Pause animation");
+    button.setAttribute("aria-pressed", paused ? "false" : "true");
+  }
+}
+gifButtons.forEach(button => button.addEventListener("click", () => {
+  const img = document.getElementById(button.dataset.bbGifToggle);
+  if (img) setGifPaused(img, button.getAttribute("aria-pressed") === "true");
+}));
+if (reducedMotion.matches) gifImages.forEach(img => setGifPaused(img, true));
+if (reducedMotion.addEventListener) reducedMotion.addEventListener("change", e => {
+  if (e.matches) gifImages.forEach(img => setGifPaused(img, true));
+});
+
 const el = (n, a, txt) => { const e = document.createElementNS(NS, n);
   for (const k in a) e.setAttribute(k, a[k]);
   if (txt !== undefined) e.textContent = txt; return e; };
