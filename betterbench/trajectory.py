@@ -32,8 +32,8 @@ from .smart_schema import new_document, RC_FILL_SENTINEL
 
 TRAJECTORY_SOURCE_VERSION = 2
 DEFAULT_BLOCKS = ["prose", "struct", "conv", "raw"]
-ADMISSION_POLICIES = ("compaction_triggered", "initial", "staggered",
-                      "time", "pressure")
+ADMISSION_POLICIES = ("compaction_triggered", "compaction_staggered",
+                      "initial", "staggered", "time", "pressure")
 HOLD_POLICIES = ("hold", "rotate")
 OUTCOME_VERIFIERS = ("declared_outcome", "outcome_verifier")
 VERIFIERS = ("captured_model_text", "none") + OUTCOME_VERIFIERS
@@ -293,6 +293,7 @@ def resolve_trajectory_config(profile=None, overrides: dict | None = None) -> di
         "admission_stagger_turns": ("admission_stagger_turns",),
         "admission_interval_s": ("admission_interval_s",),
         "admission_pressure_ratio": ("admission_pressure_ratio",),
+        "admission_fill_ratio": ("admission_fill_ratio",),
         "capability_provider": ("capability_provider",),
         "spec_control_arm": ("spec_control_arm",),
         "system_sampler": ("system_sampler",),
@@ -367,6 +368,11 @@ def resolve_trajectory_config(profile=None, overrides: dict | None = None) -> di
         if ratio is None or ratio <= 0 or ratio > 1:
             raise ValueError("admission_pressure_ratio must be in (0, 1]")
         out["admission_pressure_ratio"] = ratio
+    if policy == "compaction_staggered":
+        ratio = _num(out.get("admission_fill_ratio"), 0.25)
+        if ratio is None or ratio <= 0 or ratio > 1:
+            raise ValueError("admission_fill_ratio must be in (0, 1]")
+        out["admission_fill_ratio"] = ratio
     # Declared corpus/fixture workload; _filler is transport padding only.
     corpus_dir = _resolve_corpus_dir(out.get("corpus_dir"))
     if corpus_dir is not None:
@@ -2089,7 +2095,7 @@ async def run_trajectory(endpoint: str, model: str, *,
     endpoint = endpoint
     model = model
     profile_label = cfg.get("profile") or (
-        profile if isinstance(profile, str) else "trajectory-general")
+        profile if isinstance(profile, str) else "general-standard")
     output_tokens = _positive_int(cfg.get("output_tokens"), 256) or 256
     temperature = float(cfg.get("temperature", 0.0))
     top_p = float(cfg.get("top_p", 0.95))
@@ -2245,6 +2251,10 @@ async def run_trajectory(endpoint: str, model: str, *,
         "endpoint": endpoint,
         "admission_policy": admission_policy,
         "hold_policy": hold_policy,
+        "admission_fill_ratio": cfg.get("admission_fill_ratio"),
+        "admission_fill_threshold_tokens": (
+            cfg["admission_fill_ratio"] * effective_trigger
+            if admission_policy == "compaction_staggered" else None),
         "admission_stagger_turns": cfg.get("admission_stagger_turns"),
         "admission_interval_s": cfg.get("admission_interval_s"),
         "admission_pressure_ratio": cfg.get("admission_pressure_ratio"),
@@ -2267,7 +2277,10 @@ async def run_trajectory(endpoint: str, model: str, *,
         "replicates": 1,
         "peer_group": "solo",
         "client_count": 1,
-        "loop_order": "admission_on_first_compaction>blocks_ordered",
+        "loop_order": (
+            "admission_after_first_compaction_fill>blocks_ordered"
+            if admission_policy == "compaction_staggered"
+            else "admission_on_first_compaction>blocks_ordered"),
         "prefill_rate_columns": {},
         "resumed": False,
         "clock_id": recorder.clock_id,
@@ -2455,6 +2468,7 @@ async def run_trajectory(endpoint: str, model: str, *,
             "_active_facts": [],
             "_post_tokens_entry": None,
             "_post_tokens_measured": False,
+            "_first_compaction_seq": None,
         }
         session["started_event_seq"] = len(recorder.events)
         sessions.append(session)
@@ -2496,6 +2510,32 @@ async def run_trajectory(endpoint: str, model: str, *,
         if admit:
             admit_agent(trigger_event=None,
                         reason=f"admission_policy:{admission_policy}")
+
+    def _check_compaction_staggered_admission():
+        """Admit next agent only after latest agent compacted, then filled."""
+        if admission_policy != "compaction_staggered" or admin_lock["closed"]:
+            return
+        if len(admitted) >= cx or not admitted:
+            return
+        latest = sessions_by_id.get(admitted[-1])
+        if not isinstance(latest, dict) or latest.get("_ended"):
+            return
+        if int(latest.get("_generation") or 0) < 1:
+            return
+        ctx = latest.get("_context_tokens")
+        threshold = cfg["admission_fill_ratio"] * effective_trigger
+        if not isinstance(ctx, (int, float)) or isinstance(ctx, bool):
+            return
+        if float(ctx) < threshold:
+            return
+        seq = latest.get("_first_compaction_seq")
+        trigger_ev = None
+        if isinstance(seq, int) and 0 <= seq < len(recorder.events):
+            trigger_ev = recorder.events[seq]
+        admit_agent(
+            trigger_event=trigger_ev,
+            reason=(f"fill_after_first_compaction:ratio="
+                    f"{cfg['admission_fill_ratio']:g}"))
 
     def _maybe_rotate(ended: dict):
         """Rotate a retired agent only after the last admitted first compaction."""
@@ -2566,6 +2606,8 @@ async def run_trajectory(endpoint: str, model: str, *,
         # Only the first successful compaction of the most recently admitted
         # agent opens the next admission.
         nonlocal last_admitted_first_compaction_seq
+        if session["_generation"] == 1 and session.get("_first_compaction_seq") is None:
+            session["_first_compaction_seq"] = recorder.events[-1]["seq"]
         if session["_generation"] == 1 and admitted and agent_id == admitted[-1]:
             last_admitted_first_compaction_seq = recorder.events[-1]["seq"]
             if admission_policy == "compaction_triggered":
@@ -2793,6 +2835,7 @@ async def run_trajectory(endpoint: str, model: str, *,
                         return
                     stats["total_tokens"] += (ct or 0)
                     _check_alternative_admission()
+                    _check_compaction_staggered_admission()
                     # Retain only facts verified against real captured text.
                     retained_obj = meas.get("retained_facts")
                     if qcfg["enabled"] and retained_obj:
@@ -3151,6 +3194,7 @@ async def run_trajectory(endpoint: str, model: str, *,
         admit_agent(trigger_event=None, reason="start")
         while tasks:
             _check_alternative_admission()
+            _check_compaction_staggered_admission()
             reason = budget_reason()
             if reason:
                 if not stop_reason:

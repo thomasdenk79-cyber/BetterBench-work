@@ -1235,8 +1235,13 @@ def _smart_power_groups(doc: dict, started: float, finished: float,
 
 
 def _trajectory_profile_path(value: str) -> str:
-    if value in (None, "general", "trajectory-general"):
-        p = Path(__file__).resolve().parents[1] / "config" / "trajectory-general.json"
+    if value in (None, "general", "general-standard"):
+        p = (Path(__file__).resolve().parents[1]
+             / "config" / "general-standard.json")
+    elif value == "trajectory-general":
+        # Legacy alias kept for existing callers; canonical is general-standard.
+        p = (Path(__file__).resolve().parents[1]
+             / "config" / "trajectory-general.json")
     else:
         p = Path(value)
     if not p.is_file():
@@ -1335,6 +1340,7 @@ def _cmd_smart_trajectory(args, cfg, key) -> None:
             profile_label, _ = _load_profile_arg(args.profile)
         overrides["profile"] = profile_label
     for flag, key in (("admission_policy", "admission_policy"),
+                      ("admission_fill_ratio", "admission_fill_ratio"),
                       ("hold_policy", "hold_policy"),
                       ("spec_control_arm", "spec_control_arm")):
         val = getattr(args, flag, None)
@@ -2565,8 +2571,8 @@ def main(argv=None):
     sr.add_argument("--trajectory", nargs="?", const="general", default=None,
                     metavar="PROFILE",
                     help="run the General/Standard trajectory profile (default: "
-                         "config/trajectory-general.json); requires --server-meta "
-                         "with verified max_running >= CX")
+                         "config/general-standard.json, profile general-standard); "
+                         "requires --server-meta with verified max_running >= CX")
     sr.add_argument("--categories", nargs="+", default=None,
                     help="category order (default: prose conv struct raw)")
     sr.add_argument("--replicates", type=_positive_int, default=1)
@@ -2641,9 +2647,15 @@ def main(argv=None):
                     help="explicit RAW spec-off claim; fails closed without "
                          "verified engine evidence in --capability-provider")
     sr.add_argument("--admission-policy",
-                    choices=("compaction_triggered", "initial", "staggered",
-                             "time", "pressure"), default=None,
-                    help="trajectory admission policy (default: compaction_triggered)")
+                    choices=("compaction_triggered", "compaction_staggered",
+                             "initial", "staggered", "time", "pressure"),
+                    default=None,
+                    help="trajectory admission policy (default: profile-driven; "
+                         "general-standard uses compaction_staggered)")
+    sr.add_argument("--admission-fill-ratio", type=float, default=None,
+                    metavar="RATIO",
+                    help="context fill fraction of effective_trigger_tokens for "
+                         "compaction_staggered admission (e.g. 0.25)")
     sr.add_argument("--hold-policy", choices=("hold", "rotate"), default=None,
                     help="trajectory hold/rotation policy (default: hold)")
     sr.add_argument("--synthetic", action="store_true",

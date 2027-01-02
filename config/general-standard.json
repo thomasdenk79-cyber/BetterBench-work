@@ -1,0 +1,61 @@
+{
+  "profile": "general-standard",
+  "cx": 4,
+  "blocks": [
+    {
+      "id": "prose",
+      "category": "prose",
+      "fixture": "odyssey"
+    },
+    "struct",
+    "conv",
+    "code",
+    "raw"
+  ],
+  "turns_per_block": 3,
+  "corpus_dir": "config/standard-corpus",
+  "fixture": "odyssey",
+  "block_increment_tokens": 40000,
+  "initial_context_tokens": 0,
+  "hard_limit_tokens": 262144,
+  "reserve_output_tokens": 16384,
+  "reserve_summary_tokens": 4096,
+  "requested_trigger_tokens": 200000,
+  "compact_to_tokens": 16384,
+  "max_cycles_per_agent": 2,
+  "admission_policy": "compaction_staggered",
+  "hold_policy": "hold",
+  "quality_probes": {
+    "enabled": false,
+    "probe_turns": [
+      1,
+      3
+    ],
+    "positions": [
+      "early",
+      "middle",
+      "recent",
+      "tool"
+    ],
+    "verifier": "captured_model_text",
+    "redaction": "excerpt_120"
+  },
+  "slo": {
+    "ttft_ms": null,
+    "tpot_ms": null,
+    "e2el_ms": null
+  },
+  "capability_provider": {
+    "kind": "basalt",
+    "endpoint": "http://127.0.0.1:8080",
+    "raw_capability": {
+      "verified": false,
+      "evidence_kind": null,
+      "evidence": null,
+      "reason": "no verified native spec-off or api-timing evidence supplied"
+    }
+  },
+  "spec_control_arm": null,
+  "seed": 42,
+  "admission_fill_ratio": 0.25
+}

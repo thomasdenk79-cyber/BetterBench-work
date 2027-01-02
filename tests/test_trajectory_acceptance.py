@@ -691,3 +691,53 @@ def test_t20_empty_productive_text_is_unknown_with_empty_response_flag(
                       if m.get("role") == "assistant"]
     if assistant_msgs:
         assert all(isinstance(m.get("content"), str) for m in assistant_msgs)
+
+
+def test_general_standard_profile_staggered_admission(monkeypatch):
+    p = ROOT / "config" / "general-standard.json"
+    raw = json.loads(p.read_text())
+    assert raw["profile"] == "general-standard"
+    assert raw["admission_policy"] == "compaction_staggered"
+    assert raw["admission_fill_ratio"] == 0.25
+    assert raw["block_increment_tokens"] == 40000
+    assert raw["blocks"][0]["category"] == "prose"
+    assert "code" in raw["blocks"]
+    cfg = trajectory.resolve_trajectory_config(p, {
+        "cx": 2, "block_increment_tokens": 24,
+        "hard_limit_tokens": 96, "reserve_output_tokens": 16,
+        "reserve_summary_tokens": 12, "requested_trigger_tokens": 80,
+        "compact_to_tokens": 16})
+    assert cfg["admission_policy"] == "compaction_staggered"
+    assert cfg["admission_fill_ratio"] == 0.25
+    with pytest.raises(ValueError, match="admission_fill_ratio"):
+        trajectory.resolve_trajectory_config(p, {
+            "admission_policy": "compaction_staggered",
+            "admission_fill_ratio": 0.0})
+
+    _mini_fake(monkeypatch)
+    doc = _run(trajectory.run_trajectory(
+        "http://x", "m", **dict(MINI, cx=2, max_cycles_per_agent=3,
+                                admission_policy="compaction_staggered",
+                                admission_fill_ratio=0.25)), timeout=20)
+    assert validate_smart_run(doc) == []
+    assert doc["run"]["admission_policy"] == "compaction_staggered"
+    assert doc["run"]["admission_fill_ratio"] == 0.25
+    assert doc["run"]["admission_fill_threshold_tokens"] == 20.0
+    assert doc["run"]["admitted_agents"][:2] == ["A1", "A2"]
+    events = doc["events"]
+    first_comp = next(e for e in events
+                      if e["event"] == "compaction_succeeded"
+                      and e["agent_id"] == "A1")
+    admit_a2 = next(e for e in events
+                    if e["event"] == "session_admitted"
+                    and e["agent_id"] == "A2")
+    assert admit_a2["trigger_event_seq"] == first_comp["seq"]
+    assert admit_a2["trigger_agent_id"] == "A1"
+    assert admit_a2["reason"].startswith("fill_after_first_compaction:")
+    # Admission must not happen at the compaction itself: an A1 productive
+    # event after the first compaction precedes the admission event.
+    between = events[first_comp["seq"] + 1:admit_a2["seq"]]
+    assert any(e.get("agent_id") == "A1" and e.get("event") == "measurement"
+               or e.get("event", "").startswith("turn")
+               for e in between) or any(
+        e.get("agent_id") == "A1" for e in between)

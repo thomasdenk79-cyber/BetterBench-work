@@ -160,7 +160,7 @@ def test_category_templates_are_versioned_and_hashed_in_document(server):
     doc = _run(server)
     desc = category_templates_descriptor()
     assert desc["version"] >= 1
-    assert set(CATEGORY_TASKS) == {"prose", "conv", "struct", "raw"}
+    assert set(CATEGORY_TASKS) == {"prose", "conv", "struct", "code", "raw"}
     canonical = json.dumps(CATEGORY_TASKS, sort_keys=True,
                            separators=(",", ":")).encode()
     assert desc["sha256"] == hashlib.sha256(canonical).hexdigest()

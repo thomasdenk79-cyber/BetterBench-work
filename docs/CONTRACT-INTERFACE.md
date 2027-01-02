@@ -340,12 +340,20 @@ missing reasons. Client hardware is never labeled as server hardware.
 
 ### 7.1 Admission policy
 
-- `admission_policy`: enum `compaction_triggered | initial | staggered | time | pressure`.
-- Default: `compaction_triggered`.
+- `admission_policy`: enum `compaction_triggered | compaction_staggered | initial | staggered | time | pressure`.
+- Default (resolver): `compaction_triggered` for legacy profiles; the canonical
+  `general-standard` profile (`config/general-standard.json`) declares
+  `compaction_staggered` with `admission_fill_ratio: 0.25`.
 - `compaction_triggered`: admit the next agent only on the first successful compaction of the
   most recently admitted agent.
+- `compaction_staggered`: do **not** admit directly at compaction; wait until the most
+  recently admitted agent has completed its first successful compaction **and** its
+  context fills to `admission_fill_ratio * effective_trigger_tokens` (default ratio
+  `0.25`, i.e. 50k of a 200k trigger). This keeps session sizes realistically
+  staggered instead of starting all sessions at ~0 and growing to 200k together.
 - Alternatives are explicit and never silently substitute for the default.
-- `run.admission_policy` is echoed in the document.
+- `run.admission_policy`, `run.admission_fill_ratio` and
+  `run.admission_fill_threshold_tokens` are echoed in the document.
 
 ### 7.2 Hold / rotation
 
@@ -360,6 +368,12 @@ missing reasons. Client hardware is never labeled as server hardware.
 ### 7.3 CLI and output
 
 - `--profile` overrides use documented precedence and are persisted in resolved config/hash.
+- Canonical trajectory profile: `general-standard` (`config/general-standard.json`):
+  blocks prose (Odyssey fixture), struct, conv, code, raw; `turns_per_block=3`;
+  `block_increment_tokens=40000` (switch type every 40k); `requested_trigger_tokens=200000`;
+  `compact_to_tokens=16384`; `cx=4`; `admission_policy=compaction_staggered` with
+  `admission_fill_ratio=0.25`. `--trajectory`/`--trajectory general-standard` selects it;
+  `trajectory-general` remains a legacy alias file.
 - `--out` writes at least `.json`, `.html`, `.md` and a provenance sidecar.
 - Provenance sidecar fields: profile hash, server meta, telemetry artifact path, synthetic flag,
   git commit, corpus hash, capability decision, power log path.

@@ -75,6 +75,7 @@ CATEGORY_TASKS = {
     "prose": "Continue this passage with two plain sentences.",
     "conv": "Reply to the conversation above in one short sentence.",
     "struct": 'Return one JSON object: {"ok": true, "note": "short"}.',
+    "code": "Write a short correct Python function with one example.",
     "raw": "Reply with the single word: ok.",
 }
 
