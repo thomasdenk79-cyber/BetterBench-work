@@ -190,3 +190,89 @@ def test_trajectory_e2e_ft2t_and_provenance_version():
                        "200.0", "160.0", "26.12.3.0", "abc123"):
             assert needle in text, needle
         assert "9000.0" not in text  # compaction excluded from traffic latency
+
+
+def test_owner_required_report_fields_standard_multicategory():
+    """raw/conv/struct/prose + prefill + E2E/FT2T + provider/version/PC/engine/swap."""
+    from betterbench.report import render_markdown as render_full_markdown
+    cats = ("raw", "conv", "struct", "prose")
+    doc = {
+        "schema": 3,
+        "betterbench_version": "26.12.3.0",
+        "env": {
+            "model": "m1", "endpoint": "http://x/v1", "provider": "prov1",
+            "revision": "rev1", "timestamp": "2027-01-02T05:00:00+0100",
+            "notes": {}, "corpus_hash": "a" * 64,
+        },
+        "config": {
+            "unique_nonce": True, "runs_per_category": 1,
+            "weights": {c: 1 for c in cats}, "report_detail": "full",
+            "run_single_stream": True, "run_concurrency": True,
+            "run_prefill": True, "concurrency_levels": [1],
+            "prefill_depths": [2048], "prefill_runs": 1,
+            "prefill_warmup": 2,
+        },
+        "single_stream": {
+            c: [{
+                "ok": True, "category": c, "ttft_ms": 10.0,
+                "decode_tps": 100.0, "decode_wall_ms": 100.0,
+                "wall_ms": 120.0, "completion_tokens": 10,
+                "update_gaps_ms": [10.0] * 9, "n_chunks": 10,
+                "prompt_tokens": 10, "pp_tps": 1000.0,
+            }] for c in cats
+        },
+        "concurrency": [{
+            "level": 1, "requests": 1, "ok": 1, "wall_s": 0.2,
+            "aggregate_tps": 100.0, "end_to_end_tps": 100.0,
+            "aggregate_decode_tps": 100.0, "ttft_ms": [10.0],
+            "decode_tps": [100.0], "wall_ms": [120.0],
+            "decode_wall_ms": [100.0], "tokens_per_update": [1.0],
+        }],
+        "prefill": [{
+            "target_depth": 2048, "prompt_tokens": [2048.0],
+            "ttft_ms": [20.0], "pp_tps": [100000.0],
+        }],
+        "system": {
+            "enabled": True,
+            "fields": {"load1": {"mean": 1.0, "min": 0.5, "max": 1.5},
+                       "swap_used_gib": {"mean": 0.0, "min": 0.0,
+                                         "max": 0.0}},
+            "gpus": {},
+        },
+        "machine": {
+            "machine": {
+                "cpu": {"model": "TestCPU", "logical_cpus": 16},
+                "gpu": {"gpus": [{"name": "TestGPU"}]},
+            },
+            "server": {"fields": {}, "values": {}},
+            "tools": {"betterbench": {"version": "26.12.3.0",
+                                      "revision": "rev1"}},
+        },
+        "server_adapter": {
+            "engine_flags": "--pool-workers 8", "max_running": 1,
+            "max_queue": 2, "kv": "int8", "spec_flags": "--spec 8",
+            "host": "p16", "cpu_model": "ServerCPU",
+            "gpu0": "ServerGPU", "gpu_power_limit_w": [450.0],
+        },
+    }
+    full_md = render_full_markdown(doc, detail="full")
+    for label in ("E2E p50 (ms)", "FT2T p50 (ms)"):
+        assert label in full_md
+    for cat in cats:
+        assert f"| {cat} |" in full_md
+    assert "Prompt processing (prefill) sweep" in full_md
+    assert "100,000.0" in full_md
+
+    model = b4_report.build_run_b4(doc)
+    md = b4_report.render_run_overview_md(model)
+    for needle in ("Provider | prov1", "Modellname | m1",
+                   "BetterBench-Version | 26.12.3.0 @ rev1",
+                   "Server-PC: Host / CPU", "ServerCPU",
+                   "Wattlimit 450 W", "TestCPU", "TestGPU",
+                   "Avg Load 1m", "Swap belegt", "Swapping",
+                   "pool_workers=8", "E2E und FT2T"):
+        assert needle in md, needle
+    # Every required category appears in the B4 trajectory/category view when
+    # present as measurements; here single-stream detail carries the rows.
+    for cat in cats:
+        assert f"| {cat} |" in full_md
