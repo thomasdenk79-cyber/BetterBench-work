@@ -499,6 +499,63 @@ def prefill_cache_state(cfg: dict) -> str:
     return "legacy"
 
 
+CLAIM_TYPES = ("controlled_comparison", "native_exact", "api_timing",
+               "strong_elicitation")
+
+
+def claim_type(results: dict, provenance: dict | None = None) -> tuple[str, str]:
+    """Honest additive claim label shared by HTML and Markdown.
+
+    An explicit enum value is preserved. Otherwise only verified native-exact
+    evidence upgrades the default; ordinary HTTP/API measurements remain
+    ``api_timing``. No label is inferred from category, hardware or client data.
+    """
+    results = results if isinstance(results, dict) else {}
+    run = results.get("run") if isinstance(results.get("run"), dict) else {}
+    for source in (results, run, provenance or {}):
+        value = source.get("claim_type") if isinstance(source, dict) else None
+        if value in CLAIM_TYPES:
+            return str(value), "explicit claim_type field"
+    cap = run.get("capability_decision") if isinstance(
+        run.get("capability_decision"), dict) else {}
+    evidence = cap.get("evidence_kind")
+    if (cap.get("verified") is True and cap.get("state") == "verified"
+            and evidence == "native_exact"):
+        return "native_exact", "verified native_exact capability evidence"
+    return "api_timing", "default for client/API HTTP measurements"
+
+
+def budget_limits_line(results: dict) -> tuple[str, str | None]:
+    """One compact budget/limit line from declared run data only."""
+    results = results if isinstance(results, dict) else {}
+    run = results.get("run") if isinstance(results.get("run"), dict) else {}
+    cfg = results.get("config") if isinstance(results.get("config"), dict) else {}
+    candidates = (run, cfg, results)
+    keys = ("max_total_turns", "max_total_tokens", "time_budget_s",
+            "output_tokens", "max_model_len", "cx", "turns_per_block",
+            "block_increment_tokens", "hard_limit_tokens",
+            "requested_trigger_tokens")
+    bits: list[str] = []
+    missing: list[str] = []
+    for key in keys:
+        value = None
+        for source in candidates:
+            if isinstance(source.get(key), (int, float)) and not isinstance(
+                    source.get(key), bool):
+                value = source[key]
+                break
+        if value is not None:
+            bits.append(f"{key}={value:g}" if isinstance(value, float)
+                        else f"{key}={value}")
+        else:
+            missing.append(key)
+    if not bits:
+        return "not supplied", "no declared budget field in run/config/results"
+    reason = ("missing declared budgets: " + ", ".join(missing)
+              if missing else None)
+    return " · ".join(bits), reason
+
+
 def prefill_rows(results: dict) -> list[dict]:
     """Per-depth prefill rows. Shared by the markdown and HTML reports."""
     rows = []
@@ -1234,7 +1291,8 @@ def resolve_detail(results: dict, detail: str | None = None) -> str:
 
 
 def render_markdown(results: dict, detail: str | None = None,
-                    source_path: str | None = None) -> str:
+                    source_path: str | None = None,
+                    provenance: dict | None = None) -> str:
     """Render markdown with a hardening detail grade (full|standard|compact).
 
     Legacy envelopes without hardening keys keep their existing native report
@@ -1250,7 +1308,8 @@ def render_markdown(results: dict, detail: str | None = None,
         from .peer_load import render_peer_load_markdown
         return render_peer_load_markdown(results)
     resolved = resolve_detail(results, detail)
-    prov = b4_report.load_provenance(source_path)
+    prov = (provenance if isinstance(provenance, dict)
+            else b4_report.load_provenance(source_path))
     # One view model: env falls back to run/provenance (model, endpoint,
     # corpus hash) without rewriting the stored document.
     view = dict(results)

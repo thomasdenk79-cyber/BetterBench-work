@@ -259,9 +259,11 @@ _KEYS = {
 }
 
 
-def _figure(fid, title, desc, legend=(), note="", wide=False, pair=False) -> str:
+def _figure(fid, title, desc, legend=(), note="", wide=False, pair=False,
+            data_table="") -> str:
     """A chart card. `legend` items are ``(name, color)`` or
-    ``(name, color, kind)`` with kind one of swatch / line / tick / range."""
+    ``(name, color, kind)`` with kind one of swatch / line / tick / range.
+    ``data_table`` is the server-side accessible equivalent of the SVG."""
     # Every card emits all four rows (caption, legend, plot, note), empty or not,
     # so side-by-side cards can share a subgrid and line up row for row.
     leg = '<div class="legend"></div>'
@@ -274,6 +276,11 @@ def _figure(fid, title, desc, legend=(), note="", wide=False, pair=False) -> str
     nt = f'<p class="note">{note}</p>' if note else '<p class="note"></p>'
     classes = (["wide"] if wide else []) + (["pair"] if pair else [])
     cls = f' class="{" ".join(classes)}"' if classes else ""
+    details = ""
+    if data_table:
+        details = (f'<details class="chart-data"><summary>Daten & kurze Beschreibung: '
+                   f'{_esc(title)}</summary><div class="tscroll">{data_table}</div>'
+                   f'<p class="chart-text">{desc}</p></details>')
     return f"""  <figure{cls}>
     <figcaption>
       <span class="t">{_esc(title)}</span>
@@ -281,6 +288,7 @@ def _figure(fid, title, desc, legend=(), note="", wide=False, pair=False) -> str
     </figcaption>
     {leg}
     <div class="chartbox" id="{fid}"></div>
+    {details}
     {nt}
   </figure>"""
 
@@ -347,6 +355,69 @@ def _table(caption, headers, body_rows) -> str:
 {body}
         </tbody>
       </table>"""
+
+
+def _chart_data_table(fid: str, data: dict) -> str:
+    """Small server-side table equivalent for one hand-built SVG chart."""
+    if fid == "cb-decode":
+        return _table("Decode-Daten je Kategorie",
+                      ["Kategorie", "Median tok/s", "IQR", "Einzelpasses"],
+                      [[_esc(c), _fmt(v), _fmt(i),
+                        _esc(", ".join(_fmt(x) for x in p))]
+                       for c, v, i, p in zip(data["cats"], data["decode"],
+                                              data["decodeIqr"],
+                                              data["decodePasses"])])
+    if fid == "cb-itl":
+        if data["batched"]:
+            return _table("Stream-Update-Daten je Kategorie",
+                          ["Kategorie", "Update p50 (ms)", "Update p99 (ms)"],
+                          [[_esc(c), _fmt(a), _fmt(b)] for c, a, b in
+                           zip(data["cats"], data["updP50"], data["updP99"])])
+        return _table("ITL-Bereich je Kategorie",
+                      ["Kategorie", "1% low", "Median", "99% high"],
+                      [[_esc(c), _fmt(a), _fmt(b), _fmt(h)] for c, a, b, h in
+                       zip(data["cats"], data["itlLow"], data["itlMed"],
+                           data["itlHigh"])])
+    if fid == "cb-conc":
+        return _table("Concurrency-Daten",
+                      ["Level", "Aggregate tok/s", "Pro Request tok/s", "ok/req"],
+                      [[_esc(str(x)), _fmt(a), _fmt(p), _esc(f"{o}/{r}")]
+                       for x, a, p, o, r in zip(
+                           data["conc"]["levels"], data["conc"]["agg"],
+                           data["conc"]["per"], data["conc"]["ok"],
+                           data["conc"]["req"])])
+    if fid == "cb-ttft":
+        return _table("TTFT-Daten je Concurrency-Level",
+                      ["Level", "Median ms", "99. Percent ms"],
+                      [[_esc(str(x)), _fmt(a), _fmt(b)] for x, a, b in
+                       zip(data["conc"]["levels"], data["conc"]["t50"],
+                           data["conc"]["t99"])])
+    if fid == "cb-prefill":
+        return _table("Prefill-Daten je Tiefe",
+                      ["Tokens", "Prompt tok med", "1% low", "Median", "99% high"],
+                      [[_esc(f"{x:,}"), _fmt(t), _fmt(lo), _fmt(m), _fmt(h)]
+                       for x, t, lo, m, h in zip(
+                           data["pre"]["depths"], data["pre"]["tok"],
+                           data["pre"]["low"], data["pre"]["med"],
+                           data["pre"]["high"])])
+    if fid == "cb-cache":
+        return _table("Cache/TTFT-Daten je Turn",
+                      ["Turn", "TTFT p50 (ms)", "Prompt tok med", "Cache hit"],
+                      [[_esc(str(x)), _fmt(t), _fmt(p),
+                        _fmt(h * 100, 0, "%") if h is not None else "—"]
+                       for x, t, p, h in zip(data["mt"]["turns"],
+                                              data["mt"]["ttft50"],
+                                              data["mt"]["prompt"],
+                                              data["mt"]["hit"])])
+    if fid == "cb-cache-stack":
+        return _table("Prompt-Zusammensetzung je Turn",
+                      ["Turn", "Prompt tok", "Cached tok", "Noncached PP t/s"],
+                      [[_esc(str(x)), _fmt(p), _fmt(c), _fmt(n)]
+                       for x, p, c, n in zip(data["mt"]["turns"],
+                                              data["mt"]["prompt"],
+                                              data["mt"]["cached"],
+                                              data["mt"]["noncached"])])
+    return ""
 
 
 def _reasoning_table(rrows) -> list[str]:
@@ -645,26 +716,30 @@ def render_sections(results: dict, detail: str | None = None,
         figs.append(_figure(
             "cb-decode", "Decode throughput by category",
             "Median single-stream token rate. The dashed line marks the weighted score.",
-            legend=[("Median", "var(--s1)"), ("Individual passes", "", "range")]))
+            legend=[("Median", "var(--s1)"), ("Individual passes", "", "range")],
+            data_table=_chart_data_table("cb-decode", data)))
         if batched:
             figs.append(_figure(
                 "cb-itl", "Stream-update gap by category",
                 "Time between batches of tokens. Lower values mean shorter pauses. "
                 "Batch sizes can vary across servers.",
-                legend=[("Median gap", "var(--s1)"), ("99th percentile", "var(--s2)")]))
+                legend=[("Median gap", "var(--s1)"), ("99th percentile", "var(--s2)")],
+                data_table=_chart_data_table("cb-itl", data)))
         else:
             figs.append(_figure(
                 "cb-itl", "Inter-token latency range by category",
                 "Each bar spans the 1% low to the 99% high instantaneous token rate, with a "
                 "tick at the median. Wide bars stutter; narrow bars feel smooth.",
                 legend=[("1% low → 99% high", "var(--s1-mid)"),
-                        ("median", "var(--ink)", "tick")]))
+                        ("median", "var(--ink)", "tick")],
+                data_table=_chart_data_table("cb-itl", data)))
     if conc and len(data["conc"]["levels"]) > 1:
         figs.append(_figure(
             "cb-conc", "Aggregate throughput under concurrency",
             "Total token rate and median rate per request as simultaneous requests increase.",
             legend=[("Total", "var(--s1)", "line"), ("Per request", "var(--s2)", "line"),
-                    ("Request range", "var(--s2-wash)")]))
+                    ("Request range", "var(--s2-wash)")],
+            data_table=_chart_data_table("cb-conc", data)))
         ttft_desc = ("Typical and long waits for the first token. With few requests, "
                      "p99 can reflect a single delay.")
         if data["conc"]["multiturn"]:
@@ -674,7 +749,8 @@ def render_sections(results: dict, detail: str | None = None,
         figs.append(_figure(
             "cb-ttft", "Time to first token under concurrency",
             ttft_desc,
-            legend=[("Median", "var(--s1)", "line"), ("99th percentile", "var(--s2)", "line")]))
+            legend=[("Median", "var(--s1)", "line"), ("99th percentile", "var(--s2)", "line")],
+            data_table=_chart_data_table("cb-ttft", data)))
     if len(live_pre) > 1:
         note = ""
         if skipped:
@@ -685,7 +761,8 @@ def render_sections(results: dict, detail: str | None = None,
             "cb-prefill", "Prompt processing throughput by depth",
             "Prompt tokens divided by time to first token at each input length.",
             legend=[("median", "var(--s1)", "line"), ("1% low → 99% high", "var(--s1-band)")],
-            note=note, wide=True))
+            note=note, wide=True,
+            data_table=_chart_data_table("cb-prefill", data)))
     if len(mtrows) > 1 and any(r["ttft_p50"] is not None for r in mtrows):
         # TTFT (left axis) and hit rate (right axis) by turn — the one-line
         # story of a prefix cache: turn 1 pays the full prefill, later turns
@@ -720,7 +797,8 @@ def render_sections(results: dict, detail: str | None = None,
             legend=cache_legend,
             # Side by side with the composition stack below when both exist;
             # alone (unreported cache), keep the full row.
-            note=note, wide=not data["mt"]["reported"]))
+            note=note, wide=not data["mt"]["reported"],
+            data_table=_chart_data_table("cb-cache", data)))
         if data["mt"]["reported"]:
             # The same turns as token composition: turn 1 is all fresh
             # prefill, later turns are reuse plus only the new tail — the
@@ -733,7 +811,8 @@ def render_sections(results: dict, detail: str | None = None,
                 "is all new; the bar then grows by roughly the new segment.",
                 legend=[("cached (reused)", "var(--s1-band)"),
                         ("newly prefilled", "var(--s2)")],
-                pair=True))
+                pair=True,
+                data_table=_chart_data_table("cb-cache-stack", data)))
     figures = ""
     if figs:
         figures = '  <section class="charts">\n' + "\n".join(figs) + "\n  </section>"
@@ -843,7 +922,8 @@ def _hardening_markdown_to_html(md: str) -> str:
 
 
 def render_html(results: dict, detail: str | None = None,
-                source_path: str | None = None) -> str:
+                source_path: str | None = None,
+                provenance: dict | None = None) -> str:
     from .hardening import (hardening_present,
                             render_hardening_markdown)
     from .report import resolve_detail, validate_envelope_schema
@@ -852,7 +932,8 @@ def render_html(results: dict, detail: str | None = None,
         from .peer_load import render_peer_load_html
         return render_peer_load_html(results)
     resolved = resolve_detail(results, detail)
-    prov = b4_report.load_provenance(source_path)
+    prov = (provenance if isinstance(provenance, dict)
+            else b4_report.load_provenance(source_path))
     view = dict(results)
     view["env"] = effective_env(results, prov)
     if resolved != "full":
@@ -1016,9 +1097,10 @@ PAGE_CSS = r"""  :root {
   .charts > figure.pair:last-child { grid-column:auto; }
   @supports (grid-template-rows: subgrid) {
     .charts { row-gap:0; }
-    .charts > figure { display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:subgrid; grid-row:span 4;
+    .charts > figure { display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:subgrid; grid-row:span 5;
                        gap:0; margin-bottom:14px; }
     .charts > figure > .chartbox { margin-top:0; align-self:start; }
+    .charts > figure > .chart-data { align-self:start; }
     .charts > figure > .note { align-self:end; }
   }
   @media (max-width: 880px) { .charts { grid-template-columns:minmax(0,1fr); } }
@@ -1041,6 +1123,15 @@ PAGE_CSS = r"""  :root {
   .chartbox svg { display:block; overflow:visible; }
   .note { font-size:12px; color:var(--muted); margin:12px 0 0; line-height:1.5; }
   .note:empty { margin:0; }
+  .chart-data { background:transparent; border:0; border-radius:0; box-shadow:none;
+                padding:0; margin:8px 0 0; }
+  .chart-data > summary { padding:8px 0; font-size:12.5px; }
+  .chart-text { font-size:12px; color:var(--ink-2); margin:6px 0 0; line-height:1.45; }
+  .gif-motion-control { display:inline-flex; align-items:center; justify-content:center;
+                        min-width:32px; min-height:32px; margin:4px 0; padding:4px 10px;
+                        color:var(--ink); background:var(--surface-2); border:1px solid var(--border);
+                        border-radius:8px; font:600 12px/1 var(--sans); cursor:pointer; }
+  .gif-motion-control:focus-visible { outline:2px solid var(--s2); outline-offset:2px; }
 
   text { font-family:var(--mono); }
   .tick { font-size:11px; fill:var(--muted); font-variant-numeric:tabular-nums; }
@@ -1197,7 +1288,6 @@ PAGE_CSS = r"""  :root {
   .b4-motion-note { display:none; }
   @media (prefers-reduced-motion: reduce) {
     * { transition:none !important; }
-    .b4-gif { display:none; }
     .b4-motion-note { display:block; }
   }
 """
@@ -1229,6 +1319,27 @@ if (theme) {
     theme.setAttribute("aria-label", light ? "Switch to dark mode" : "Switch to light mode");
   };
 }
+const gifImages = Array.from(document.querySelectorAll(".b4-gif[data-bb-gif-static]"));
+const gifButtons = Array.from(document.querySelectorAll("[data-bb-gif-toggle]"));
+const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+function setGifPaused(img, paused) {
+  img.src = paused ? img.dataset.bbGifStatic : img.dataset.bbGifAnimated;
+  const button = gifButtons.find(b => b.dataset.bbGifToggle === img.id);
+  if (button) {
+    button.textContent = paused ? "Play" : "Pause";
+    button.setAttribute("aria-label", paused ? "Play animation" : "Pause animation");
+    button.setAttribute("aria-pressed", paused ? "false" : "true");
+  }
+}
+gifButtons.forEach(button => button.addEventListener("click", () => {
+  const img = document.getElementById(button.dataset.bbGifToggle);
+  if (img) setGifPaused(img, button.getAttribute("aria-pressed") === "true");
+}));
+if (reducedMotion.matches) gifImages.forEach(img => setGifPaused(img, true));
+if (reducedMotion.addEventListener) reducedMotion.addEventListener("change", e => {
+  if (e.matches) gifImages.forEach(img => setGifPaused(img, true));
+});
+
 const el = (n, a, txt) => { const e = document.createElementNS(NS, n);
   for (const k in a) e.setAttribute(k, a[k]);
   if (txt !== undefined) e.textContent = txt; return e; };

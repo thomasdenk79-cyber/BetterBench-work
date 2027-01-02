@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import base64
 import contextvars
+import csv
 import html
 import json
 import math
@@ -24,6 +25,7 @@ from typing import Any
 
 from .engine_fields import MISSING
 from .machine import is_synthetic_server_meta
+from .metrics import paired_compare
 from .power import parse_power_csv
 
 # Report render timing collector (context-local; no per-frame timers).
@@ -168,12 +170,8 @@ def finalize_file_size(text: str, marker: str = "__FILESIZE__") -> str:
 # --------------------------------------------------------------------------- #
 # Provenance / server metadata
 # --------------------------------------------------------------------------- #
-def load_provenance(source_path: str | None) -> dict | None:
-    """Load sibling provenance for a report path, if one of the names exists.
-
-    Supports run-dir ``provenance.json`` and the ``--out`` sidecars
-    ``<stem>.provenance.json`` / ``<name>.provenance.json`` written by the CLI.
-    """
+def provenance_path_for(source_path: str | None) -> Path | None:
+    """Return the highest-precedence existing sibling provenance path."""
     if not source_path:
         return None
     path = Path(source_path)
@@ -192,15 +190,25 @@ def load_provenance(source_path: str | None) -> dict | None:
             path.parent / "provenance.json",
         ])
     for cand in candidates:
-        if not cand.is_file():
-            continue
-        try:
-            doc = json.loads(cand.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if isinstance(doc, dict):
-            return doc
+        if cand.is_file():
+            return cand
     return None
+
+
+def load_provenance(source_path: str | None) -> dict | None:
+    """Load sibling provenance for a report path, if one of the names exists.
+
+    Supports run-dir ``provenance.json`` and the ``--out`` sidecars
+    ``<stem>.provenance.json`` / ``<name>.provenance.json`` written by the CLI.
+    """
+    path = provenance_path_for(source_path)
+    if path is None:
+        return None
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return doc if isinstance(doc, dict) else None
 
 
 def _server_from_block(block: Any) -> dict[str, Any]:
@@ -721,6 +729,31 @@ def _telemetry_series(results: dict, tele: dict | None,
                 "post_tokens_reason": entry.get("post_tokens_reason"),
                 "summary_input_tokens": entry.get("summary_input_tokens"),
                 "summary_output_tokens": entry.get("summary_output_tokens"),
+                "compaction_wall_ms": _num(entry.get("compaction_wall_ms")),
+                "compaction_critical_path_share": _num(
+                    entry.get("compaction_critical_path_share")),
+                "compaction_critical_path_share_reason": (
+                    entry.get("compaction_critical_path_share_reason")),
+                "prefix_cache_hit_rate_pre": _num(
+                    entry.get("prefix_cache_hit_rate_pre")),
+                "prefix_cache_hit_rate_pre_reason": (
+                    entry.get("prefix_cache_hit_rate_pre_reason")),
+                "prefix_cache_hit_rate_post": _num(
+                    entry.get("prefix_cache_hit_rate_post")),
+                "prefix_cache_hit_rate_post_reason": (
+                    entry.get("prefix_cache_hit_rate_post_reason")),
+                "prefix_cache_hit_rate_drop": _num(
+                    entry.get("prefix_cache_hit_rate_drop")),
+                "prefix_cache_hit_rate_drop_reason": (
+                    entry.get("prefix_cache_hit_rate_drop_reason")),
+                "prefix_cache_counters_pre": (
+                    entry.get("prefix_cache_counters_pre")),
+                "prefix_cache_counters_post": (
+                    entry.get("prefix_cache_counters_post")),
+                "prefix_cache_pre_source": entry.get("prefix_cache_pre_source"),
+                "prefix_cache_post_source": entry.get("prefix_cache_post_source"),
+                "prefix_cache_pre_basis": entry.get("prefix_cache_pre_basis"),
+                "prefix_cache_post_basis": entry.get("prefix_cache_post_basis"),
                 "reason": entry.get("reason"),
             })
     for e in (results.get("events") or []):
@@ -768,10 +801,31 @@ def _telemetry_model(results: dict) -> dict:
             meas_teles.append(m["telemetry"])
     latest_sample = samples[-1] if samples else None
     latest_meas = meas_teles[-1] if meas_teles else None
-    # One consistent snapshot: the newest measurement telemetry when the run
-    # carries it, otherwise the newest provider sample.  Never mix the two
-    # sources' timestamps inside one model (P2 null-reason consistency).
-    snapshot = latest_meas if latest_meas is not None else latest_sample
+    # One consistent snapshot: prefer the newest provider sample when it
+    # carries additive SOTA/engine fields (or merge missing fresh fields into
+    # measurement telemetry). Never mix stale values as fresh; keep
+    # availability/status reasons from the freshest snapshot.
+    if isinstance(latest_sample, dict) and isinstance(latest_meas, dict):
+        additive_keys = (
+            "engine", "engine_metric_map", "requests_running", "requests_queued",
+            "requests_swapped", "kv_cache_usage_ratio", "prefix_cache_hit_rate",
+            "gpu_framebuffer_used_bytes", "gpu_framebuffer_free_bytes",
+            "gpu_framebuffer_reserved_bytes", "gpu_power_w", "gpu_energy_mj_total",
+            "gpu_util_pct", "gpu_temp_c")
+        sample_has_additive = any(latest_sample.get(k) is not None for k in additive_keys)
+        meas_has_additive = any(latest_meas.get(k) is not None for k in additive_keys)
+        if sample_has_additive and not meas_has_additive:
+            snapshot = dict(latest_meas)
+            for k, v in latest_sample.items():
+                if k not in snapshot or snapshot.get(k) is None:
+                    snapshot[k] = v
+            snapshot.setdefault("source", latest_sample.get("source") or "telemetry snapshot")
+        elif sample_has_additive and meas_has_additive:
+            snapshot = latest_sample
+        else:
+            snapshot = latest_meas
+    else:
+        snapshot = latest_meas if latest_meas is not None else latest_sample
 
     def g(key, *fallbacks):
         if isinstance(snapshot, dict):
@@ -878,6 +932,181 @@ def _telemetry_model(results: dict) -> dict:
             "kv_retained_blocks": g("kv_retained_blocks"),
             "kv_pinned_blocks": g("kv_pinned_blocks"),
             "kv_reclaimable_blocks": g("kv_reclaimable_blocks"),
+        },
+    }
+
+
+def _sota_missing(snapshot: dict | None, key: str,
+                  fallback: str = "not recorded") -> str | None:
+    if not isinstance(snapshot, dict):
+        return fallback
+    value = snapshot.get(f"{key}_reason")
+    if value not in (None, ""):
+        return str(value)
+    for entry in snapshot.get("missing") or []:
+        if isinstance(entry, dict) and entry.get("field") == key:
+            reason = entry.get("reason")
+            if reason not in (None, ""):
+                return str(reason)
+    return snapshot.get("reason") if key in (
+        "engine", "engine_metric_map", "requests_running", "requests_queued",
+        "requests_swapped", "kv_cache_usage_ratio", "prefix_cache_hit_rate",
+        "gpu_framebuffer_used_bytes", "gpu_framebuffer_free_bytes",
+        "gpu_framebuffer_reserved_bytes", "gpu_power_w",
+        "gpu_energy_mj_total", "gpu_util_pct", "gpu_temp_c") else fallback
+
+
+def _sota_telemetry_model(telemetry: dict) -> dict:
+    """One non-mixed engine snapshot; absent fields remain null+reason."""
+    snapshot = (telemetry.get("latest_measurement")
+                if isinstance(telemetry.get("latest_measurement"), dict)
+                else telemetry.get("latest_sample"))
+    if not isinstance(snapshot, dict):
+        return {"available": False, "reason": "no engine telemetry snapshot",
+                "source": None, "engine": None, "engine_metric_map": None,
+                "field_sources": {}, "metric_types": {}, "fields": {}}
+    keys = (
+        "requests_running", "requests_queued", "requests_swapped",
+        "kv_cache_usage_ratio", "prefix_cache_queries_total",
+        "prefix_cache_hits_total", "prefix_cache_hit_rate",
+        "kv_block_evictions_total", "kv_block_reuses_total",
+        "kv_block_lifetime_mean_s", "kv_block_idle_mean_s",
+        "kv_block_reuse_gap_mean_s", "gpu_framebuffer_used_bytes",
+        "gpu_framebuffer_free_bytes", "gpu_framebuffer_reserved_bytes",
+        "gpu_power_w", "gpu_energy_mj_total", "gpu_util_pct", "gpu_temp_c")
+    fields = {}
+    for key in keys:
+        value = _num(snapshot.get(key))
+        fields[key] = {
+            "value": value,
+            "reason": None if value is not None else
+                      _sota_missing(snapshot, key),
+            "source": ((snapshot.get("field_sources") or {}).get(key)
+                       if isinstance(snapshot.get("field_sources"), dict)
+                       else None),
+            "type": ((snapshot.get("metric_types") or {}).get(
+                (snapshot.get("field_sources") or {}).get(key, key))
+                     if isinstance(snapshot.get("field_sources"), dict)
+                     and isinstance(snapshot.get("metric_types"), dict)
+                     else None),
+        }
+    return {
+        "available": True,
+        "reason": snapshot.get("reason"),
+        "source": snapshot.get("source") or "telemetry snapshot",
+        "engine": snapshot.get("engine"),
+        "engine_metric_map": snapshot.get("engine_metric_map"),
+        "field_sources": dict(snapshot.get("field_sources") or {}),
+        "metric_types": dict(snapshot.get("metric_types") or {}),
+        "fields": fields,
+        "t_ns": _tele_time_ns(snapshot),
+        "clock_id": snapshot.get("clock_id"),
+    }
+
+
+def _sota_model(results: dict, fair: dict | None,
+                telemetry: dict) -> dict:
+    """Compact normalized P0-1/P0-3/P0-4/P0-6/P1-9 report view."""
+    results = results if isinstance(results, dict) else {}
+    fair = fair if isinstance(fair, dict) else {}
+    root, nested = _trajectory_measurement_list(results)
+    measurements = root if root else nested
+    declared = sum(1 for m in measurements
+                   if isinstance(m.get("declared_task_key"), str)
+                   and m["declared_task_key"].strip())
+    outcomes = {"passed": 0, "failed": 0, "unknown": 0, "missing": 0}
+    outcome_reasons: list[str] = []
+    facts = {"probed": 0, "passed": 0, "failed": 0, "unknown": 0,
+             "with_probes": 0}
+    for m in measurements:
+        outcome = m.get("outcome_check")
+        if not isinstance(outcome, dict):
+            outcomes["missing"] += 1
+        else:
+            status = outcome.get("status")
+            if status in ("passed", "failed", "unknown"):
+                outcomes[status] += 1
+            else:
+                outcomes["unknown"] += 1
+            if outcome.get("reason"):
+                outcome_reasons.append(str(outcome["reason"]))
+        retained = m.get("retained_facts")
+        if isinstance(retained, dict):
+            facts["with_probes"] += 1
+            for key in ("probed", "passed", "failed", "unknown"):
+                facts[key] += int(retained.get(key) or 0)
+    engine = _sota_telemetry_model(telemetry)
+    compactions = [row for row in (telemetry.get("series") or {}).get(
+        "compaction", []) if isinstance(row, dict)]
+    return {
+        "outcome": {
+            "pass_pow_k": _num(fair.get("pass_pow_k")),
+            "pass_pow_k_reason": fair.get("pass_pow_k_reason"),
+            "pass_pow_k_k": fair.get("pass_pow_k_k"),
+            "pass_pow_k_basis": fair.get("pass_pow_k_basis"),
+            "pass_pow_k_groups": fair.get("pass_pow_k_groups"),
+            "pass_pow_k_all_passed": fair.get("pass_pow_k_all_passed"),
+            "pass_pow_k_unknown_groups": fair.get("pass_pow_k_unknown_groups"),
+            "pass_pow_k_by_k": fair.get("pass_pow_k_by_k") or {},
+            "measurements": len(measurements),
+            "declared_task_keys": declared,
+            "outcome_checks": outcomes,
+            "outcome_reasons": sorted(set(outcome_reasons)),
+            "fact_probes": facts,
+        },
+        "engine_telemetry": engine,
+        "compaction": {
+            "rows": compactions,
+            "total": fair.get("prefix_cache_compactions_total"),
+            "hit_rate_pre": _num(fair.get("prefix_cache_hit_rate_pre")),
+            "hit_rate_pre_reason": fair.get("prefix_cache_hit_rate_pre_reason"),
+            "hit_rate_post": _num(fair.get("prefix_cache_hit_rate_post")),
+            "hit_rate_post_reason": fair.get("prefix_cache_hit_rate_post_reason"),
+            "hit_rate_drop": _num(fair.get("prefix_cache_hit_rate_drop")),
+            "hit_rate_drop_reason": fair.get("prefix_cache_hit_rate_drop_reason"),
+            "hit_rate_drop_max": _num(
+                fair.get("prefix_cache_hit_rate_drop_max")),
+            "critical_path_share": _num(
+                fair.get("compaction_critical_path_share")),
+            "critical_path_share_reason": fair.get(
+                "compaction_critical_path_share_reason"),
+            "critical_path_basis": fair.get(
+                "compaction_critical_path_share_basis"),
+        },
+        "slo": {
+            "declared": fair.get("slo_declared"),
+            "thresholds": fair.get("slo_thresholds"),
+            "goodput_per_s": _num(fair.get("slo_goodput_per_s")),
+            "goodput_reason": fair.get("slo_goodput_per_s_reason"),
+            "attainment_pct": _num(fair.get("slo_attainment_pct")),
+            "attainment_reason": fair.get("slo_attainment_pct_reason"),
+            "qualified_turns": fair.get("slo_qualified_turns"),
+            "evaluated_turns": fair.get("slo_evaluated_turns"),
+            "error_turns": fair.get("slo_error_turns"),
+            "miss_turns": fair.get("slo_miss_turns"),
+            "missing_metric_turns": fair.get("slo_missing_metric_turns"),
+            "by_metric": fair.get("slo_by_metric") or {},
+            "basis": fair.get("slo_basis"),
+            "reason": fair.get("slo_reason"),
+            "separate_from": "useful_completions_per_s",
+        },
+        "energy": {
+            "gross_energy_j": _num(fair.get("gross_energy_j")),
+            "gross_energy_reason": fair.get("gross_energy_j_reason"),
+            "energy_per_output_token_j": _num(
+                fair.get("energy_per_output_token_j")),
+            "energy_per_output_token_reason": fair.get(
+                "energy_per_output_token_j_reason"),
+            "isl_median": _num(fair.get("isl_tokens_median")),
+            "isl_median_reason": fair.get("isl_tokens_median_reason"),
+            "osl_median": _num(fair.get("osl_tokens_median")),
+            "osl_median_reason": fair.get("osl_tokens_median_reason"),
+            "isl_distribution": fair.get("isl_tokens_distribution") or {},
+            "osl_distribution": fair.get("osl_tokens_distribution") or {},
+            "boundary": fair.get("energy_boundary"),
+            "non_gpu_energy": fair.get("non_gpu_energy"),
+            "non_gpu_caveat": fair.get("energy_non_gpu_caveat"),
+            "denominator": fair.get("energy_denominator") or {},
         },
     }
 
@@ -1017,8 +1246,10 @@ def build_run_b4(results: dict, provenance: dict | None = None) -> dict:
     ept, ept_src = total_energy_per_token(erows)
     pref, pref_src = _headline_prefill(results)
     dec, dec_src = _headline_decode(results)
-    from .report import effective_env
+    from .report import budget_limits_line, claim_type, effective_env
     env = effective_env(results, prov)
+    claim, claim_reason = claim_type(results, prov)
+    budget, budget_reason = budget_limits_line(results)
     cfg = results.get("config") if isinstance(results.get("config"), dict) else {}
     measurement = results.get("measurement") if isinstance(
         results.get("measurement"), dict) else {}
@@ -1071,6 +1302,10 @@ def build_run_b4(results: dict, provenance: dict | None = None) -> dict:
         "decode_source": dec_src,
         "energy_per_token_j": ept,
         "energy_source": ept_src,
+        "claim_type": claim,
+        "claim_type_reason": claim_reason,
+        "budget_limits": budget,
+        "budget_limits_reason": budget_reason,
         "limitations": limits,
         "verdict": _run_verdict(pref, dec, ept, limits),
         "concurrency": _concurrency_series(results),
@@ -1095,6 +1330,7 @@ def build_run_b4(results: dict, provenance: dict | None = None) -> dict:
         "peer_group_common_wall_ms": peer["peer_group_common_wall_ms"],
         "missing": peer["missing"],
         "fairness": fair,
+        "sota": _sota_model(results, fair, telemetry),
         "trajectory": _trajectory_model(results, fair, telemetry),
     }
 
@@ -1384,7 +1620,7 @@ def _trajectory_missing(value: Any, reason: Any = None) -> str:
     return f"{MISSING} ({reason or 'reason not recorded'})"
 
 
-def _trajectory_group(measurements: list[dict]) -> dict:
+def _trajectory_group(measurements: list[dict], *, useful_fn=None) -> dict:
     """One matched stratum: explicit denominators, no comparison fallback."""
     prod = [m for m in measurements if m.get("kind") == "productive"]
     comp = [m for m in measurements if m.get("kind") == "compaction"]
@@ -1394,13 +1630,16 @@ def _trajectory_group(measurements: list[dict]) -> dict:
                 if v is not None]
     prompts = [v for v in (_num(m.get("prompt_tokens")) for m in prod)
                if v is not None]
+    def useful(m: dict) -> bool:
+        if useful_fn is not None:
+            return useful_fn(m) == "verified"
+        return m.get("usefulness") == "verified"
     return {
         "turns": len(measurements), "productive_turns": len(prod),
         "compaction_turns": len(comp), "ok_turns": len(ok),
         "errors": sum(1 for m in measurements if m.get("status") == "error"),
         "unknown": sum(1 for m in measurements if m.get("status") == "unknown"),
-        "useful_completions": sum(1 for m in measurements
-                                  if m.get("useful_turn") is True),
+        "useful_completions": sum(1 for m in measurements if useful(m)),
         "productive_completion_tokens": sum(
             m.get("completion_tokens") or 0 for m in ok
             if isinstance(m.get("completion_tokens"), int)),
@@ -1431,6 +1670,15 @@ def _trajectory_model(results: dict, fair: dict | None,
             rollup_reason = f"trajectory.summarize_trajectory failed: {exc}"
     included = [m for m in measurements if not m.get("excluded_from_aggregates")]
     excluded = [m for m in measurements if m.get("excluded_from_aggregates")]
+    # One normalized usefulness source for the report tables, identical to
+    # fairness.fairness_summary (no renderer-private useful_turn counting).
+    from . import fairness as fairness_mod
+    run_events_all, _ = fairness_mod._events_measurements(results)
+
+    def _useful_state(m: dict) -> str:
+        return fairness_mod.usefulness_of(
+            m, run_events_all, sessions, results)[0]
+
     by_category: dict[str, list[dict]] = {}
     by_block: dict[str, list[dict]] = {}
     by_c: dict[str, list[dict]] = {}
@@ -1458,10 +1706,11 @@ def _trajectory_model(results: dict, fair: dict | None,
         return {"key": key, "raw": raw,
                 "rollup": roll if isinstance(roll, dict) else None}
 
-    category_rows = [with_rollup(k, _trajectory_group(v), "per_category",
-                                 all_category)
+    category_rows = [with_rollup(k, _trajectory_group(v, useful_fn=_useful_state),
+                                 "per_category", all_category)
                      for k, v in sorted(by_category.items())]
-    block_rows = [with_rollup(k, _trajectory_group(v), "per_block", all_block)
+    block_rows = [with_rollup(k, _trajectory_group(v, useful_fn=_useful_state),
+                              "per_block", all_block)
                   for k, v in sorted(by_block.items())]
     scaling = fair.get("scaling_by_concurrency") or {}
 
@@ -1482,7 +1731,8 @@ def _trajectory_model(results: dict, fair: dict | None,
         key = f"C{lv}"
         entry = scaling_by_num.get(lv)
         roll = roll_by_num.get(lv)
-        c_raw = _trajectory_group(by_c_by_num.get(lv, []))
+        c_raw = _trajectory_group(by_c_by_num.get(lv, []),
+                                  useful_fn=_useful_state)
         c_raw["total"] = len(all_c_by_num.get(lv, []))
         c_rows.append({"key": key, "raw": c_raw, "scaling": entry,
                        "rollup": roll if isinstance(roll, dict) else None})
@@ -1959,6 +2209,11 @@ def render_run_overview_html(model: dict) -> str:
                       f"SHA {ov.get('engine_sha', MISSING)}"),
         row("Getestete PR-Patches", ov.get("patches", MISSING)),
         row("Methode", ov.get("method", MISSING)),
+        row("Claim-Typ", f"{ov.get('claim_type', MISSING)} "
+                         f"({ov.get('claim_type_reason', 'reason not recorded')})"),
+        row("Budget / Grenzen", f"{ov.get('budget_limits', MISSING)}"
+                                + (f" ({ov['budget_limits_reason']})"
+                                   if ov.get("budget_limits_reason") else "")),
         row("Host / Zeit", f"{ov.get('host', MISSING)} · "
                            f"{ov.get('timestamp', MISSING)}"),
     ]
@@ -2011,7 +2266,14 @@ def render_run_overview_html(model: dict) -> str:
         f'{_esc(ov.get("gpu", MISSING))} · <strong>Engine/Patch:</strong> '
         f'{_esc(ov.get("engine", MISSING))}; '
         f'{_esc(ov.get("patches", MISSING))} · <strong>Methode:</strong> '
-        f'{_esc(ov.get("method", MISSING))}</p>')
+        f'{_esc(ov.get("method", MISSING))}</p>'
+        f'<p class="decision-context"><strong>Claim-Typ:</strong> '
+        f'{_esc(ov.get("claim_type", MISSING))} '
+        f'({_esc(ov.get("claim_type_reason", "reason not recorded"))}) · '
+        f'<strong>Budget / Grenzen:</strong> '
+        f'{_esc(ov.get("budget_limits", MISSING))}'
+        + (f' ({_esc(ov["budget_limits_reason"])})'
+           if ov.get("budget_limits_reason") else '') + '</p>')
     traj = model.get("trajectory") or {}
     return (
         '<section class="b4 b4-overview">'
@@ -2044,6 +2306,11 @@ def render_run_overview_md(model: dict) -> str:
            f"**Modell:** {ov.get('model', MISSING)} · **GPU:** {ov.get('gpu', MISSING)} · "
            f"**Engine/Patch:** {ov.get('engine', MISSING)}; {ov.get('patches', MISSING)} · "
            f"**Methode:** {ov.get('method', MISSING)}", "",
+           f"**Claim-Typ:** {ov.get('claim_type', MISSING)} "
+           f"({ov.get('claim_type_reason', 'reason not recorded')})", "",
+           f"**Budget / Grenzen:** {ov.get('budget_limits', MISSING)}"
+           + (f" ({ov['budget_limits_reason']})"
+              if ov.get("budget_limits_reason") else ""), "",
            "| Headline | Wert | Quelle |", "|---|---:|---|",
            f"| Prefill tok/s (Headline) | {_fmt_num(ov.get('prefill_tps'), 1)} | {ov.get('prefill_source', MISSING)} |",
            f"| Decode tok/s | {_fmt_num(ov.get('decode_tps'), 1)} | {ov.get('decode_source', MISSING)} |",
@@ -2115,6 +2382,187 @@ def _power_series_table_md(rows: list[tuple]) -> str:
     out.append("")
     return "\n".join(out)
 
+
+
+def _sota_rows(sota: dict) -> list[tuple[str, str]]:
+    """One value list shared verbatim by HTML and Markdown."""
+    sota = sota if isinstance(sota, dict) else {}
+    outcome = sota.get("outcome") or {}
+    engine = sota.get("engine_telemetry") or {}
+    compaction = sota.get("compaction") or {}
+    slo = sota.get("slo") or {}
+    energy = sota.get("energy") or {}
+    checks = outcome.get("outcome_checks") or {}
+    facts = outcome.get("fact_probes") or {}
+    rows = [
+        ("Outcome pass^k", _fair_num(
+            outcome.get("pass_pow_k"), 4, outcome.get("pass_pow_k_reason"))),
+        ("pass^k k / Gruppen / all passed / unknown",
+         f"{_clean(outcome.get('pass_pow_k_k'))} / "
+         f"{_clean(outcome.get('pass_pow_k_groups'))} / "
+         f"{_clean(outcome.get('pass_pow_k_all_passed'))} / "
+         f"{_clean(outcome.get('pass_pow_k_unknown_groups'))}"),
+        ("pass^k Basis", _clean(outcome.get("pass_pow_k_basis"))),
+        ("pass^k by k", _clean(outcome.get("pass_pow_k_by_k"))),
+        ("Outcome / deklarierte Tasks / Messungen",
+         f"passed={_clean(checks.get('passed'))}, "
+         f"failed={_clean(checks.get('failed'))}, "
+         f"unknown={_clean(checks.get('unknown'))}, "
+         f"missing={_clean(checks.get('missing'))}; "
+         f"declared_task_keys={_clean(outcome.get('declared_task_keys'))}; "
+         f"measurements={_clean(outcome.get('measurements'))}"),
+        ("Fact-Probes (getrennte Diagnose)",
+         f"with_retained_facts={_clean(facts.get('with_probes'))}, "
+         f"probed={_clean(facts.get('probed'))}, "
+         f"passed={_clean(facts.get('passed'))}, "
+         f"failed={_clean(facts.get('failed'))}, "
+         f"unknown={_clean(facts.get('unknown'))}"),
+        ("Engine-Telemetrie Quelle",
+         _clean(engine.get("source")) + " · engine="
+         + _clean(engine.get("engine")) + " · map="
+         + _clean(engine.get("engine_metric_map"))),
+    ]
+    if not engine.get("available"):
+        rows.append(("Engine-Telemetrie",
+                     f"{MISSING} ({_clean(engine.get('reason'))})"))
+    else:
+        for key, entry in (engine.get("fields") or {}).items():
+            if not isinstance(entry, dict):
+                continue
+            value = _fair_num(entry.get("value"), 4)
+            detail = []
+            if entry.get("source"):
+                detail.append(f"source={entry['source']}")
+            if entry.get("type"):
+                detail.append(f"type={entry['type']}")
+            if entry.get("value") is None and entry.get("reason"):
+                detail.append(f"reason={entry['reason']}")
+            rows.append((key, value + (" (" + " · ".join(detail) + ")"
+                                        if detail else "")))
+    rows += [
+        ("Compaction Prefix-Cache total",
+         _clean(compaction.get("total"))),
+        ("Prefix-Cache pre / post / drop",
+         f"{_fair_num(compaction.get('hit_rate_pre'), 4, compaction.get('hit_rate_pre_reason'))} / "
+         f"{_fair_num(compaction.get('hit_rate_post'), 4, compaction.get('hit_rate_post_reason'))} / "
+         f"{_fair_num(compaction.get('hit_rate_drop'), 4, compaction.get('hit_rate_drop_reason'))}"),
+        ("Prefix-Cache drop max",
+         _fair_num(compaction.get("hit_rate_drop_max"), 4)),
+        ("Compaction Critical-Path Share",
+         _fair_num(compaction.get("critical_path_share"), 4,
+                   compaction.get("critical_path_share_reason"))),
+        ("Critical-Path Basis",
+         _clean(compaction.get("critical_path_basis"))),
+        ("SLO deklariert / Schwellen",
+         f"{_clean(slo.get('declared'))} · {_clean(slo.get('thresholds'))}"),
+        ("SLO goodput / s",
+         _fair_num(slo.get("goodput_per_s"), 4, slo.get("goodput_reason"))),
+        ("SLO attainment %",
+         _fair_num(slo.get("attainment_pct"), 2, slo.get("attainment_reason"))),
+        ("SLO Turns qualified/evaluated/error/miss/missing-metric",
+         f"{_clean(slo.get('qualified_turns'))}/{_clean(slo.get('evaluated_turns'))}/"
+         f"{_clean(slo.get('error_turns'))}/{_clean(slo.get('miss_turns'))}/"
+         f"{_clean(slo.get('missing_metric_turns'))}"),
+        ("SLO by metric", _clean(slo.get("by_metric"))),
+        ("SLO Basis / getrennt von",
+         f"{_clean(slo.get('basis'))} · separate from "
+         f"{_clean(slo.get('separate_from'))}"),
+        ("SLO Reason", _clean(slo.get("reason"))),
+        ("Gross energy J",
+         _fair_num(energy.get("gross_energy_j"), 3,
+                   energy.get("gross_energy_reason"))),
+        ("Energy / output token J",
+         _fair_num(energy.get("energy_per_output_token_j"), 6,
+                   energy.get("energy_per_output_token_reason"))),
+        ("ISL / OSL Median",
+         f"{_fair_num(energy.get('isl_median'), 1, energy.get('isl_median_reason'))} / "
+         f"{_fair_num(energy.get('osl_median'), 1, energy.get('osl_median_reason'))}"),
+        ("ISL / OSL Distribution",
+         f"{_clean(energy.get('isl_distribution'))} · "
+         f"{_clean(energy.get('osl_distribution'))}"),
+        ("Energy boundary / non-GPU",
+         f"{_clean(energy.get('boundary'))} · {_clean(energy.get('non_gpu_energy'))}"),
+        ("Non-GPU Caveat", _clean(energy.get("non_gpu_caveat"))),
+        ("Energy denominator", _clean(energy.get("denominator"))),
+    ]
+    return rows
+
+
+def _sota_compaction_rows(sota: dict) -> list[list[str]]:
+    out: list[list[str]] = []
+    for row in (sota.get("compaction") or {}).get("rows") or []:
+        out.append([
+            _clean(row.get("agent_id")), _clean(row.get("turn")),
+            _clean(row.get("status")),
+            _fair_num(row.get("prefix_cache_hit_rate_pre"), 4,
+                      row.get("prefix_cache_hit_rate_pre_reason")),
+            _fair_num(row.get("prefix_cache_hit_rate_post"), 4,
+                      row.get("prefix_cache_hit_rate_post_reason")),
+            _fair_num(row.get("prefix_cache_hit_rate_drop"), 4,
+                      row.get("prefix_cache_hit_rate_drop_reason")),
+            _fair_num(row.get("compaction_wall_ms"), 1),
+            _fair_num(row.get("compaction_critical_path_share"), 4,
+                      row.get("compaction_critical_path_share_reason")),
+            _clean(row.get("prefix_cache_pre_source")),
+            _clean(row.get("prefix_cache_post_source")),
+        ])
+    return out
+
+
+_SOTA_COMPACTION_HEADERS = [
+    "agent", "turn", "status", "pre hit rate", "post hit rate", "drop",
+    "compaction wall ms", "critical-path share", "pre source", "post source",
+]
+
+
+def _sota_html(model: dict) -> str:
+    sota = model.get("sota") or {}
+    rows = "".join(
+        f"<tr><td>{_esc(label)}</td><td>{_esc(value)}</td></tr>"
+        for label, value in _sota_rows(sota))
+    compaction_rows = _sota_compaction_rows(sota)
+    compaction = ""
+    if compaction_rows:
+        head = "".join(f"<th>{_esc(x)}</th>" for x in _SOTA_COMPACTION_HEADERS)
+        compaction = (
+            '<details class="chart-data"><summary>Compaction-Rohdaten '
+            '(dieselben normalisierten Felder wie Markdown)</summary>'
+            '<div class="tscroll"><table><thead><tr>' + head
+            + '</tr></thead><tbody>'
+            + "".join(_html_row(row) for row in compaction_rows)
+            + '</tbody></table></div></details>')
+    else:
+        compaction = (f'<p class="note">Compaction-Rohdaten: {MISSING} '
+                      '(keine Compactions in der normalisierten Zeitreihe).</p>')
+    return (
+        '<section class="b4 b4-sota"><h2>SOTA: Outcome, Engine, Compaction, SLO, Energie</h2>'
+        '<p class="note">Ein normalisiertes Modell aus gemeldeten Producer-Feldern; '
+        'fehlende Werte bleiben <code>not supplied</code> mit Reason. Outcome ist '
+        'getrennt von Fact-Probes; SLO ist getrennt von useful completions.</p>'
+        '<div class="tscroll"><table class="kv"><caption>SOTA-Kurzübersicht</caption>'
+        '<thead><tr><th>Feld</th><th>Wert</th></tr></thead><tbody>'
+        + rows + '</tbody></table></div>' + compaction + '</section>')
+
+
+def _sota_md(model: dict) -> str:
+    sota = model.get("sota") or {}
+    out = ["## SOTA: Outcome, Engine, Compaction, SLO, Energie", "",
+           "*Ein normalisiertes Modell aus gemeldeten Producer-Feldern; "
+           "fehlende Werte bleiben `not supplied` mit Reason. Outcome ist "
+           "getrennt von Fact-Probes; SLO ist getrennt von useful completions.*", "",
+           "| Feld | Wert |", "|---|---|"]
+    out += [_md_row([label, value]) for label, value in _sota_rows(sota)]
+    compaction_rows = _sota_compaction_rows(sota)
+    if compaction_rows:
+        out += ["", "### Compaction-Rohdaten", "",
+                _md_row(_SOTA_COMPACTION_HEADERS),
+                _md_row(["---"] * len(_SOTA_COMPACTION_HEADERS))]
+        out += [_md_row(row) for row in compaction_rows]
+    else:
+        out += ["", f"*Compaction-Rohdaten: {MISSING} (keine Compactions "
+                    "in der normalisierten Zeitreihe).*"]
+    out.append("")
+    return "\n".join(out)
 
 
 def _tele_reason(tele: dict, key: str) -> str | None:
@@ -2262,19 +2710,18 @@ def render_run_b4_html(results: dict, provenance: dict | None = None) -> str:
     else:
         parts.append(owner_fields_html(model))
     parts.append(_telemetry_html(model))
+    parts.append(_sota_html(model))
     parts.append('<section class="b4 b4-power"><h2>Leistung, Wattkurve und Energie</h2>')
     if pm.get("available") and pm.get("gpus"):
         parts.append(render_watt_svg([{"label": single_label, "power": pm}]))
-        gif = animated_watt_gif([{"label": single_label, "power": pm}])
-        if gif:
-            parts.append(
-                '<figure class="b4-chart-card"><figcaption><span class="t">'
-                'Animierte Wattkurve (Playhead über die Zeit)</span></figcaption>'
-                f'<img class="b4-gif" src="data:image/gif;base64,{base64.b64encode(gif).decode()}" '
-                'alt="Animierte Wattkurve je GPU mit Playhead; erste Frame zeigt alle Kurven">'
-                '<p class="note b4-motion-note">Animation ausgeblendet '
-                '(prefers-reduced-motion); statische SVG-Kurve und Tabelle zeigen '
-                'dieselben Werte.</p></figure>')
+        gif_parts = animated_watt_gif_parts(
+            [{"label": single_label, "power": pm}])
+        if gif_parts:
+            parts.append(_gif_figure_html(
+                "bb-gif-watt-single", "Animierte Wattkurve (Playhead über die Zeit)",
+                "Animierte Wattkurve je GPU mit Playhead; erster Frame zeigt alle Kurven",
+                gif_parts, "Die statische SVG-Kurve und die Tabelle enthalten "
+                "dieselben Werte."))
     else:
         parts.append(f'<p class="note">Wattkurve: {MISSING} '
                      f'({_esc(pm.get("reason") or "kein Power-Log geliefert")}).</p>')
@@ -2296,6 +2743,7 @@ def render_run_b4_markdown(results: dict, provenance: dict | None = None) -> str
     else:
         out += "\n" + owner_fields_md(model)
     out += "\n" + _telemetry_md(model)
+    out += "\n" + _sota_md(model)
     pm = model["power"]
     out += "\n### Leistung, Wattkurve und Energie\n\n"
     if pm.get("available"):
@@ -2312,6 +2760,252 @@ def render_run_b4_markdown(results: dict, provenance: dict | None = None) -> str
     if traj.get("present"):
         out += "\n" + owner_fields_md(model)
     return out
+
+
+# --------------------------------------------------------------------------- #
+# Additive CSV sidecars projected from the same normalized report model
+# --------------------------------------------------------------------------- #
+def _csv_value(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, (dict, list, tuple)):
+        return json.dumps(value, ensure_ascii=False, sort_keys=True)
+    if (isinstance(value, float) and value.is_integer()
+            and abs(value) < 1e16):
+        return str(int(value))
+    return str(value)
+
+
+def _measurement_reason(measurement: dict, key: str,
+                        fallback: str = "not recorded") -> str:
+    explicit = measurement.get(f"{key}_reason")
+    if explicit not in (None, ""):
+        return str(explicit)
+    for entry in measurement.get("missing") or []:
+        if isinstance(entry, dict) and entry.get("field") == key:
+            reason = entry.get("reason")
+            if reason not in (None, ""):
+                return str(reason)
+    return fallback
+
+
+def _csv_rows_to_text(rows: list[dict], columns: list[str]) -> str:
+    import io
+    out = io.StringIO(newline="")
+    writer = csv.DictWriter(out, fieldnames=columns, lineterminator="\n")
+    writer.writeheader()
+    writer.writerows(rows)
+    return out.getvalue()
+
+
+def build_csv_sidecars(doc: dict, *, model: dict | None = None) -> dict[str, str]:
+    """Project ``measurements.csv`` and ``rollups.csv`` without remeasuring.
+
+    The input document is the sole source. Nullable fields are emitted empty
+    and paired with an explicit ``*_reason`` column; no zero is substituted.
+    """
+    doc = doc if isinstance(doc, dict) else {}
+    model = model if isinstance(model, dict) else build_run_b4(doc)
+    root, nested = _trajectory_measurement_list(doc)
+    measurements = root if root else nested
+    measurement_columns = [
+        "source_index", "agent_id", "session_id", "cycle", "block", "block_id",
+        "category", "stage", "turn", "kind", "status", "prompt_tokens",
+        "prompt_tokens_reason", "completion_tokens", "completion_tokens_reason",
+        "wall_ms", "wall_ms_reason", "ttft_ms", "ttft_ms_reason",
+        "decode_tps", "decode_tps_reason", "prefill_tps", "prefill_tps_reason",
+        "energy_per_token_j", "energy_per_token_j_reason", "useful_turn",
+        "useful_turn_reason", "quality_verified", "quality_verified_reason",
+        "excluded_from_aggregates", "excluded_reason", "terminal_status",
+        "terminal_status_reason", "empty_response_reason", "telemetry_status",
+        "telemetry_reason", "kv_used_tokens", "kv_used_tokens_reason",
+        "kv_capacity_tokens", "kv_capacity_tokens_reason",
+        "kv_free_tokens", "kv_free_tokens_reason",
+        "expert_demand_hit_rate", "expert_demand_hit_rate_reason",
+    ]
+    measurement_rows: list[dict] = []
+    for idx, m in enumerate(measurements):
+        tele = m.get("telemetry") if isinstance(m.get("telemetry"), dict) else {}
+        row = {"source_index": idx}
+        for key in ("agent_id", "session_id", "cycle", "block", "block_id",
+                    "category", "stage", "turn", "kind", "status",
+                    "excluded_from_aggregates", "excluded_reason",
+                    "terminal_status", "empty_response_reason"):
+            row[key] = _csv_value(m.get(key))
+        for key in ("prompt_tokens", "completion_tokens", "wall_ms", "ttft_ms",
+                    "decode_tps", "prefill_tps", "energy_per_token_j"):
+            value = _num(m.get(key))
+            row[key] = _csv_value(value)
+            row[f"{key}_reason"] = ("" if value is not None else
+                                    _measurement_reason(m, key))
+        for key in ("useful_turn", "quality_verified"):
+            value = m.get(key)
+            row[key] = _csv_value(value)
+            row[f"{key}_reason"] = ("" if value is not None else
+                                    _measurement_reason(m, key))
+        row["telemetry_status"] = _csv_value(tele.get("status"))
+        row["telemetry_reason"] = _csv_value(tele.get("reason"))
+        for key in ("kv_used_tokens", "kv_capacity_tokens", "kv_free_tokens",
+                    "expert_demand_hit_rate"):
+            value = _num(tele.get(key))
+            row[key] = _csv_value(value)
+            row[f"{key}_reason"] = ("" if value is not None else
+                                    _measurement_reason(tele, key,
+                                                        "telemetry not recorded"))
+        measurement_rows.append(row)
+
+    traj = model.get("trajectory") or {}
+    fair = model.get("fairness") or {}
+    rollup_columns = [
+        "scope", "key", "turns", "turns_reason", "productive_turns",
+        "productive_turns_reason", "compaction_turns",
+        "compaction_turns_reason", "ok_turns", "ok_turns_reason", "errors",
+        "errors_reason", "unknown_turns", "unknown_turns_reason", "unknown",
+        "unknown_reason", "useful_completions",
+        "useful_completions_reason", "productive_completion_tokens",
+        "productive_completion_tokens_reason", "mean_prompt_tokens",
+        "mean_prompt_tokens_reason", "wall_ms_median", "wall_ms_median_reason",
+        "ttft_ms_median", "ttft_ms_median_reason", "total", "total_reason",
+        "useful_rate", "useful_rate_reason", "mean_tpot_ms",
+        "mean_tpot_ms_reason", "active_s", "active_s_reason",
+        "compactions", "compactions_reason", "refusal_events",
+        "refusal_events_reason", "cancellation_events",
+        "cancellation_events_reason", "energy_j", "energy_j_reason",
+        "status", "status_reason", "stop_reason", "stop_reason_reason",
+        "not_useful_reasons", "not_useful_reasons_reason", "source_reason",
+    ]
+    rollup_rows: list[dict] = []
+
+    def add_rollup(scope: str, key: str, raw: dict, roll: dict | None,
+                   source_reason: str | None = None) -> None:
+        row = {"scope": scope, "key": key}
+        for field in ("turns", "productive_turns", "compaction_turns", "ok_turns",
+                      "errors", "unknown_turns", "unknown", "useful_completions",
+                      "productive_completion_tokens", "mean_prompt_tokens",
+                      "wall_ms_median", "ttft_ms_median", "useful_rate",
+                      "mean_tpot_ms", "active_s", "compactions",
+                      "refusal_events", "cancellation_events", "energy_j"):
+            candidate = raw.get(field)
+            if candidate is None and isinstance(roll, dict):
+                candidate = roll.get(field)
+            if candidate is None and field == "unknown_turns":
+                candidate = raw.get("unknown")
+            value = _num(candidate)
+            row[field] = _csv_value(value)
+            row[f"{field}_reason"] = ("" if value is not None else
+                                      (source_reason or "rollup value not recorded"))
+        total = _num(raw.get("total"))
+        row["total"] = _csv_value(total)
+        row["total_reason"] = "" if total is not None else "not recorded"
+        for field in ("status", "stop_reason", "not_useful_reasons"):
+            value = raw.get(field)
+            if value is None and isinstance(roll, dict):
+                value = roll.get(field)
+            row[field] = _csv_value(value)
+            row[f"{field}_reason"] = ("" if value not in (None, "") else
+                                      (source_reason or "rollup value not recorded"))
+        row["source_reason"] = source_reason or ""
+        rollup_rows.append(row)
+
+    for row in traj.get("category_rows") or []:
+        add_rollup("category", str(row.get("key")), row.get("raw") or {},
+                   row.get("rollup"), traj.get("rollup_reason"))
+    for row in traj.get("block_rows") or []:
+        add_rollup("block", str(row.get("key")), row.get("raw") or {},
+                   row.get("rollup"), traj.get("rollup_reason"))
+    for row in traj.get("c_rows") or []:
+        add_rollup("concurrency", str(row.get("key")), row.get("raw") or {},
+                   row.get("rollup"), traj.get("rollup_reason"))
+    prod_ms = [m for m in measurements
+               if isinstance(m, dict) and m.get("kind") == "productive"]
+    ok_ms = [m for m in prod_ms if m.get("status") == "ok"]
+    prompt_vals = [v for v in (_num(m.get("prompt_tokens")) for m in prod_ms)
+                   if v is not None]
+    wall_vals = [v for v in (_num(m.get("wall_ms")) for m in measurements
+                             if isinstance(m, dict)) if v is not None]
+    ttft_vals = [v for v in (_num(m.get("ttft_ms")) for m in measurements
+                             if isinstance(m, dict)) if v is not None]
+    run_events = [e for e in (doc.get("events") or []) if isinstance(e, dict)]
+    den = fair.get("denominators") if isinstance(fair.get("denominators"), dict) else {}
+    unknown_turns = den.get("unknown_turns_count")
+    if unknown_turns is None:
+        unknown_turns = sum(1 for m in measurements
+                            if isinstance(m, dict)
+                            and m.get("status") == "unknown")
+    compactions_count = sum(
+        len(s.get("compactions") or []) for s in (doc.get("sessions") or [])
+        if isinstance(s, dict))
+    overall = {
+        "turns": len(measurements), "productive_turns": fair.get("productive_turns"),
+        "compaction_turns": fair.get("compaction_turns"),
+        "ok_turns": len(ok_ms),
+        "errors": sum(1 for m in measurements
+                      if isinstance(m, dict) and m.get("status") == "error"),
+        "unknown_turns": unknown_turns,
+        "unknown": sum(1 for m in measurements
+                       if isinstance(m, dict) and m.get("status") == "unknown"),
+        "useful_completions": fair.get("useful_completions_total"),
+        "productive_completion_tokens": fair.get("productive_completion_tokens"),
+        "mean_prompt_tokens": (sum(prompt_vals) / len(prompt_vals)
+                               if prompt_vals else None),
+        "wall_ms_median": (statistics.median(wall_vals) if wall_vals else None),
+        "ttft_ms_median": (statistics.median(ttft_vals) if ttft_vals else None),
+        "total": len(measurements),
+        "useful_rate": fair.get("useful_completions_per_s"),
+        "mean_tpot_ms": None, "active_s": None,
+        "compactions": compactions_count,
+        "refusal_events": sum(1 for e in run_events
+                              if e.get("event") == "refusal"),
+        "cancellation_events": sum(1 for e in run_events
+                                   if e.get("event") == "cancellation_observed"),
+        "energy_j": fair.get("energy_j"),
+    }
+    add_rollup("overall", "run", overall, {},
+               traj.get("rollup_reason") or "overall run rollup")
+
+    for row in traj.get("agent_rows") or []:
+        raw = dict(row)
+        raw.setdefault("unknown_turns", raw.get("unknown_turns"))
+        raw.setdefault("compactions", raw.get("compactions"))
+        raw.setdefault("refusal_events", raw.get("refusal_events"))
+        raw.setdefault("cancellation_events", raw.get("cancellation_events"))
+        add_rollup("agent", str(row.get("agent_id") or MISSING), raw, {},
+                   "agent rollup from normalized fairness/trajectory model")
+        out = rollup_rows[-1]
+        for key in ("status", "stop_reason", "not_useful_reasons"):
+            out[key] = _csv_value(row.get(key))
+            out[f"{key}_reason"] = ("" if row.get(key) not in (None, "")
+                                    else "agent rollup not recorded")
+
+    return {
+        "measurements.csv": _csv_rows_to_text(measurement_rows,
+                                               measurement_columns),
+        "rollups.csv": _csv_rows_to_text(rollup_rows, rollup_columns),
+    }
+
+
+def write_csv_sidecars(doc: dict, out_dir: str | Path,
+                       *, model: dict | None = None) -> list[Path]:
+    """Write both additive CSV files and return their paths."""
+    directory = Path(out_dir)
+    directory.mkdir(parents=True, exist_ok=True)
+    paths: list[Path] = []
+    for name, text in build_csv_sidecars(doc, model=model).items():
+        path = directory / name
+        _atomic_write_csv(path, text)
+        paths.append(path)
+    return paths
+
+
+def _atomic_write_csv(path: Path, text: str) -> None:
+    import os
+    import secrets
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(8)}.tmp")
+    try:
+        tmp.write_text(text, encoding="utf-8", newline="")
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 # --------------------------------------------------------------------------- #
@@ -2606,7 +3300,95 @@ def _abba_metric_row(metric: str, label: str, higher_better: bool,
         "mean_a": mean_a, "mean_b": mean_b,
         "delta_abs": delta, "delta_pct": pct, "values_a": a_vals,
         "values_b": b_vals,
+        "n_complete_cycles": 0,
+        "ci_low_pct": None, "ci_high_pct": None,
+        "ci_half_width_pct": None, "noise_floor_pct": None,
+        "paired_verdict": "inconclusive",
+        "stats_reason": "not a strict ABBA cycle; no paired CI computed",
     }
+
+
+def _abba_cycle_value(cycle: list[dict], label: str, getter) -> float | None:
+    rec = next((r for r in cycle if str(r.get("label")) == label), None)
+    return None if rec is None else getter(rec)
+
+
+def _abba_paired_row(metric: str, label: str, higher_better: bool,
+                     cycles: list[list[dict]], getter) -> dict:
+    """Strict cycle-paired B-A row with 95% CI and within-arm noise floor.
+
+    Each complete ``A1,B1,B2,A2`` cycle contributes one paired observation:
+    the within-cycle arm mean is only the pair's summary; it is never a
+    fallback across incomplete cycles. Missing metric values withhold the CI.
+    """
+    a_by_cycle: list[float] = []
+    b_by_cycle: list[float] = []
+    complete = True
+    for cycle in cycles:
+        vals = {name: _abba_cycle_value(cycle, name, getter)
+                for name in ("A1", "B1", "B2", "A2")}
+        if any(vals[name] is None for name in ("A1", "B1", "B2", "A2")):
+            complete = False
+            continue
+        a_by_cycle.append((vals["A1"] + vals["A2"]) / 2.0)
+        b_by_cycle.append((vals["B1"] + vals["B2"]) / 2.0)
+    a_vals = [getter(rec) for cycle in cycles for rec in (cycle[0], cycle[3])
+              if getter(rec) is not None]
+    b_vals = [getter(rec) for cycle in cycles for rec in (cycle[1], cycle[2])
+              if getter(rec) is not None]
+    row = _abba_metric_row(metric, label, higher_better, a_vals, b_vals)
+    row["n_complete_cycles"] = len(a_by_cycle)
+    if not complete:
+        row.update({
+            "n_a": len(a_vals), "n_b": len(b_vals),
+            "mean_a": None, "mean_b": None,
+            "delta_abs": None, "delta_pct": None,
+            "ci_low_pct": None, "ci_high_pct": None,
+            "ci_half_width_pct": None, "noise_floor_pct": None,
+            "paired_verdict": "inconclusive",
+            "stats_reason": ("metric missing in at least one complete "
+                             "A1,B1,B2,A2 cycle; no partial mean fallback"),
+        })
+        return row
+    if len(a_by_cycle) < 2:
+        row["stats_reason"] = (f"only {len(a_by_cycle)} complete cycle(s); "
+                               "at least 2 are required for a 95% CI")
+        return row
+    paired = paired_compare(a_by_cycle, b_by_cycle, metric=metric,
+                            conf=0.95, higher_is_better=higher_better)
+    row["ci_low_pct"] = paired.ci_low_pct
+    row["ci_high_pct"] = paired.ci_high_pct
+    row["ci_half_width_pct"] = (paired.ci_high_pct - paired.ci_low_pct) / 2.0
+    noise_terms: list[float] = []
+    for first, second in (("A1", "A2"), ("B1", "B2")):
+        arm_values = [_abba_cycle_value(c, first, getter) for c in cycles]
+        arm_values += [_abba_cycle_value(c, second, getter) for c in cycles]
+        arm_mean = _mean([v for v in arm_values if v is not None])
+        drifts = [abs(_abba_cycle_value(c, first, getter)
+                      - _abba_cycle_value(c, second, getter))
+                  for c in cycles]
+        drifts = [d for d in drifts if d is not None]
+        if arm_mean not in (None, 0) and drifts:
+            noise_terms.append(max(drifts) / abs(arm_mean) * 100.0)
+    row["noise_floor_pct"] = max(noise_terms) if noise_terms else None
+    if row["noise_floor_pct"] is None:
+        row["stats_reason"] = "within-arm noise floor denominator is zero"
+        return row
+    if not paired.significant:
+        row["paired_verdict"] = "inconclusive"
+        row["stats_reason"] = ("95% CI straddles 0; B-A difference is not "
+                               "distinguishable from paired noise")
+        return row
+    if row["ci_half_width_pct"] > row["noise_floor_pct"]:
+        row["paired_verdict"] = "inconclusive"
+        row["stats_reason"] = (f"95% CI half-width {row['ci_half_width_pct']:.2f}% "
+                               f"exceeds within-arm noise floor "
+                               f"{row['noise_floor_pct']:.2f}%")
+        return row
+    row["paired_verdict"] = "supported"
+    row["stats_reason"] = ("95% CI excludes 0 and its spread does not exceed "
+                           "the within-arm noise floor")
+    return row
 
 
 _ABBA_CYCLE = ("A1", "B1", "B2", "A2")
@@ -2700,6 +3482,23 @@ def build_abba_diff(records: list[dict]) -> dict:
             if stage not in stage_names:
                 stage_names.append(stage)
     for baseline, a_recs, candidate, b_recs in groups:
+        if mode == "abba":
+            cycles = [records[i:i + 4] for i in range(0, len(records), 4)]
+            rows.append({**_abba_paired_row(
+                "prefill_tps", "Prefill tok/s (headline)", True, cycles,
+                lambda r: r.get("prefill_tps")),
+                "baseline": baseline, "candidate": candidate})
+            rows.append({**_abba_paired_row(
+                "decode_tps", "Decode tok/s", True, cycles,
+                lambda r: r.get("decode_tps")),
+                "baseline": baseline, "candidate": candidate})
+            for stage in stage_names:
+                rows.append({**_abba_paired_row(
+                    f"energy_per_token:{stage}",
+                    f"Energy/Token @ {stage} (J/tok)", False, cycles,
+                    lambda r, stage=stage: (r.get("energy_by_stage") or {}).get(stage)),
+                    "baseline": baseline, "candidate": candidate})
+            continue
         a_pre = [r["prefill_tps"] for r in a_recs if r.get("prefill_tps") is not None]
         b_pre = [r["prefill_tps"] for r in b_recs if r.get("prefill_tps") is not None]
         if a_pre or b_pre:
@@ -3017,9 +3816,20 @@ def _range(vals: list[float], pad_frac: float = 0.08):
     return lo - pad, hi + pad
 
 
+def _svg_data_details(title: str, desc: str, headers: list[str],
+                      rows: list[list[str]]) -> str:
+    head = "".join(f"<th>{_esc(x)}</th>" for x in headers)
+    body = "".join(_html_row([_clean(x) for x in row]) for row in rows)
+    return (f'<details class="chart-data"><summary>Daten & kurze Beschreibung: '
+            f'{_esc(title)}</summary><div class="tscroll"><table><thead><tr>'
+            f'{head}</tr></thead><tbody>{body}</tbody></table></div>'
+            f'<p class="chart-text">{_esc(desc)}</p></details>')
+
+
 def render_watt_svg(records: list[dict], *, width: int = 860, height: int = 250) -> str:
     """Watt curve: one polyline per (record/arm, GPU), never merged."""
     lines = []
+    data_rows: list[list[str]] = []
     all_t = []
     all_w = []
     for rec in records:
@@ -3034,6 +3844,11 @@ def render_watt_svg(records: list[dict], *, width: int = 860, height: int = 250)
                 continue
             name = f"{label}: {gpu.get('gpu_uuid') or key}"
             lines.append((name, samples))
+            watts = [float(s["power_w"]) for s in samples]
+            data_rows.append([name, len(samples), samples[0]["t_rel_s"],
+                              samples[-1]["t_rel_s"], min(watts),
+                              statistics.median(watts), max(watts),
+                              samples[-1]["power_w"]])
             all_t.extend(s["t_rel_s"] for s in samples)
             all_w.extend(s["power_w"] for s in samples)
     if not lines:
@@ -3062,7 +3877,14 @@ def render_watt_svg(records: list[dict], *, width: int = 860, height: int = 250)
             '<span class="axis-caption">X: Zeit seit erster Probe (s)'
             ' · Y: Leistung (W)</span></figcaption>'
             '<div class="legend">' + "".join(legend) + "</div>"
-            + "".join(parts) + "</figure>")
+            + "".join(parts)
+            + _svg_data_details(
+                "Wattkurve je GPU",
+                "Jede Zeile ist eine GPU-Leistungsreihe; Mittel, Median und Ende "
+                "stammen aus derselben 1-Hz-Reihe wie die Kurve.",
+                ["Reihe", "n", "t_start", "t_ende", "min W", "median W",
+                 "max W", "last W"], data_rows)
+            + "</figure>")
 
 
 def _concurrency_points(rec: dict) -> list[tuple[float, float]]:
@@ -3083,12 +3905,16 @@ def render_concurrency_svg(records: list[dict], *,
                            width: int = 860, height: int = 250,
                            ytick_count: int = 4) -> str:
     series = []
+    data_rows: list[list[str]] = []
     all_x = []
     all_y = []
     for rec in records:
         pts = _concurrency_points(rec)
         if pts:
             series.append((str(rec.get("label") or "Lauf"), pts))
+            for x, y in pts:
+                data_rows.append([str(rec.get("label") or "Lauf"), f"C{x:g}",
+                                  _fmt_num(y, 1)])
             all_x.extend(p[0] for p in pts)
             all_y.extend(p[1] for p in pts)
     if not series:
@@ -3121,7 +3947,13 @@ def render_concurrency_svg(records: list[dict], *,
             '<span class="axis-caption">X: Parallelität Cx (C1..CX)'
             ' · Y: Aggregat tok/s</span></figcaption>'
             '<div class="legend">' + "".join(legend) + "</div>"
-            + "".join(parts) + "</figure>")
+            + "".join(parts)
+            + _svg_data_details(
+                "C1..CX Aggregat-Daten",
+                "Jede Zeile ist ein gemessener Concurrency-Punkt derselben "
+                "normalisierten Aggregat-Reihe.",
+                ["Variante", "Level", "Aggregat tok/s"], data_rows)
+            + "</figure>")
 
 
 def render_pareto_svg(points: list[dict], *,
@@ -3131,6 +3963,10 @@ def render_pareto_svg(points: list[dict], *,
     if not usable:
         return (f'<p class="note">Pareto-Diagramm: {MISSING} '
                 '(braucht Speed und Energie/Token oder Leistung).</p>')
+    data_rows = [[p.get("label"), _fmt_num(p.get("x"), 2),
+                  _fmt_num(p.get("y"), 4),
+                  "ja" if p.get("on_front") else "nein",
+                  p.get("dominated_by") or MISSING] for p in points]
     pad = {"l": 66, "r": 20, "t": 38, "b": 36}
     xs = [float(p["x"]) for p in usable]
     ys = [float(p["y"]) for p in usable]
@@ -3174,7 +4010,14 @@ def render_pareto_svg(points: list[dict], *,
             f'<span class="axis-caption">X: {_esc(xlabel)}'
             f' · Y: {_esc(ylabel)}</span></figcaption>'
             '<div class="legend">' + "".join(legend) + "</div>"
-            + "".join(parts) + "</figure>")
+            + "".join(parts)
+            + _svg_data_details(
+                "Pareto-Punktdaten",
+                "Jede Zeile ist ein Variante-Paar aus derselben normalisierten "
+                "Pareto-Metrik; fehlende Achswerte bleiben ehrlich leer.",
+                ["Variante", xlabel, ylabel, "Auf Front", "Dominiert von"],
+                data_rows)
+            + "</figure>")
 
 
 # --------------------------------------------------------------------------- #
@@ -3439,7 +4282,9 @@ def _gif_plot_frames(series, width=560, height=190, frames_n=8):
     return frames, width, height
 
 
-def animated_watt_gif(records: list[dict], *, frames_n: int = 8) -> bytes | None:
+def animated_watt_gif_parts(records: list[dict], *, frames_n: int = 8
+                           ) -> tuple[bytes, bytes, float] | None:
+    """Return (animated GIF, static first frame, duration in seconds)."""
     t_gif = _gif_timer_start()
     series = []
     for rec in records:
@@ -3461,8 +4306,37 @@ def animated_watt_gif(records: list[dict], *, frames_n: int = 8) -> bytes | None
         return None
     frames, w, h = _gif_plot_frames(series, frames_n=frames_n)
     gif = encode_gif(frames, w, h, delay_cs=40)
+    static = encode_gif([frames[0]], w, h, delay_cs=40)
     _gif_timer_record(t_gif, rendered=True)
-    return gif
+    return gif, static, len(frames) * 40 / 100.0
+
+
+def animated_watt_gif(records: list[dict], *, frames_n: int = 8) -> bytes | None:
+    parts = animated_watt_gif_parts(records, frames_n=frames_n)
+    return parts[0] if parts else None
+
+
+def _gif_figure_html(gif_id: str, title: str, alt: str, parts: tuple,
+                     note: str) -> str:
+    """Offline GIF card; loop-forever GIFs always get a pause/play control."""
+    gif, static, _duration_s = parts
+    animated = base64.b64encode(gif).decode("ascii")
+    static_uri = base64.b64encode(static).decode("ascii")
+    # Static first frame is default for no-JS/reduced-motion; JS swaps to
+    # animated when motion is allowed.
+    control = (f'<button class="gif-motion-control" type="button" '
+               f'data-bb-gif-toggle="{_esc(gif_id)}" '
+               f'aria-pressed="false" aria-label="Play animation" '
+               f'style="min-width:24px;min-height:24px">Play</button>')
+    return (f'<figure class="b4-chart-card"><figcaption><span class="t">'
+            f'{_esc(title)}</span></figcaption>'
+            f'<img id="{_esc(gif_id)}" class="b4-gif" '
+            f'data-bb-gif-animated="data:image/gif;base64,{animated}" '
+            f'data-bb-gif-static="data:image/gif;base64,{static_uri}" '
+            f'src="data:image/gif;base64,{static_uri}" alt="{_esc(alt)}">'
+            f'{control}'
+            f'<p class="note b4-motion-note">Animation pausiert/statischer erster Frame; '
+            f'dasselbe Diagramm und die Tabelle zeigen dieselben Werte. {note}</p></figure>')
 
 
 def _pareto_gif_labels(usable: list[dict]) -> tuple[str, str]:
@@ -3486,7 +4360,9 @@ def _pareto_gif_labels(usable: list[dict]) -> tuple[str, str]:
     return x_axis_label, y_axis_label
 
 
-def animated_pareto_gif(points: list[dict], *, frames_n: int = 6) -> bytes | None:
+def animated_pareto_gif_parts(points: list[dict], *, frames_n: int = 6
+                             ) -> tuple[bytes, bytes, float] | None:
+    """Return (animated GIF, static first frame, duration in seconds)."""
     t_gif = _gif_timer_start()
     usable = [p for p in points
               if _num(p.get("x")) is not None and _num(p.get("y")) is not None]
@@ -3554,8 +4430,14 @@ def animated_pareto_gif(points: list[dict], *, frames_n: int = 6) -> bytes | Non
             c.circle(cx, cy, 5 if p.get("on_front") else 4, color)
         frames.append(bytes(c.px))
     gif = encode_gif(frames, width, height, delay_cs=55)
+    static = encode_gif([frames[0]], width, height, delay_cs=55)
     _gif_timer_record(t_gif, rendered=True)
-    return gif
+    return gif, static, len(frames) * 55 / 100.0
+
+
+def animated_pareto_gif(points: list[dict], *, frames_n: int = 6) -> bytes | None:
+    parts = animated_pareto_gif_parts(points, frames_n=frames_n)
+    return parts[0] if parts else None
 
 
 # --------------------------------------------------------------------------- #
@@ -3633,7 +4515,15 @@ def _comparison_overview(model: dict) -> dict:
         pareto_winner = f"{winner['label']} ({winner['x']:,.1f} {unit}, {y_txt})"
     conclusion = (f"Pareto-Gewinner (schnellste Front): {pareto_winner} · "
                   f"ABBA-Drift: {drift_summary}")
+    first_ov = (((runs[0].get("model") or {}).get("overview")) or {}) if runs else {}
+    claim = first_ov.get("claim_type") or MISSING
+    budget = first_ov.get("budget_limits") or MISSING
     return {"verdict": verdict, "limitations": limitations,
+            "claim_type": claim,
+            "claim_type_reason": first_ov.get("claim_type_reason")
+            or "reason not recorded",
+            "budget_limits": budget,
+            "budget_limits_reason": first_ov.get("budget_limits_reason"),
             "fastest": fast["label"] if fast else None,
             "leanest": lean["label"] if lean else None,
             "synthetic": bool(synth_labels),
@@ -3676,6 +4566,11 @@ def render_comparison_markdown(model: dict) -> str:
             f"**Engine/Patch:** {first_ov.get('engine', MISSING)}; "
             f"{first_ov.get('patches', MISSING)} · "
             f"**Methode:** {first_ov.get('method', MISSING)}"), "",
+           f"**Claim-Typ:** {ov.get('claim_type', MISSING)} "
+           f"({ov.get('claim_type_reason', 'reason not recorded')})", "",
+           f"**Budget / Grenzen:** {ov.get('budget_limits', MISSING)}"
+           + (f" ({ov['budget_limits_reason']})"
+              if ov.get("budget_limits_reason") else ""), "",
            f"**Fazit:** {ov.get('conclusion', MISSING)}", ""]
 
     out += ["### C1..CX gesamt (Aggregat tok/s)", ""]
@@ -3722,18 +4617,28 @@ def render_comparison_markdown(model: dict) -> str:
     if not abba.get("rows"):
         out.append(f"Keine vergleichbaren ABBA-/Varianten-Metriken ({MISSING}).\n")
     else:
-        out += ["| Baseline | Kandidat | Metrik | n A/B | Mittel A | Mittel B | "
-                "Δ abs | Δ % | Richtung |",
-                "|---|---|---|---:|---:|---:|---:|---:|---|"]
+        out += ["| Baseline | Kandidat | Metrik | n A/B | komplette Zyklen | Mittel A | Mittel B | "
+                "Δ abs | Δ % | 95% CI Δ % | Noise-Floor % | Urteil | Richtung |",
+                "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---|"]
         for row in abba["rows"]:
             direction = "höher besser" if row["higher_is_better"] else "niedriger besser"
             pct = (f"{row['delta_pct']:+.2f}%" if row.get("delta_pct") is not None
                    else MISSING)
+            ci = (f"[{row['ci_low_pct']:+.2f}%, {row['ci_high_pct']:+.2f}%]"
+                  if row.get("ci_low_pct") is not None
+                  and row.get("ci_high_pct") is not None else MISSING)
+            noise = (_fmt_opt(row.get("noise_floor_pct"), 2, "%")
+                     if row.get("noise_floor_pct") is not None else MISSING)
+            verdict = str(row.get("paired_verdict") or MISSING)
+            if row.get("stats_reason"):
+                verdict += f" ({row['stats_reason']})"
             out.append(
                 f"| {row['baseline']} | {row['candidate']} | {row['label']} | "
-                f"{row['n_a']}/{row['n_b']} | {_fmt_opt(row.get('mean_a'), 2)} | "
+                f"{row['n_a']}/{row['n_b']} | {row.get('n_complete_cycles', 0)} | "
+                f"{_fmt_opt(row.get('mean_a'), 2)} | "
                 f"{_fmt_opt(row.get('mean_b'), 2)} | "
-                f"{_fmt_opt(row.get('delta_abs'), 3)} | {pct} | {direction} |")
+                f"{_fmt_opt(row.get('delta_abs'), 3)} | {pct} | {ci} | {noise} | "
+                f"{verdict} | {direction} |")
         out.append("")
 
     out += ["### Drift innerhalb Arm (späterer − früherer Lauf: A2 − A1 / B2 − B1)", ""]
@@ -3900,20 +4805,34 @@ def render_comparison_html(model: dict) -> str:
             direction = "höher besser" if row["higher_is_better"] else "niedriger besser"
             pct = (f"{row['delta_pct']:+.2f}%" if row.get("delta_pct") is not None
                    else MISSING)
+            ci = (f"[{row['ci_low_pct']:+.2f}%, {row['ci_high_pct']:+.2f}%]"
+                  if row.get("ci_low_pct") is not None
+                  and row.get("ci_high_pct") is not None else MISSING)
+            noise = (_fmt_opt(row.get("noise_floor_pct"), 2, "%")
+                     if row.get("noise_floor_pct") is not None else MISSING)
+            verdict = str(row.get("paired_verdict") or MISSING)
+            if row.get("stats_reason"):
+                verdict += f" ({row['stats_reason']})"
             abba_rows.append(
                 f"<tr><td>{_esc(row['baseline'])}</td>"
                 f"<td>{_esc(row['candidate'])}</td>"
                 f"<td>{_esc(row['label'])}</td>"
                 f"<td class=\"num\">{row['n_a']}/{row['n_b']}</td>"
+                f"<td class=\"num\">{row.get('n_complete_cycles', 0)}</td>"
                 f"<td class=\"num\">{_esc(_fmt_opt(row.get('mean_a'), 2))}</td>"
                 f"<td class=\"num\">{_esc(_fmt_opt(row.get('mean_b'), 2))}</td>"
                 f"<td class=\"num\">{_esc(_fmt_opt(row.get('delta_abs'), 3))}</td>"
-                f"<td class=\"num\">{_esc(pct)}</td><td>{direction}</td></tr>")
+                f"<td class=\"num\">{_esc(pct)}</td>"
+                f"<td class=\"num\">{_esc(ci)}</td>"
+                f"<td class=\"num\">{_esc(noise)}</td>"
+                f"<td>{_esc(verdict)}</td><td>{direction}</td></tr>")
         abba_html = ('<div class="tscroll"><table><caption>ABBA / Varianten-Diff '
-                     '(B − A; Mittel über Blöcke)</caption><thead><tr>'
+                     '(B − A; gepaarte komplette Zyklen, 95%-CI)</caption><thead><tr>'
                      '<th>Baseline</th><th>Kandidat</th><th>Metrik</th>'
-                     '<th>n A/B</th><th>Mittel A</th><th>Mittel B</th>'
-                     '<th>Δ abs</th><th>Δ %</th><th>Richtung</th></tr></thead>'
+                     '<th>n A/B</th><th>Komplette Zyklen</th><th>Mittel A</th>'
+                     '<th>Mittel B</th><th>Δ abs</th><th>Δ %</th>'
+                     '<th>95% CI Δ %</th><th>Noise-Floor %</th><th>Urteil</th>'
+                     '<th>Richtung</th></tr></thead>'
                      '<tbody>' + "".join(abba_rows) + "</tbody></table></div>")
     else:
         abba_html = f'<p class="note">ABBA-/Varianten-Diff: {MISSING}.</p>'
@@ -4033,37 +4952,29 @@ def render_comparison_html(model: dict) -> str:
     else:
         power_series_html = (f'<p class="note">Watt-Zeitreihe: {MISSING}.</p>')
 
-    watt_gif = animated_watt_gif(runs)
+    watt_gif_parts = animated_watt_gif_parts(runs)
     gif_html = ""
-    if watt_gif:
-        gif_html = (
-            '<figure class="b4-chart-card"><figcaption><span class="t">'
-            'Animierte Wattkurve (Playhead über die Zeit, 8 Frames)</span>'
-            '</figcaption>'
-            f'<img class="b4-gif" src="data:image/gif;base64,'
-            f'{base64.b64encode(watt_gif).decode()}" '
-            'alt="Animierte Wattkurve je GPU mit Playhead; erste Frame zeigt '
-            'alle Kurven und Endwerte, die Tabelle daneben nennt alle Zahlen">'
-            '<p class="note b4-motion-note">Animation ausgeblendet '
-            '(prefers-reduced-motion); statische SVG-Kurve und Tabelle zeigen '
-            'dieselben Werte.</p></figure>')
+    if watt_gif_parts:
+        gif_html = _gif_figure_html(
+            "bb-gif-watt-comparison",
+            "Animierte Wattkurve (Playhead über die Zeit)",
+            "Animierte Wattkurve je GPU mit Playhead; erster Frame zeigt alle "
+            "Kurven und Endwerte, die Tabelle nennt alle Zahlen",
+            watt_gif_parts,
+            "Die statische SVG-Kurve und die Tabelle zeigen dieselben Werte.")
     else:
         gif_html = (f'<p class="note">Animierte Wattkurve: {MISSING} '
                     '(keine Leistungsreihe).</p>')
-    pareto_gif = animated_pareto_gif(model.get("pareto") or [])
+    pareto_gif_parts = animated_pareto_gif_parts(model.get("pareto") or [])
     pareto_gif_html = ""
-    if pareto_gif:
-        pareto_gif_html = (
-            '<figure class="b4-chart-card"><figcaption><span class="t">'
-            'Animierte Pareto-Front (Varianten erscheinen nacheinander)</span>'
-            '</figcaption>'
-            f'<img class="b4-gif" src="data:image/gif;base64,'
-            f'{base64.b64encode(pareto_gif).decode()}" '
-            'alt="Animierte Pareto-Punkte je Variante; erste Frame zeigt alle '
-            'Punkte, die Tabelle daneben nennt alle Werte">'
-            '<p class="note b4-motion-note">Animation ausgeblendet '
-            '(prefers-reduced-motion); statisches SVG und Tabelle zeigen '
-            'dieselben Punkte.</p></figure>')
+    if pareto_gif_parts:
+        pareto_gif_html = _gif_figure_html(
+            "bb-gif-pareto",
+            "Animierte Pareto-Front (Varianten erscheinen nacheinander)",
+            "Animierte Pareto-Punkte je Variante; erster Frame zeigt alle "
+            "Punkte, die Tabelle nennt alle Werte",
+            pareto_gif_parts,
+            "Das statische SVG und die Tabelle zeigen dieselben Punkte.")
 
     run_details = []
     for r in runs:
@@ -4136,15 +5047,21 @@ def render_comparison_html(model: dict) -> str:
         ".swatch{display:inline-block;width:9px;height:9px;border-radius:2px;"
         "margin-right:6px}"
         ".b4-chart{display:block;max-width:100%;height:auto}"
+        ".chart-data{background:transparent;border:0;border-radius:0;box-shadow:none;"
+        "padding:0;margin:8px 0 0}.chart-data>summary{cursor:pointer;font-weight:600;"
+        "padding:8px 0}.chart-text{font-size:12px;color:var(--ink2);margin:6px 0 0}"
         ".b4-chart text,.b4-gif{font-family:ui-monospace,monospace}"
         ".tick{font-size:11px;fill:var(--muted)}"
         ".axtitle{font-size:11px;fill:var(--muted);letter-spacing:.04em}"
         ".lab{font-size:12px;fill:var(--ink2)}"
         ".gridline{stroke:var(--grid);stroke-width:1}"
         ".b4-gif{display:block;max-width:100%;height:auto;border-radius:6px}"
+        ".gif-motion-control{display:inline-flex;align-items:center;justify-content:center;"
+        "min-width:32px;min-height:32px;margin:4px 0;padding:4px 10px;border:1px solid var(--border);"
+        "border-radius:8px;background:var(--surface);color:var(--ink);font:600 12px/1 system-ui;"
+        "cursor:pointer}.gif-motion-control:focus-visible{outline:2px solid var(--s2);outline-offset:2px}"
         ".b4-motion-note{display:none}"
-        "@media (prefers-reduced-motion: reduce){.b4-gif{display:none}"
-        ".b4-motion-note{display:block}}"
+        "@media (prefers-reduced-motion: reduce){.b4-motion-note{display:block}}"
         "details.b4-owner>summary{cursor:pointer;font-weight:600;padding:6px 0}"
         "details.b4-run{border-top:1px solid var(--grid);padding:6px 0}"
         "@media (max-width:1100px){.tscroll::before{content:'↔ Tabelle "
@@ -4214,5 +5131,20 @@ def render_comparison_html(model: dict) -> str:
         + energy_html + "</section>"
         "<section><h2>Details: Pflichtfelder und Rohdaten</h2>"
         + "".join(run_details) + "</section>"
-        "</div></body></html>")
+        "</div><script>'use strict';"
+        "const gifImages=Array.from(document.querySelectorAll('.b4-gif[data-bb-gif-static]'));"
+        "const gifButtons=Array.from(document.querySelectorAll('[data-bb-gif-toggle]'));"
+        "const reducedMotion=window.matchMedia('(prefers-reduced-motion: reduce)');"
+        "function setGifPaused(img,paused){img.src=paused?img.dataset.bbGifStatic:img.dataset.bbGifAnimated;"
+        "const button=gifButtons.find(b=>b.dataset.bbGifToggle===img.id);"
+        "if(button){button.textContent=paused?'Play':'Pause';"
+        "button.setAttribute('aria-label',paused?'Play animation':'Pause animation');"
+        "button.setAttribute('aria-pressed',paused?'false':'true');}}"
+        "gifButtons.forEach(button=>button.addEventListener('click',()=>{"
+        "const img=document.getElementById(button.dataset.bbGifToggle);"
+        "if(img)setGifPaused(img,button.getAttribute('aria-pressed')==='true');}));"
+        "if(reducedMotion.matches)gifImages.forEach(img=>setGifPaused(img,true));"
+        "if(reducedMotion.addEventListener)reducedMotion.addEventListener('change',e=>{"
+        "if(e.matches)gifImages.forEach(img=>setGifPaused(img,true));});"
+        "</script></body></html>")
     return finalize_file_size(body)

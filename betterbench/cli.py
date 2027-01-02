@@ -6,6 +6,7 @@ import asyncio
 import json
 import math
 import os
+import secrets
 import sys
 import time
 from pathlib import Path
@@ -104,6 +105,54 @@ def _load(cfg_path, overrides: dict) -> Config:
 
 def _html_path(out: str, html_out: str | None) -> Path:
     return Path(html_out) if html_out else Path(out).with_suffix(".html")
+
+
+def _apply_transport_compatibility(args, cfg) -> None:
+    """Fail-open sampling compatibility; default behavior is unchanged."""
+    if getattr(args, "no_top_k", False):
+        cfg.top_k = None
+        args._top_k_omitted = True
+
+
+def _top_k_provenance(args) -> dict | None:
+    if not getattr(args, "_top_k_omitted", False):
+        return None
+    return {
+        "top_k": None,
+        "top_k_reason": ("--no-top-k: omitted from every chat-completions "
+                         "payload for openai-responses compatibility; no "
+                         "replacement value was invented"),
+    }
+
+
+def _atomic_write_bundle(items: list[tuple[Path, str]]) -> None:
+    """Stage every artifact, then publish all of them together.
+
+    A failure while staging (e.g. an output path that is a directory) leaves
+    every existing report/provenance file untouched and no stray temps.
+    """
+    staged: list[tuple[Path, Path]] = []
+    try:
+        for path, text in items:
+            path = Path(path)
+            if path.is_dir():
+                raise OSError(f"output path is a directory: {path}")
+            tmp = path.with_name(
+                f".{path.name}.{os.getpid()}.{secrets.token_hex(8)}.tmp")
+            with open(tmp, "w", encoding="utf-8") as fh:
+                fh.write(text)
+                fh.flush()
+                os.fsync(fh.fileno())
+            staged.append((tmp, path))
+        for tmp, path in staged:
+            os.replace(tmp, path)
+    except BaseException:
+        for tmp, _ in staged:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
 
 
 def _hash_sources(args, server_meta: dict | None = None) -> tuple[str | None, str | None]:
@@ -344,7 +393,8 @@ def _render_timed(results: dict, render_fn, *, channels: list[str]):
 
 def _render_reports_timed(results: dict, *, detail: str | None = None,
                           source_path: str | None = None,
-                          markdown: bool = True, html: bool = False):
+                          markdown: bool = True, html: bool = False,
+                          provenance: dict | None = None):
     """Render Markdown/HTML in one timed window; returns (md, html_text)."""
     from . import b4_report
     t0 = time.perf_counter()
@@ -353,10 +403,12 @@ def _render_reports_timed(results: dict, *, detail: str | None = None,
     channels: list[str] = []
     with b4_report.capture_render_gif_timing() as gif_acc:
         if markdown:
-            md = render_markdown(results, detail=detail, source_path=source_path)
+            md = render_markdown(results, detail=detail, source_path=source_path,
+                                 provenance=provenance)
             channels.append("markdown")
         if html:
-            html_text = render_html(results, detail=detail, source_path=source_path)
+            html_text = render_html(results, detail=detail, source_path=source_path,
+                                    provenance=provenance)
             channels.append("html")
     b4_report.attach_render_metadata(
         results, render_ms=max(0.0, (time.perf_counter() - t0) * 1000.0),
@@ -375,6 +427,16 @@ def _emit_html(results: dict, out: str, html_out: str | None, disabled: bool,
     _atomic_write(path, html_text)
     print(f"\nwrote {path}  —  open it in a browser for the charted report:")
     print(f"    file://{path.resolve()}")
+
+
+def _write_csv_sidecars(doc: dict, out: str | Path, args) -> None:
+    """Optional additive CSV projection from the already normalized document."""
+    if not (getattr(args, "csv", False) or getattr(args, "csv_out", None)):
+        return
+    from . import b4_report
+    directory = Path(getattr(args, "csv_out", None) or Path(out).parent)
+    for path in b4_report.write_csv_sidecars(doc, directory):
+        print(f"wrote {path}")
 
 
 # The measured phases, in the order they run: CLI selector flag -> the
@@ -559,6 +621,7 @@ def cmd_run(args):
         **_phase_overrides(args),
     })
     _apply_client_gpu_pin(args, cfg)
+    _apply_transport_compatibility(args, cfg)
     phases = [name for name, field in PHASES.items() if getattr(cfg, field)]
     if not phases:
         sys.exit("every phase is switched off — nothing to measure. Pass "
@@ -626,6 +689,9 @@ def cmd_run(args):
     }
     if server_meta is not None:
         results["server_adapter"] = server_meta
+    top_k_provenance = _top_k_provenance(args)
+    if top_k_provenance is not None:
+        results["request_compatibility"] = top_k_provenance
     if needs_corpus:
         results["env"]["fixture_order"] = list(corpus)
     results["env"]["corpus_hash"] = corpus_content_hash(
@@ -1229,6 +1295,7 @@ def _trajectory_provenance_extra(doc: dict, args, *, server_meta: dict | None,
         "capability_decision": run.get("capability_decision"),
         "power_log_path": power_path,
         "spec_control_arm": run.get("spec_control_arm"),
+        "request_compatibility": _top_k_provenance(args),
         "out_path": str(out_path) if out_path else None,
     }
 
@@ -1289,6 +1356,17 @@ def _cmd_smart_trajectory(args, cfg, key) -> None:
         resolved = trajectory.resolve_trajectory_config(profile_path, overrides)
     except ValueError as exc:
         sys.exit(f"smart-run trajectory config error: {exc}")
+    if getattr(args, "no_top_k", False):
+        # The profile resolver intentionally ignores None overrides, so set the
+        # explicit omitted sentinel after resolution; the client then leaves
+        # top_k out instead of receiving the profile's numeric default.  The
+        # resolved profile hash must cover the effective override, otherwise
+        # provenance would still describe the numeric-default profile.
+        resolved["top_k"] = None
+        resolved["profile_hash"] = trajectory._sha256_obj({
+            k: v for k, v in resolved.items()
+            if k not in ("clock", "cancel_event", "cancel_flag",
+                         "system_sampler", "profile_hash")})
     cx = int(resolved["cx"])
     gate_issues = concurrency_gate_issues(meta, cx)
     if gate_issues:
@@ -1378,7 +1456,8 @@ def _cmd_smart_trajectory(args, cfg, key) -> None:
                                 telemetry_provider=telemetry_provider,
                                 cancel_event=cancel_event),
                 output_tokens=args.output_tokens,
-                temperature=0.0, top_p=cfg.top_p, top_k=cfg.top_k,
+                temperature=0.0, top_p=cfg.top_p,
+                top_k=resolved.get("top_k"),
                 seed=cfg.seed, timeout=cfg.timeout_s, api_key=key,
                 extra_body=cfg.extra_body() or None,
                 max_running=max_running,
@@ -1449,6 +1528,9 @@ def _cmd_smart_trajectory(args, cfg, key) -> None:
     run_block["wall_offset_s"] = wall_offset
     if wall_offset_reason:
         run_block["wall_offset_reason"] = wall_offset_reason
+    top_k_provenance = _top_k_provenance(args)
+    if top_k_provenance is not None:
+        doc["request_compatibility"] = top_k_provenance
     from . import fairness
     _attach_power(doc, args, power_groups)
     fairness.attach_fairness(doc, power_series=doc.get("power_series"))
@@ -1479,6 +1561,7 @@ def _cmd_smart_trajectory(args, cfg, key) -> None:
                 gpu_indices=_client_gpu_indices(args)),
             status=status, reason=doc.get("partial_reason"),
             power_groups=power_groups, extra_provenance=provenance_extra)
+        _write_csv_sidecars(doc, run_dir, args)
         print(md)
         return
     storage.apply_report_metadata(
@@ -1510,6 +1593,7 @@ def _cmd_smart_trajectory(args, cfg, key) -> None:
     prov_path = Path(out).with_suffix(".provenance.json")
     _atomic_write(prov_path, json.dumps(prov, indent=2))
     print(f"wrote {prov_path}")
+    _write_csv_sidecars(doc, out, args)
 
 
 def cmd_smart_run(args):
@@ -1526,6 +1610,7 @@ def cmd_smart_run(args):
         args.engine_instance_id = canon
     cfg = Config.load(args.config)
     _apply_client_gpu_pin(args, cfg)
+    _apply_transport_compatibility(args, cfg)
     _validate_power_log(args)
     key = _api_key(args.api_key)
     if getattr(args, "trajectory", None) is not None:
@@ -1686,6 +1771,9 @@ def cmd_smart_run(args):
     doc["server_meta"] = server_meta_field
     if server_meta is not None:
         doc["server_adapter"] = server_meta
+    top_k_provenance = _top_k_provenance(args)
+    if top_k_provenance is not None:
+        doc["request_compatibility"] = top_k_provenance
     for issue in validate_smart_run(doc):
         print(f"warning: schema — {issue}")
     if run_dir is not None:
@@ -1701,6 +1789,7 @@ def cmd_smart_run(args):
             endpoint=args.endpoint, markdown=md, server_meta=server_meta,
             gpu_start=gpu_start, gpu_end=storage.capture_client_gpu_snapshot(gpu_indices=_client_gpu_indices(args)),
             status="complete", power_groups=smart_power_groups)
+        _write_csv_sidecars(doc, run_dir, args)
         print(md)
         return
     storage.apply_report_metadata(
@@ -1713,6 +1802,7 @@ def cmd_smart_run(args):
         sys.exit(f"--power-log: {exc}")
     checkpoint_mod.write_document(out, doc)
     print(f"wrote {out}")
+    _write_csv_sidecars(doc, out, args)
 
 
 def cmd_report_multi(args):
@@ -2072,8 +2162,9 @@ def _saved_power_groups(doc: dict) -> dict | None:
             or _num(total.get("end")) <= _num(total.get("start"))):
         run = doc.get("run") if isinstance(doc.get("run"), dict) else {}
         offset = _num(run.get("wall_offset_s"))
-        wall_start = _num(run.get("wall_start"))
-        wall_end = _num(run.get("wall_end"))
+        relative_domain = _num(run.get("wall_origin_monotonic_s")) is not None
+        wall_start = _num(run.get("wall_start")) if relative_domain else None
+        wall_end = _num(run.get("wall_end")) if relative_domain else None
         if offset is not None and wall_start is not None and wall_end is not None \
                 and wall_end > wall_start:
             total_start = offset + wall_start
@@ -2110,7 +2201,7 @@ def cmd_power_attach(args):
     model.  Missing overlap stays null with an honest reason.
     """
     import types
-    from . import checkpoint as checkpoint_mod, b4_report, fairness
+    from . import b4_report, fairness
     src_path = Path(args.results)
     try:
         doc = json.loads(src_path.read_text(encoding="utf-8"))
@@ -2124,10 +2215,18 @@ def cmd_power_attach(args):
     except PowerLogError as exc:
         sys.exit(f"--power-log: {exc}")
     out_path = Path(args.out) if getattr(args, "out", None) else src_path
+    src_prov_path = b4_report.provenance_path_for(str(src_path))
     prov = b4_report.load_provenance(str(src_path))
+    prov_path = None
     if prov is not None:
         prov = dict(prov)
         prov["power_log_path"] = str(log_path)
+        if out_path == src_path and src_prov_path is not None:
+            prov_path = src_prov_path  # update the exact sidecar we loaded
+        elif str(src_prov_path or "").endswith(".json.provenance.json"):
+            prov_path = Path(str(out_path) + ".provenance.json")
+        else:
+            prov_path = out_path.with_suffix(".provenance.json")
         run = doc.get("run") if isinstance(doc.get("run"), dict) else {}
         if not run.get("model") and prov.get("model"):
             doc.setdefault("run", {})["model"] = prov.get("model")
@@ -2145,26 +2244,34 @@ def cmd_power_attach(args):
             doc, power_series=doc.get("power_series"))
         if isinstance(doc.get("run"), dict):
             doc["run"]["fairness_denominators"] = doc["fairness"]["denominators"]
-    checkpoint_mod.write_document(out_path, doc)
-    print(f"wrote {out_path}")
-    if prov is not None:
-        prov_path = out_path.with_suffix(".provenance.json")
-        _atomic_write(prov_path, json.dumps(prov, indent=2, ensure_ascii=False))
+    # Render BEFORE writing so the stored document includes the same render
+    # metadata as a normal run, and stage every artifact as one atomic bundle.
     md, html_text = _render_reports_timed(
         doc, detail=getattr(args, "report_detail", None) or "full",
         source_path=str(out_path), markdown=True,
-        html=not getattr(args, "no_html", False))
+        html=not getattr(args, "no_html", False), provenance=prov)
     md_path = out_path.with_suffix(".md")
-    _atomic_write(md_path, md)
+    items: list[tuple[Path, str]] = [(out_path, json.dumps(doc, indent=2))]
+    if prov is not None and prov_path is not None:
+        items.append((prov_path, json.dumps(prov, indent=2, ensure_ascii=False)))
+    items.append((md_path, md))
+    html_path = _html_path(str(out_path), getattr(args, "html_out", None))
+    if html_text is not None:
+        items.append((html_path, html_text))
+    if getattr(args, "csv", False) or getattr(args, "csv_out", None):
+        csv_dir = Path(getattr(args, "csv_out", None) or out_path.parent)
+        csv_dir.mkdir(parents=True, exist_ok=True)
+        for name, text in b4_report.build_csv_sidecars(doc).items():
+            items.append((csv_dir / name, text))
+    _atomic_write_bundle(items)
+    print(f"wrote {out_path}")
+    if prov_path is not None:
+        print(f"wrote {prov_path}")
     print(f"wrote {md_path}")
     if html_text is not None:
-        html_path = _html_path(str(out_path), getattr(args, "html_out", None))
-        _atomic_write(html_path, html_text)
         print(f"wrote {html_path}")
-    elif getattr(args, "no_html", False):
-        stale_html = _html_path(str(out_path), getattr(args, "html_out", None))
-        if stale_html.exists():
-            print(f"warning: --no-html left stale HTML unchanged: {stale_html}")
+    elif getattr(args, "no_html", False) and html_path.exists():
+        print(f"warning: --no-html left stale HTML unchanged: {html_path}")
     print(md)
 
 
@@ -2318,6 +2425,10 @@ def main(argv=None):
     r.add_argument("--no-html", action="store_true",
                    help="skip the standalone HTML report (written beside --out by default)")
     r.add_argument("--html-out", help="path for the HTML report (default: --out with .html)")
+    r.add_argument("--no-top-k", action="store_true",
+                   help="omit top_k from chat-completions payloads for "
+                        "openai-responses compatibility; does not replace it "
+                        "with an invented value and records the omission")
     _add_storage_flags(r)
     r.set_defaults(func=cmd_run)
 
@@ -2465,6 +2576,16 @@ def main(argv=None):
                     help="skip the standalone HTML report (Markdown only beside --out)")
     sr.add_argument("--html-out", default=None,
                     help="path for the HTML report (default: --out with .html)")
+    sr.add_argument("--csv", action="store_true",
+                    help="write additive measurements.csv and rollups.csv "
+                         "sidecars from the same normalized run document")
+    sr.add_argument("--csv-out", default=None, metavar="DIR",
+                    help="directory for --csv sidecars (default: the --out "
+                         "or run directory); implies --csv")
+    sr.add_argument("--no-top-k", action="store_true",
+                    help="omit top_k from chat-completions payloads for "
+                         "openai-responses compatibility; does not replace it "
+                         "with an invented value and records the omission")
     sr.add_argument("--server-meta", default=None, metavar="JSON",
                     help="server-adapter fields for the fail-closed max-running gate")
     sr.add_argument("--capability-provider", default=None, metavar="JSON|PATH",
@@ -2583,6 +2704,12 @@ def main(argv=None):
                     help="HTML path (default: --out with .html)")
     pa.add_argument("--no-html", action="store_true",
                     help="write JSON and Markdown only")
+    pa.add_argument("--csv", action="store_true",
+                    help="write additive measurements.csv and rollups.csv "
+                         "sidecars from the same normalized run document")
+    pa.add_argument("--csv-out", default=None, metavar="DIR",
+                    help="directory for --csv sidecars (default: the output "
+                         "JSON directory); implies --csv")
     pa.add_argument("--report-detail", choices=DETAILS, default=None,
                     help="report detail grade (default full)")
     pa.set_defaults(func=cmd_power_attach)
