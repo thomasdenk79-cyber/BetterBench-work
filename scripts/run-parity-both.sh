@@ -44,10 +44,14 @@ case "$PHASE" in
   compare) need_compare=1 ;;
 esac
 
-: "${ENDPOINT:?set ENDPOINT (BetterBench endpoint, e.g. http://127.0.0.1:8080/v1)}"
-: "${MODEL:?set MODEL (BetterBench model alias)}"
-: "${NATIVE_BIN:?set NATIVE_BIN (path to basalt-bench)}"
-: "${NATIVE_MODEL:?set NATIVE_MODEL (path to .basalt pack)}"
+if [[ "$need_bb" == "1" ]]; then
+  : "${ENDPOINT:?set ENDPOINT (BetterBench endpoint, e.g. http://127.0.0.1:8080/v1)}"
+  : "${MODEL:?set MODEL (BetterBench model alias)}"
+fi
+if [[ "$need_native" == "1" ]]; then
+  : "${NATIVE_BIN:?set NATIVE_BIN (path to basalt-bench)}"
+  : "${NATIVE_MODEL:?set NATIVE_MODEL (path to .basalt pack)}"
+fi
 NATIVE_ENGINE="${NATIVE_ENGINE:-}"
 NATIVE_ARGS="${NATIVE_ARGS:-}"
 GPU="${GPU:-0}"

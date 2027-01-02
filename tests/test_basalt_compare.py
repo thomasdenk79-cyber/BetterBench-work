@@ -228,3 +228,13 @@ def test_run_parity_both_script_guard_and_phases(tmp_path):
     assert "basalt-bench-native.json" in r.stdout
     assert "compare-basalt-bench" in r.stdout
     assert "betterbench run" not in r.stdout
+
+    # Compare-only needs no endpoint/native binary variables.
+    r = subprocess.run([str(script)],
+                       env={"PATH": base["PATH"], "OUT_DIR": base["OUT_DIR"],
+                            "PHASE": "compare", "DRY_RUN": "1"},
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert "compare-basalt-bench" in r.stdout
+    assert "basalt-bench-native.json" in r.stdout
+    assert "betterbench run" not in r.stdout
