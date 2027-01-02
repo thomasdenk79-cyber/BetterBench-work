@@ -44,6 +44,10 @@ integrates the GPU's own energy counter), not an error: both values and their
 provenance are reported side by side, and the same normalized model renders
 the counter rows in HTML and Markdown (`report-attached.{html,md}`).
 
+Static offline check on `report-attached.html`: 0 external `src`/`href`
+resources, 4 `<details>` data tables, 1 animated GIF with motion control and 4
+rendered `NVML Counter` rows (structural check, not human/vision signoff).
+
 ## Artifacts and hashes
 
 - `report-attached.json` — SHA-256
