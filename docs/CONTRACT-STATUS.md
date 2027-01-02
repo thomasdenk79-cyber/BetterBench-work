@@ -215,6 +215,14 @@ Owner approved the only contract-semantics item (P0-1 outcome/state verifier) on
   E2EL 60%), with `useful_completions_per_s=null` (quality unverified) — SLO
   goodput is correctly kept separate (`docs/evidence/live-slo-ada-20270102/`,
   commit `7d34046`).
+- Live declared-outcome usefulness + energy proof on Ada GPU1: explicit
+  `declared_outcome` verifier passed 12/12 productive turns; 9 useful
+  completions (`useful_completions_per_s=0.3880`), hardened sidecar 41 samples
+  (`gaps=0`), `energy_j=2129.09 J`, coverage `1.0`,
+  `energy_per_output_token_j=4.763 J/tok`, **`energy_per_useful_task_j=236.57 J`**
+  (3 productive turns honestly `not_useful` due `context_off_target`);
+  evidence `docs/evidence/live-useful-ada-20270102/` (see that README for
+  artifact hashes).
 
 ### Remaining limits (not proven live)
 
