@@ -43,3 +43,17 @@ read do not specify a multi-turn/compaction scenario. No official vLLM/SGLang Pr
 counter for MoE expert demand hit rate or PLE residency was found — `CONTRACT-INTERFACE
 §4.2/§4.3` remains correctly Basalt-specific with `null`+reason elsewhere. All gaps are
 code/method gaps; no live hardware/power verification is implied.
+
+## Addendum 2027-01-02 — NVML cumulative energy counter feasibility
+
+A read-only probe on the Ada guest (`libnvidia-ml.so.1`, GPU1) succeeded:
+`nvmlDeviceGetTotalEnergyConsumption` returned rc=0 and a monotonically
+increasing mJ counter (`104,162,743 mJ` at probe time). So the P0-2 counter
+path is technically feasible as an additive producer (separate
+`power_counter.csv` with timestamp, UUID, energy_mJ_total and reset/wrap
+guard) rather than changing the existing 8-column 1-Hz power CSV contract.
+It was **not implemented in this pass**; the executed live power evidence uses
+the hardened 1-Hz `nvidia-smi` sidecar with trapezoid integration
+(`docs/evidence/power-window-20270102/README.md`). If added later it should be
+clearly labelled as counter-delta energy and cross-checked against the
+1-Hz integration, never mixed into the same field without provenance.
