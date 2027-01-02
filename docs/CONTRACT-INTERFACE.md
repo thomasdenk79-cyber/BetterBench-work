@@ -615,4 +615,7 @@ Research mapping and sources: `docs/evidence/SOTA-RESEARCH-20270101.md`.
   prefill rows, and renders both values side by side. It always records
   `matched_ab_claim: false` and states the method difference (client HTTP vs
   engine-internal native + fresh engine process); missing values stay null with
-  reasons.
+  reasons. Differing category sets set `category_sets.same: false` plus a
+  weighted-comparison caveat. `scripts/run-parity-both.sh` supports
+  `PHASE=betterbench|native|compare|all` and refuses the native phase without
+  `CONFIRM_NATIVE_GPU_FREE=1`.
