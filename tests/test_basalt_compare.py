@@ -238,3 +238,24 @@ def test_run_parity_both_script_guard_and_phases(tmp_path):
     assert "compare-basalt-bench" in r.stdout
     assert "basalt-bench-native.json" in r.stdout
     assert "betterbench run" not in r.stdout
+
+
+def test_compare_basalt_bench_cli_writes_markdown_and_json(tmp_path):
+    from betterbench.cli import main
+    bb_path = tmp_path / "bb.json"
+    nat_path = tmp_path / "native.json"
+    bb_path.write_text(json.dumps(_betterbench()))
+    nat_path.write_text(json.dumps(_native()))
+    md_path = tmp_path / "cmp.md"
+    main(["compare-basalt-bench", "--betterbench", str(bb_path),
+          "--native", str(nat_path), "--out", str(md_path)])
+    md = md_path.read_text()
+    assert "BetterBench vs basalt-bench" in md
+    assert "| conv |" in md and "| pp16384 |" in md
+    js_path = tmp_path / "cmp.json"
+    main(["compare-basalt-bench", "--betterbench", str(bb_path),
+          "--native", str(nat_path), "--json", "--out", str(js_path)])
+    rep = json.loads(js_path.read_text())
+    assert rep["matched_ab_claim"] is False
+    assert {r["category"] for r in rep["fixtures"]} == {
+        "conv", "struct", "prose"}
