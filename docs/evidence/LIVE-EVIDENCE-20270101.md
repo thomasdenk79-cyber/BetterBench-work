@@ -136,10 +136,11 @@ Implemented in the working tree:
   `0.0000`.
 
 Targeted tests: 22 + 228 + 74 passed (see `docs/CONTRACT-STATUS.md`).
-Not re-proven: live power CSV overlap after the clock fix (no new hardware
-run), live repeated `nvidia-smi` under contention, and human visual re-sight
-after the report change. The saved live reports in this folder were not
-mutated by this pass; the orchestrator can re-render them via
+Not re-proven in this original pass (power overlap was later closed in §7):
+live power CSV overlap after the clock fix (no new hardware run in this pass),
+live repeated `nvidia-smi` under contention, and human visual re-sight after
+the report change. The saved live reports in this folder were not mutated by
+this pass; the orchestrator can re-render them via
 `betterbench power-attach docs/evidence/live-qwen4-ada-20270101/report-final.json --power-log <csv>`
 once a matching CSV is available.
 
