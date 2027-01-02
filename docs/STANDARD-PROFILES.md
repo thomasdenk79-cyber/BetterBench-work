@@ -6,6 +6,10 @@ Profiles (all load with `Config.load`):
   2000–64000, concurrency base C1/C2/C4.
 - `config/standard-all.json` — one run over `config/standard-corpus/`
   (raw, conv, struct, prose), plus prefill and concurrency.
+- `config/general-standard.json` — canonical General/Standard trajectory
+  profile over `config/general-standard-corpus/` (prose/struct/conv/code/raw),
+  blocks switching every 40k tokens, 200k trigger, `compaction_staggered`
+  admission with fill ratio 0.25.
 - `config/standard-parity.json` — conv/struct/prose parity only
   (no concurrency, no prefill).
 - `config/standard-raw.json` — raw long-decode only (greedy, no nonce).

@@ -13,7 +13,7 @@
     "raw"
   ],
   "turns_per_block": 3,
-  "corpus_dir": "config/standard-corpus",
+  "corpus_dir": "config/general-standard-corpus",
   "fixture": "odyssey",
   "block_increment_tokens": 40000,
   "initial_context_tokens": 0,
