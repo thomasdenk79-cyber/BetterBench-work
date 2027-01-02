@@ -1,0 +1,1013 @@
+{
+  "schema": 3,
+  "betterbench_version": "26.12.3.0",
+  "corpus_version": "1.0",
+  "config": {
+    "temperature": 0.7,
+    "top_p": 0.95,
+    "top_k": 20,
+    "seed": null,
+    "greedy": true,
+    "chat_template_kwargs": null,
+    "warmup": 1,
+    "runs_per_category": 2,
+    "unique_nonce": true,
+    "category_order": null,
+    "run_single_stream": true,
+    "concurrency_levels": [
+      1
+    ],
+    "concurrency_requests": 48,
+    "run_concurrency": false,
+    "auto_concurrency_scale": false,
+    "concurrency_scale_levels": [
+      8,
+      12
+    ],
+    "concurrency_scale_min_efficiency": 0.8,
+    "run_prefill": false,
+    "prefill_depths": [
+      2000,
+      8000,
+      16000,
+      32000,
+      64000
+    ],
+    "prefill_runs": 8,
+    "prefill_warmup": 2,
+    "prefill_max_tokens": 16,
+    "prefill_ctx_margin": 256,
+    "prefill_cacheable": false,
+    "run_cache": false,
+    "cache_sessions": 4,
+    "cache_turns": 8,
+    "cache_seed_tokens": 4096,
+    "cache_reply_max_tokens": 128,
+    "concurrency_multiturn": false,
+    "max_model_len": null,
+    "weights": {
+      "prose": 1.0
+    },
+    "conf": 0.95,
+    "target_mde_pct": 1.0,
+    "ab_max_pairs": 2,
+    "ab_min_pairs": 12,
+    "abba_repetitions": 1,
+    "abba_max_cycles": 1,
+    "abba_ci_width_pct": null,
+    "timeout_s": 45.0,
+    "reasoning_effort": null,
+    "report_detail": "compact",
+    "system_sampling": false,
+    "system_sample_interval_s": 1.0,
+    "client_gpu_indices": null
+  },
+  "env": {
+    "timestamp": "2027-01-02T03:17:55+0100",
+    "host": "hp",
+    "os": "Linux-7.4.0-6-cachyos-bmq-lto-x86_64-with-glibc2.44",
+    "python": "3.12.16",
+    "endpoint": "http://192.168.0.123:4000/v1",
+    "model": "deepseek-v4.1-flash",
+    "hardware_source": "client_local",
+    "revision": "c558f1f02b9b380fdf9f00472a2163e9d4160994",
+    "command": [
+      "ab",
+      "--endpoint-a",
+      "http://192.168.0.123:4000/v1",
+      "--endpoint-b",
+      "https://api.siemens.com/llm/v1",
+      "--model",
+      "deepseek-v4.1-flash",
+      "--config",
+      "docs/evidence/local-models-20270101/tiny.json",
+      "--corpus",
+      "docs/evidence/local-models-20270101/tiny-prose-corpus",
+      "--categories",
+      "prose",
+      "--abba",
+      "--abba-max-cycles",
+      "3",
+      "--max-pairs",
+      "2",
+      "--api-key-a",
+      "<redacted>",
+      "--api-key-b",
+      "<redacted>",
+      "--name",
+      "deepseek-cloud-abba-3cycles",
+      "--out",
+      "docs/evidence/cloud-abba-20270102/ab.json"
+    ],
+    "warm_cold": "cold",
+    "categories": [
+      "prose"
+    ],
+    "endpoint_b": "https://api.siemens.com/llm/v1",
+    "notes": {},
+    "fixture_order": [
+      "prose"
+    ],
+    "corpus_hash": "0768dde0f7739975d7f61874aac742e47a4d634c1706106337d19f9814dff760",
+    "corpus_sources": [
+      "corpus:prose"
+    ]
+  },
+  "server_meta": {
+    "status": "unknown",
+    "available": false,
+    "reason": "server metadata not supplied (--server-meta missing); C1-only A/B run allowed (gate at C=1 trivially satisfied)"
+  },
+  "mode": "abba",
+  "order": [
+    "A1",
+    "B1",
+    "B2",
+    "A2"
+  ],
+  "endpoint_a": "http://192.168.0.123:4000/v1",
+  "endpoint_b": "https://api.siemens.com/llm/v1",
+  "model": "deepseek-v4.1-flash",
+  "blocks": [
+    {
+      "label": "A1",
+      "side": "a",
+      "endpoint": "http://192.168.0.123:4000/v1",
+      "runs_ok": 2,
+      "runs_failed": 0,
+      "decode_tps": [
+        125.97969481532617,
+        120.74960891043493
+      ],
+      "ttft_ms": [
+        215.59905295725912,
+        262.90184998651966
+      ],
+      "gap_median_ms": [
+        20.43549998779781,
+        19.869825977366418
+      ],
+      "decode_tps_med": 123.36465186288055,
+      "ttft_p95": 260.53671013505664,
+      "tpot_p50_ms": 8.109693725277939,
+      "tpot_p95_ms": 8.264409662074138,
+      "ms_per_window": 20.11204043868929,
+      "passes_per_s": 49.72145929441908,
+      "window_basis": "client_stream_delivery",
+      "engine_ms_per_window": null,
+      "engine_passes_per_s": null,
+      "cycle": 1
+    },
+    {
+      "label": "B1",
+      "side": "b",
+      "endpoint": "https://api.siemens.com/llm/v1",
+      "runs_ok": 2,
+      "runs_failed": 0,
+      "decode_tps": [
+        53.159222860695124,
+        123.05035493516469
+      ],
+      "ttft_ms": [
+        212.61813899036497,
+        239.95029600337148
+      ],
+      "gap_median_ms": [
+        18.93799749086611,
+        19.358093035407364
+      ],
+      "decode_tps_med": 88.10478889792991,
+      "ttft_p95": 238.58368815272115,
+      "tpot_p50_ms": 13.46908274271916,
+      "tpot_p95_ms": 18.277178349108585,
+      "ms_per_window": 33.40332520194352,
+      "passes_per_s": 29.937139310364724,
+      "window_basis": "client_stream_delivery",
+      "engine_ms_per_window": null,
+      "engine_passes_per_s": null,
+      "cycle": 1
+    },
+    {
+      "label": "B2",
+      "side": "b",
+      "endpoint": "https://api.siemens.com/llm/v1",
+      "runs_ok": 2,
+      "runs_failed": 0,
+      "decode_tps": [
+        122.49716171859906,
+        36.28631178705924
+      ],
+      "ttft_ms": [
+        239.954695047345,
+        1089.3244000035338
+      ],
+      "gap_median_ms": [
+        19.38736403826624,
+        30.17831951729022
+      ],
+      "decode_tps_med": 79.39173675282915,
+      "ttft_p95": 1046.8559147557244,
+      "tpot_p50_ms": 17.8610278864301,
+      "tpot_p95_ms": 26.588843978806246,
+      "ms_per_window": 44.29534915834665,
+      "passes_per_s": 22.575733547673554,
+      "window_basis": "client_stream_delivery",
+      "engine_ms_per_window": null,
+      "engine_passes_per_s": null,
+      "cycle": 1
+    },
+    {
+      "label": "A2",
+      "side": "a",
+      "endpoint": "http://192.168.0.123:4000/v1",
+      "runs_ok": 2,
+      "runs_failed": 0,
+      "decode_tps": [
+        97.53835164297242,
+        47.235883554388195
+      ],
+      "ttft_ms": [
+        369.70921099418774,
+        669.5213430211879
+      ],
+      "gap_median_ms": [
+        31.029858044348657,
+        24.76509299594909
+      ],
+      "decode_tps_med": 72.3871175986803,
+      "ttft_p95": 654.5307364198379,
+      "tpot_p50_ms": 15.711361757197817,
+      "tpot_p95_ms": 20.624447605021718,
+      "ms_per_window": 42.41340540995059,
+      "passes_per_s": 23.57745128773344,
+      "window_basis": "client_stream_delivery",
+      "engine_ms_per_window": null,
+      "engine_passes_per_s": null,
+      "cycle": 1
+    },
+    {
+      "label": "A1",
+      "side": "a",
+      "endpoint": "http://192.168.0.123:4000/v1",
+      "runs_ok": 2,
+      "runs_failed": 0,
+      "decode_tps": [
+        4.307215039986177,
+        80.07555039472771
+      ],
+      "ttft_ms": [
+        1617.7861200412735,
+        241.21426098281518
+      ],
+      "gap_median_ms": [
+        631.9029690348543,
+        30.256948026362807
+      ],
+      "decode_tps_med": 42.191382717356944,
+      "ttft_p95": 1548.9575270883506,
+      "tpot_p50_ms": 122.3283932420365,
+      "tpot_p95_ms": 221.18456141024288,
+      "ms_per_window": 291.7061685002409,
+      "passes_per_s": 3.428107143367365,
+      "window_basis": "client_stream_delivery",
+      "engine_ms_per_window": null,
+      "engine_passes_per_s": null,
+      "cycle": 2
+    },
+    {
+      "label": "B1",
+      "side": "b",
+      "endpoint": "https://api.siemens.com/llm/v1",
+      "runs_ok": 2,
+      "runs_failed": 0,
+      "decode_tps": [
+        49.23304109194931,
+        84.94999755335827
+      ],
+      "ttft_ms": [
+        242.06754099577665,
+        1685.0105379708111
+      ],
+      "gap_median_ms": [
+        31.428170041181147,
+        29.45297199767083
+      ],
+      "decode_tps_med": 67.0915193226538,
+      "ttft_p95": 1612.8633881220594,
+      "tpot_p50_ms": 16.04159669424858,
+      "tpot_p95_ms": 19.884566080215716,
+      "ms_per_window": 38.253038270900454,
+      "passes_per_s": 26.141714363136273,
+      "window_basis": "client_stream_delivery",
+      "engine_ms_per_window": null,
+      "engine_passes_per_s": null,
+      "cycle": 2
+    },
+    {
+      "label": "B2",
+      "side": "b",
+      "endpoint": "https://api.siemens.com/llm/v1",
+      "runs_ok": 2,
+      "runs_failed": 0,
+      "decode_tps": [
+        91.16118713871309,
+        71.12457190225156
+      ],
+      "ttft_ms": [
+        253.08550597401336,
+        170.62025499762967
+      ],
+      "gap_median_ms": [
+        28.99915151647292,
+        24.565748986788094
+      ],
+      "decode_tps_med": 81.14287952048232,
+      "ttft_p95": 248.96224342519417,
+      "tpot_p50_ms": 12.51470964522131,
+      "tpot_p95_ms": 13.90532568630372,
+      "ms_per_window": 32.32966658348838,
+      "passes_per_s": 30.931342809168545,
+      "window_basis": "client_stream_delivery",
+      "engine_ms_per_window": null,
+      "engine_passes_per_s": null,
+      "cycle": 2
+    },
+    {
+      "label": "A2",
+      "side": "a",
+      "endpoint": "http://192.168.0.123:4000/v1",
+      "runs_ok": 2,
+      "runs_failed": 0,
+      "decode_tps": [
+        41.21107124066734,
+        46.74927265805428
+      ],
+      "ttft_ms": [
+        249.56545000895858,
+        198.91953596379608
+      ],
+      "gap_median_ms": [
+        24.385828990489244,
+        25.042921013664454
+      ],
+      "decode_tps_med": 43.98017194936081,
+      "ttft_p95": 247.03315430670045,
+      "tpot_p50_ms": 22.828015613354623,
+      "tpot_p95_ms": 24.12159324777613,
+      "ms_per_window": 56.61347872111946,
+      "passes_per_s": 17.663638105088804,
+      "window_basis": "client_stream_delivery",
+      "engine_ms_per_window": null,
+      "engine_passes_per_s": null,
+      "cycle": 2
+    },
+    {
+      "label": "A1",
+      "side": "a",
+      "endpoint": "http://192.168.0.123:4000/v1",
+      "runs_ok": 2,
+      "runs_failed": 0,
+      "decode_tps": [
+        72.00249367660066,
+        4.81866295719212
+      ],
+      "ttft_ms": [
+        226.20053600985557,
+        283.06521801277995
+      ],
+      "gap_median_ms": [
+        25.24903300218284,
+        616.1115149734542
+      ],
+      "decode_tps_med": 38.41057831689639,
+      "ttft_p95": 280.22198391263373,
+      "tpot_p50_ms": 110.70742714594329,
+      "tpot_p95_ms": 197.84454449226388,
+      "ms_per_window": 263.9946339634032,
+      "passes_per_s": 3.787955781474812,
+      "window_basis": "client_stream_delivery",
+      "engine_ms_per_window": null,
+      "engine_passes_per_s": null,
+      "cycle": 3
+    },
+    {
+      "label": "B1",
+      "side": "b",
+      "endpoint": "https://api.siemens.com/llm/v1",
+      "runs_ok": 2,
+      "runs_failed": 0,
+      "decode_tps": [
+        101.0490935667063,
+        3.5594351114128755
+      ],
+      "ttft_ms": [
+        245.34113600384444,
+        1863.0675610038452
+      ],
+      "gap_median_ms": [
+        24.6718879789114,
+        672.7374879992567
+      ],
+      "decode_tps_med": 52.30426433905959,
+      "ttft_p95": 1782.1812397538451,
+      "tpot_p50_ms": 145.41981768122014,
+      "tpot_p95_ms": 267.39109176152084,
+      "ms_per_window": 374.01849904078216,
+      "passes_per_s": 2.673664544841035,
+      "window_basis": "client_stream_delivery",
+      "engine_ms_per_window": null,
+      "engine_passes_per_s": null,
+      "cycle": 3
+    },
+    {
+      "label": "B2",
+      "side": "b",
+      "endpoint": "https://api.siemens.com/llm/v1",
+      "runs_ok": 2,
+      "runs_failed": 0,
+      "decode_tps": [
+        4.48937611458575,
+        81.56616445628116
+      ],
+      "ttft_ms": [
+        2194.81525599258,
+        318.8682200270705
+      ],
+      "gap_median_ms": [
+        769.4651024939958,
+        27.098288031993434
+      ],
+      "decode_tps_med": 43.027770285433455,
+      "ttft_p95": 2101.0179041943047,
+      "tpot_p50_ms": 117.50404282206398,
+      "tpot_p95_ms": 212.22369434047232,
+      "ms_per_window": 280.2019482679988,
+      "passes_per_s": 3.5688545571551535,
+      "window_basis": "client_stream_delivery",
+      "engine_ms_per_window": null,
+      "engine_passes_per_s": null,
+      "cycle": 3
+    },
+    {
+      "label": "A2",
+      "side": "a",
+      "endpoint": "http://192.168.0.123:4000/v1",
+      "runs_ok": 2,
+      "runs_failed": 0,
+      "decode_tps": [
+        35.649678406675676,
+        71.88489375015014
+      ],
+      "ttft_ms": [
+        231.39577399706468,
+        269.21352598583326
+      ],
+      "gap_median_ms": [
+        26.737706968560815,
+        28.252753021661192
+      ],
+      "decode_tps_med": 53.76728607841291,
+      "ttft_p95": 267.32263838639483,
+      "tpot_p50_ms": 20.980936253151,
+      "tpot_p95_ms": 27.343763157959973,
+      "ms_per_window": 49.52562799977992,
+      "passes_per_s": 20.191566273615827,
+      "window_basis": "client_stream_delivery",
+      "engine_ms_per_window": null,
+      "engine_passes_per_s": null,
+      "cycle": 3
+    }
+  ],
+  "cycles": [
+    {
+      "cycle": 1,
+      "blocks": [
+        {
+          "label": "A1",
+          "side": "a",
+          "endpoint": "http://192.168.0.123:4000/v1",
+          "runs_ok": 2,
+          "runs_failed": 0,
+          "decode_tps": [
+            125.97969481532617,
+            120.74960891043493
+          ],
+          "ttft_ms": [
+            215.59905295725912,
+            262.90184998651966
+          ],
+          "gap_median_ms": [
+            20.43549998779781,
+            19.869825977366418
+          ],
+          "decode_tps_med": 123.36465186288055,
+          "ttft_p95": 260.53671013505664,
+          "tpot_p50_ms": 8.109693725277939,
+          "tpot_p95_ms": 8.264409662074138,
+          "ms_per_window": 20.11204043868929,
+          "passes_per_s": 49.72145929441908,
+          "window_basis": "client_stream_delivery",
+          "engine_ms_per_window": null,
+          "engine_passes_per_s": null,
+          "cycle": 1
+        },
+        {
+          "label": "B1",
+          "side": "b",
+          "endpoint": "https://api.siemens.com/llm/v1",
+          "runs_ok": 2,
+          "runs_failed": 0,
+          "decode_tps": [
+            53.159222860695124,
+            123.05035493516469
+          ],
+          "ttft_ms": [
+            212.61813899036497,
+            239.95029600337148
+          ],
+          "gap_median_ms": [
+            18.93799749086611,
+            19.358093035407364
+          ],
+          "decode_tps_med": 88.10478889792991,
+          "ttft_p95": 238.58368815272115,
+          "tpot_p50_ms": 13.46908274271916,
+          "tpot_p95_ms": 18.277178349108585,
+          "ms_per_window": 33.40332520194352,
+          "passes_per_s": 29.937139310364724,
+          "window_basis": "client_stream_delivery",
+          "engine_ms_per_window": null,
+          "engine_passes_per_s": null,
+          "cycle": 1
+        },
+        {
+          "label": "B2",
+          "side": "b",
+          "endpoint": "https://api.siemens.com/llm/v1",
+          "runs_ok": 2,
+          "runs_failed": 0,
+          "decode_tps": [
+            122.49716171859906,
+            36.28631178705924
+          ],
+          "ttft_ms": [
+            239.954695047345,
+            1089.3244000035338
+          ],
+          "gap_median_ms": [
+            19.38736403826624,
+            30.17831951729022
+          ],
+          "decode_tps_med": 79.39173675282915,
+          "ttft_p95": 1046.8559147557244,
+          "tpot_p50_ms": 17.8610278864301,
+          "tpot_p95_ms": 26.588843978806246,
+          "ms_per_window": 44.29534915834665,
+          "passes_per_s": 22.575733547673554,
+          "window_basis": "client_stream_delivery",
+          "engine_ms_per_window": null,
+          "engine_passes_per_s": null,
+          "cycle": 1
+        },
+        {
+          "label": "A2",
+          "side": "a",
+          "endpoint": "http://192.168.0.123:4000/v1",
+          "runs_ok": 2,
+          "runs_failed": 0,
+          "decode_tps": [
+            97.53835164297242,
+            47.235883554388195
+          ],
+          "ttft_ms": [
+            369.70921099418774,
+            669.5213430211879
+          ],
+          "gap_median_ms": [
+            31.029858044348657,
+            24.76509299594909
+          ],
+          "decode_tps_med": 72.3871175986803,
+          "ttft_p95": 654.5307364198379,
+          "tpot_p50_ms": 15.711361757197817,
+          "tpot_p95_ms": 20.624447605021718,
+          "ms_per_window": 42.41340540995059,
+          "passes_per_s": 23.57745128773344,
+          "window_basis": "client_stream_delivery",
+          "engine_ms_per_window": null,
+          "engine_passes_per_s": null,
+          "cycle": 1
+        }
+      ],
+      "summary": {
+        "a_med": 97.87588473078043,
+        "b_med": 83.74826282537953,
+        "pct_diff": -14.434221406284752,
+        "drift_a_pct": -41.32264266498448,
+        "drift_b_pct": -9.889419467533035,
+        "reason": null
+      },
+      "mode": "abba",
+      "order": [
+        "A1",
+        "B1",
+        "B2",
+        "A2"
+      ]
+    },
+    {
+      "cycle": 2,
+      "blocks": [
+        {
+          "label": "A1",
+          "side": "a",
+          "endpoint": "http://192.168.0.123:4000/v1",
+          "runs_ok": 2,
+          "runs_failed": 0,
+          "decode_tps": [
+            4.307215039986177,
+            80.07555039472771
+          ],
+          "ttft_ms": [
+            1617.7861200412735,
+            241.21426098281518
+          ],
+          "gap_median_ms": [
+            631.9029690348543,
+            30.256948026362807
+          ],
+          "decode_tps_med": 42.191382717356944,
+          "ttft_p95": 1548.9575270883506,
+          "tpot_p50_ms": 122.3283932420365,
+          "tpot_p95_ms": 221.18456141024288,
+          "ms_per_window": 291.7061685002409,
+          "passes_per_s": 3.428107143367365,
+          "window_basis": "client_stream_delivery",
+          "engine_ms_per_window": null,
+          "engine_passes_per_s": null,
+          "cycle": 2
+        },
+        {
+          "label": "B1",
+          "side": "b",
+          "endpoint": "https://api.siemens.com/llm/v1",
+          "runs_ok": 2,
+          "runs_failed": 0,
+          "decode_tps": [
+            49.23304109194931,
+            84.94999755335827
+          ],
+          "ttft_ms": [
+            242.06754099577665,
+            1685.0105379708111
+          ],
+          "gap_median_ms": [
+            31.428170041181147,
+            29.45297199767083
+          ],
+          "decode_tps_med": 67.0915193226538,
+          "ttft_p95": 1612.8633881220594,
+          "tpot_p50_ms": 16.04159669424858,
+          "tpot_p95_ms": 19.884566080215716,
+          "ms_per_window": 38.253038270900454,
+          "passes_per_s": 26.141714363136273,
+          "window_basis": "client_stream_delivery",
+          "engine_ms_per_window": null,
+          "engine_passes_per_s": null,
+          "cycle": 2
+        },
+        {
+          "label": "B2",
+          "side": "b",
+          "endpoint": "https://api.siemens.com/llm/v1",
+          "runs_ok": 2,
+          "runs_failed": 0,
+          "decode_tps": [
+            91.16118713871309,
+            71.12457190225156
+          ],
+          "ttft_ms": [
+            253.08550597401336,
+            170.62025499762967
+          ],
+          "gap_median_ms": [
+            28.99915151647292,
+            24.565748986788094
+          ],
+          "decode_tps_med": 81.14287952048232,
+          "ttft_p95": 248.96224342519417,
+          "tpot_p50_ms": 12.51470964522131,
+          "tpot_p95_ms": 13.90532568630372,
+          "ms_per_window": 32.32966658348838,
+          "passes_per_s": 30.931342809168545,
+          "window_basis": "client_stream_delivery",
+          "engine_ms_per_window": null,
+          "engine_passes_per_s": null,
+          "cycle": 2
+        },
+        {
+          "label": "A2",
+          "side": "a",
+          "endpoint": "http://192.168.0.123:4000/v1",
+          "runs_ok": 2,
+          "runs_failed": 0,
+          "decode_tps": [
+            41.21107124066734,
+            46.74927265805428
+          ],
+          "ttft_ms": [
+            249.56545000895858,
+            198.91953596379608
+          ],
+          "gap_median_ms": [
+            24.385828990489244,
+            25.042921013664454
+          ],
+          "decode_tps_med": 43.98017194936081,
+          "ttft_p95": 247.03315430670045,
+          "tpot_p50_ms": 22.828015613354623,
+          "tpot_p95_ms": 24.12159324777613,
+          "ms_per_window": 56.61347872111946,
+          "passes_per_s": 17.663638105088804,
+          "window_basis": "client_stream_delivery",
+          "engine_ms_per_window": null,
+          "engine_passes_per_s": null,
+          "cycle": 2
+        }
+      ],
+      "summary": {
+        "a_med": 43.08577733335888,
+        "b_med": 74.11719942156806,
+        "pct_diff": 72.02242598088931,
+        "drift_a_pct": 4.239702794257982,
+        "drift_b_pct": 20.943571318236653,
+        "reason": null
+      },
+      "mode": "abba",
+      "order": [
+        "A1",
+        "B1",
+        "B2",
+        "A2"
+      ]
+    },
+    {
+      "cycle": 3,
+      "blocks": [
+        {
+          "label": "A1",
+          "side": "a",
+          "endpoint": "http://192.168.0.123:4000/v1",
+          "runs_ok": 2,
+          "runs_failed": 0,
+          "decode_tps": [
+            72.00249367660066,
+            4.81866295719212
+          ],
+          "ttft_ms": [
+            226.20053600985557,
+            283.06521801277995
+          ],
+          "gap_median_ms": [
+            25.24903300218284,
+            616.1115149734542
+          ],
+          "decode_tps_med": 38.41057831689639,
+          "ttft_p95": 280.22198391263373,
+          "tpot_p50_ms": 110.70742714594329,
+          "tpot_p95_ms": 197.84454449226388,
+          "ms_per_window": 263.9946339634032,
+          "passes_per_s": 3.787955781474812,
+          "window_basis": "client_stream_delivery",
+          "engine_ms_per_window": null,
+          "engine_passes_per_s": null,
+          "cycle": 3
+        },
+        {
+          "label": "B1",
+          "side": "b",
+          "endpoint": "https://api.siemens.com/llm/v1",
+          "runs_ok": 2,
+          "runs_failed": 0,
+          "decode_tps": [
+            101.0490935667063,
+            3.5594351114128755
+          ],
+          "ttft_ms": [
+            245.34113600384444,
+            1863.0675610038452
+          ],
+          "gap_median_ms": [
+            24.6718879789114,
+            672.7374879992567
+          ],
+          "decode_tps_med": 52.30426433905959,
+          "ttft_p95": 1782.1812397538451,
+          "tpot_p50_ms": 145.41981768122014,
+          "tpot_p95_ms": 267.39109176152084,
+          "ms_per_window": 374.01849904078216,
+          "passes_per_s": 2.673664544841035,
+          "window_basis": "client_stream_delivery",
+          "engine_ms_per_window": null,
+          "engine_passes_per_s": null,
+          "cycle": 3
+        },
+        {
+          "label": "B2",
+          "side": "b",
+          "endpoint": "https://api.siemens.com/llm/v1",
+          "runs_ok": 2,
+          "runs_failed": 0,
+          "decode_tps": [
+            4.48937611458575,
+            81.56616445628116
+          ],
+          "ttft_ms": [
+            2194.81525599258,
+            318.8682200270705
+          ],
+          "gap_median_ms": [
+            769.4651024939958,
+            27.098288031993434
+          ],
+          "decode_tps_med": 43.027770285433455,
+          "ttft_p95": 2101.0179041943047,
+          "tpot_p50_ms": 117.50404282206398,
+          "tpot_p95_ms": 212.22369434047232,
+          "ms_per_window": 280.2019482679988,
+          "passes_per_s": 3.5688545571551535,
+          "window_basis": "client_stream_delivery",
+          "engine_ms_per_window": null,
+          "engine_passes_per_s": null,
+          "cycle": 3
+        },
+        {
+          "label": "A2",
+          "side": "a",
+          "endpoint": "http://192.168.0.123:4000/v1",
+          "runs_ok": 2,
+          "runs_failed": 0,
+          "decode_tps": [
+            35.649678406675676,
+            71.88489375015014
+          ],
+          "ttft_ms": [
+            231.39577399706468,
+            269.21352598583326
+          ],
+          "gap_median_ms": [
+            26.737706968560815,
+            28.252753021661192
+          ],
+          "decode_tps_med": 53.76728607841291,
+          "ttft_p95": 267.32263838639483,
+          "tpot_p50_ms": 20.980936253151,
+          "tpot_p95_ms": 27.343763157959973,
+          "ms_per_window": 49.52562799977992,
+          "passes_per_s": 20.191566273615827,
+          "window_basis": "client_stream_delivery",
+          "engine_ms_per_window": null,
+          "engine_passes_per_s": null,
+          "cycle": 3
+        }
+      ],
+      "summary": {
+        "a_med": 46.08893219765465,
+        "b_med": 47.666017312246524,
+        "pct_diff": 3.421830446903096,
+        "drift_a_pct": 39.980412778011384,
+        "drift_b_pct": -17.735636225550866,
+        "reason": null
+      },
+      "mode": "abba",
+      "order": [
+        "A1",
+        "B1",
+        "B2",
+        "A2"
+      ]
+    }
+  ],
+  "summary": {
+    "a_med": 62.35019808726465,
+    "b_med": 68.51049318639804,
+    "pct_diff": 20.33667834050255,
+    "drift_a_pct": 0.9658243024282962,
+    "drift_b_pct": -2.2271614582824157,
+    "n_cycles": 3,
+    "per_cycle_pct_diff": [
+      -14.434221406284752,
+      72.02242598088931,
+      3.421830446903096
+    ],
+    "ci": {
+      "n_cycles": 3,
+      "mean_pct_diff": 20.33667834050255,
+      "std_pct_diff": 45.64287489636518,
+      "conf": 0.95,
+      "ci_low_pct": -93.0465084665247,
+      "ci_high_pct": 133.7198651475298,
+      "ci_width_pct": 226.7663736140545
+    },
+    "significant": null,
+    "significance_eligible": false
+  },
+  "extension": {
+    "planned_cycles": 3,
+    "cycles_run": 3,
+    "stop_reason": "max_cycles_reached",
+    "stopped_early": false,
+    "ci_width_pct_threshold": 1.0,
+    "ci_width_threshold_note": "threshold is an MDE assumption (smallest effect of interest), not a derived bound; default falls back to cfg.target_mde_pct when no explicit threshold is set. Praxishinweis (Nemotron BBA-12-Nachpruefung): Bei nur 2 Zyklen (df=1, t=12.706) feuert der fruehe Stopp bei echten Messdaten praktisch nie \u2014 er erfordert nahezu identische Zyklus-Differenzen (Varianz ~0); wer max_cycles 2..3 setzt, laeuft daher fast immer die vollen Zyklen.",
+    "ci_width_pct_observed": 226.7663736140545,
+    "early_stop_warning": null,
+    "conf": 0.95,
+    "multiple_testing_note": "Multiple looks / optional early stopping: cycles were evaluated sequentially against a pre-set CI-width threshold. Significance is reported as a boolean only for a non-adaptive full plan (planned <= 2 cycles completed; cycle 2 is deterministic). If a data-dependent 3rd-cycle gate was crossed (planned > 2) or the run stopped early, significance_eligible is false and significant is None: no alpha correction is applied, so the result is descriptive only, not confirmatory. Do not treat an early-stopped narrow CI as confirmatory significance.",
+    "statistics_unit": "B-A percent difference per full ABBA cycle (A1/B1/B2/A2), not per request",
+    "ci_method": "two-sided t-interval over per-cycle pct_diff using dependency-free _t_crit (exact table for df<=5/common conf; Cornish-Fisher fallback otherwise); assumption (audit left method open). df=1 (2 cycles) uses exact t_{0.975,1}=12.706."
+  },
+  "server_gpu": null,
+  "server_power": null,
+  "measurement": {
+    "schema_version": 4,
+    "timing": "client_http_stream",
+    "tokenization": "unknown",
+    "token_source_runs": {},
+    "comparability_caveat": "Timings are client-side wall clock around the HTTP stream (network and client parsing included); token counts come from server usage, an optional server count_tokens or /tokenize probe, or chunk counting. Rates are not comparable across runs with different token_source mixes, chunking modes, or prefix-cache states.",
+    "render_ms": 0.04,
+    "render_gif_ms": null,
+    "render_gif_reason": "kein HTML-Render (nur Markdown)"
+  },
+  "run_id": null,
+  "schema_version": 4,
+  "comment": null,
+  "comment_keys": {},
+  "baseline_ref": null,
+  "comment_warning": "kein Kommentar angegeben",
+  "power_series": {
+    "schema": "power-series/1",
+    "available": false,
+    "reason": "no power log supplied (--power-log or --note power_log=/path)",
+    "unit": "W",
+    "time_unit": "s",
+    "n": 0,
+    "interval_s": null,
+    "t0": null,
+    "t0_epoch_s": null,
+    "duration_s": null,
+    "mean_w": null,
+    "min_w": null,
+    "max_w": null,
+    "gpu_index": null,
+    "gpu_uuid": null,
+    "gpu_count": 0,
+    "gpu_uuids": [],
+    "gpus": {},
+    "samples": [],
+    "rows_skipped": 0,
+    "duplicate_rows": 0
+  },
+  "power_energy": {
+    "unit": "J",
+    "method": "trapezoid",
+    "available": false,
+    "reason": "no power log supplied (--power-log or --note power_log=/path)",
+    "phases": {
+      "ab": {
+        "start": 1798856275.2257364,
+        "end": 1798856331.2368846,
+        "duration_s": null,
+        "covered_s": null,
+        "coverage_fraction": null,
+        "energy_j": null,
+        "energy_per_token_j": null,
+        "tokens": null,
+        "token_basis": null,
+        "reason": "no power log supplied (--power-log or --note power_log=/path)"
+      }
+    },
+    "total": {
+      "start": 1798856275.2257364,
+      "end": 1798856331.2368846,
+      "duration_s": null,
+      "covered_s": null,
+      "coverage_fraction": null,
+      "energy_j": null,
+      "energy_per_token_j": null,
+      "tokens": null,
+      "token_basis": null,
+      "reason": "no power log supplied (--power-log or --note power_log=/path)"
+    }
+  },
+  "report_meta": {
+    "render_ms": 0.04,
+    "render_gif_ms": null,
+    "render_gif_reason": "kein HTML-Render (nur Markdown)",
+    "render_gif_calls": 0,
+    "render_channels": [
+      "markdown"
+    ],
+    "render_timing": "time.perf_counter",
+    "render_scope": "Report-Render gesamt (Markdown+HTML im Aufruf) und GIF-Pfad animated_watt_gif/animated_pareto_gif inkl. Frames + encode_gif (ein Timer je Aufruf, kein Per-Frame-Timer)"
+  }
+}

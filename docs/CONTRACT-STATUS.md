@@ -209,6 +209,11 @@ Owner approved the only contract-semantics item (P0-1 outcome/state verifier) on
   (`docs/evidence/free-route-abba-20270102/`). Siemens direct tier check: only
   `deepseek-v4.1-flash` was usable; other probed models returned HTTP 402
   `gold_only` (`docs/evidence/local-models-20270101/`).
+- Cloud-model ABBA (3 cycles, 24 runs, 0 failed; same `deepseek-v4.1-flash`
+  via gateway vs direct Siemens) was also **inconclusive**:
+  per-cycle `[-14.43, +72.02, +3.42] %`, 95 % CI `[-93.05, +133.72] %`,
+  `significant=null` (`docs/evidence/cloud-abba-20270102/`). Transport-only
+  evidence, not a hardware/engine A/B.
 - Live SLO-goodput proof on the same Ada GPU1: declared
   `slo={ttft_ms:1000,tpot_ms:10,e2el_ms:2500}` gave 6/10 qualified turns,
   `slo_goodput_per_s=0.1652`, `slo_attainment_pct=60.0` (TTFT 80%, TPOT 100%,
