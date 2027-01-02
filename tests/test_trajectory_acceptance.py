@@ -741,3 +741,24 @@ def test_general_standard_profile_staggered_admission(monkeypatch):
                or e.get("event", "").startswith("turn")
                for e in between) or any(
         e.get("agent_id") == "A1" for e in between)
+
+
+def test_staggered_admission_chains_c1_to_c3(monkeypatch):
+    _mini_fake(monkeypatch)
+    doc = _run(trajectory.run_trajectory(
+        "http://x", "m", **dict(MINI, cx=3, max_cycles_per_agent=3,
+                                admission_policy="compaction_staggered",
+                                admission_fill_ratio=0.25)), timeout=30)
+    assert validate_smart_run(doc) == []
+    assert doc["run"]["admitted_agents"] == ["A1", "A2", "A3"]
+    events = doc["events"]
+    admits = [e for e in events if e["event"] == "session_admitted"]
+    assert [e["agent_id"] for e in admits] == ["A1", "A2", "A3"]
+    for prev_agent, admit in zip(("A1", "A2"), admits[1:]):
+        first = next(e for e in events
+                     if e["event"] == "compaction_succeeded"
+                     and e["agent_id"] == prev_agent)
+        assert admit["trigger_agent_id"] == prev_agent
+        assert admit["trigger_event_seq"] == first["seq"]
+        assert admit["reason"].startswith("fill_after_first_compaction:")
+        assert admit["seq"] > first["seq"]
