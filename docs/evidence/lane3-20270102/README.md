@@ -28,6 +28,8 @@ base `bench/bba-smartrun` @ `e35375b`).
   Laptop, `0000:09:00.0`, 12282 MiB total / 10880 MiB used, util 100 %,
   SM 2295/3105 MHz, power limit `[N/A]` (mobile), CPU i9-13950HX.
 - `harness-dryrun.txt`: config validation OK, full c1..c8 command plan emitted.
+- `hw-metadata-template.json`: #72 blank template (`null = UNKNOWN`, never 0).
+- Syntax gates: `python3 -m py_compile scripts/hw_metadata.py` + `bash -n scripts/run_lane3_c1_c8.sh` OK.
 
 ## Window protocol (owner requirement)
 1. Duration 3–5 min, isolated port, no Prod stops on `:8080` (Hy4.1-6000),
@@ -36,11 +38,23 @@ base `bench/bba-smartrun` @ `e35375b`).
 3. Before/after #72 snapshots + raw BetterBench JSON/CSV in this directory,
    committed and pushed the same day.
 
-## Status / blockers (05:25Z)
+## Companion documents
+- `window-requests.md` — R1 Hy4.1-6000 (`:8080`, after #70), R2 HP-4000
+  (`:8088`), R3 Ada (currently **not** requested: BetterBench owns the window);
+  3–5 min, no Prod stop/restart, trap restore, #72 snapshot before/after;
+  owner/engine-tuner decides.
+- `task67-readonly-diag-plan.md` — #67 read-only TPC/ReBAR diag
+  (`diag-unlock.py --inventory/--bdf/--bar1-scan`, no `--reapply`), tool matrix,
+  `10de:27bb` support gap, cuBLAS/PyTorch correctness gate, before/after matrix.
+
+## Status / blockers (05:35Z)
 - Ada GPU1 currently occupied by the owner-approved BetterBench/Ada-tuning
-  window (`18092 -> vm 18081`, `/srv/llm-models/ada-gpu1-tuning-20270102/`).
-  No competing engine start. If BetterBench continues into c1..c8, adopt its
-  measurement series as the #66 Ada arm instead of measuring twice.
+  window (`18092 -> vm 18081`, `ada-v4-bin` /
+  `Qwen4-35B-A3B-STQ-2.000bpw-6GB-8GB-v4.basalt`,
+  `--kv nvfp4 --kv-pool on --max-running 8`, started 05:28Z,
+  `/srv/llm-models/ada-baseline-20270102/`). No competing engine start.
+  Adopt BetterBench's c1..c8 measurement series as the #66 Ada arm instead of
+  measuring twice; add only missing categories / 200k+Compact (#71) / #72.
 - HP-4000 and Hy4.1-6000 arms need short coordinated windows (Prod engines).
 - **Correction to earlier Lane 3 research**: "disabled shader unlock = NO-GO"
   was **wrong**. Current tools `physicsdolphin/nv-uefi-unlocker` (UEFI
