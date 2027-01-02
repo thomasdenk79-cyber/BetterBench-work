@@ -75317,8 +75317,8 @@
   "baseline_ref": null,
   "comment_warning": "kein Kommentar angegeben",
   "report_meta": {
-    "render_ms": 140.041,
-    "render_gif_ms": 131.968,
+    "render_ms": 181.994,
+    "render_gif_ms": 171.391,
     "render_gif_reason": null,
     "render_gif_calls": 1,
     "render_channels": [

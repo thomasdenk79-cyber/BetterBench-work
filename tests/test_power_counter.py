@@ -253,6 +253,14 @@ def test_power_attach_counter_log_is_additive_and_does_not_change_trapezoid(
     assert check["relative_diff_pct"] == pytest.approx(5.0, rel=1e-3)
     assert json.loads(prov_path.read_text(encoding="utf-8"))[
         "counter_log_path"] == str(counter_csv)
+    # Same normalized model feeds HTML and Markdown renderers.
+    md = doc_path.with_suffix(".md").read_text(encoding="utf-8")
+    html = doc_path.with_suffix(".html").read_text(encoding="utf-8")
+    for needle in ("NVML Counter-Delta Energie J", "4,200.000",
+                   "NVML Counter Crosscheck vs 1-Hz Trapez",
+                   "comparable=True", "5.000 %"):
+        assert needle in md, needle
+        assert needle in html, needle
 
 
 def test_power_attach_bad_counter_log_fails_closed(tmp_path):

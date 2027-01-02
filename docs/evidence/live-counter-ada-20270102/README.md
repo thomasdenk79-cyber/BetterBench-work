@@ -41,12 +41,13 @@ separately; it never overwrites the 1-Hz trapezoid `power_energy` or fairness
 energy fields. The +7.65 % difference is an observed live measurement (the
 1-Hz trapezoid samples `power.draw` once per second, while the counter
 integrates the GPU's own energy counter), not an error: both values and their
-provenance are reported side by side.
+provenance are reported side by side, and the same normalized model renders
+the counter rows in HTML and Markdown (`report-attached.{html,md}`).
 
 ## Artifacts and hashes
 
 - `report-attached.json` — SHA-256
-  `20edd0401aa06cc84e5206b7fcaa969ae51abfce67c7e7ce9da9619b2e5eb0b6`
+  `481ad908ea08602c54062a919de01bcf8e09e40b52b3833189fc667d9795a0ab`
 - `power.csv` — SHA-256
   `17cc6645da9fff84b6a8a96b7085d61f57cb928eda8da2e9ec3cb83eba0ab8e7`
 - `power_counter.csv` — SHA-256
@@ -60,6 +61,6 @@ provenance are reported side by side.
 - One tiny C1 declared-outcome run (~22 s window), GPU1 board-power boundary
   only; no multi-GPU/reset/wrap live case, no 50k/200k, no matched A/B/ABBA
   arm. Reset/wrap and multi-GPU missing-GPU behavior remain unit-tested.
-- `power_counter` is attached as an additive JSON/provenance block; HTML,
-  Markdown and CSV sidecars keep the 1-Hz trapezoid energy and do not render
-  the counter block.
+- `power_counter` is rendered additively in JSON, HTML and Markdown; the
+  `measurements.csv` / `rollups.csv` sidecars keep their per-measurement /
+  per-rollup trapezoid columns and do not add counter columns.

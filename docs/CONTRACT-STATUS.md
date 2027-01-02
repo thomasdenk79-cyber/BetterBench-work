@@ -248,6 +248,7 @@ Owner approved the only contract-semantics item (P0-1 outcome/state verifier) on
   mapping-tested only, not verified against a live exporter in this pass.
 - NVML counter path live proof is one single-GPU ~22 s C1 run; reset/wrap
   and multi-GPU missing-GPU behavior are unit-tested only, and the counter
-  block is JSON/provenance-only (not rendered in HTML/MD/CSV).
+  block is rendered in JSON/HTML/Markdown only (not added to CSV sidecar
+  columns).
 - Free-route smoke numbers are route-as-observed, not fixed-backend or
   publishable numbers.

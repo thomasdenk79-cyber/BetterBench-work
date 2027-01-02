@@ -567,3 +567,6 @@ Research mapping and sources: `docs/evidence/SOTA-RESEARCH-20270101.md`.
 - `crosscheck_vs_trapezoid` reports `comparable`, `absolute_diff_j`,
   `relative_diff_pct` or `reason`; comparable only when both windows have full
   coverage and equal duration, and it never overwrites either energy value.
+- SOTA report view exposes the block as `sota.power_counter` and renders its
+  rows in HTML and Markdown only when `power_counter` is present; existing
+  `power_energy`, fairness fields and CSV sidecar columns stay trapezoid-based.

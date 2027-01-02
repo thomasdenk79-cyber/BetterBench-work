@@ -1038,6 +1038,16 @@ def _sota_model(results: dict, fair: dict | None,
     engine = _sota_telemetry_model(telemetry)
     compactions = [row for row in (telemetry.get("series") or {}).get(
         "compaction", []) if isinstance(row, dict)]
+    pc_raw = results.get("power_counter")
+    pc = pc_raw if isinstance(pc_raw, dict) else {}
+    pc_series = pc.get("series") if isinstance(pc.get("series"), dict) else {}
+    pc_energy = pc.get("energy") if isinstance(pc.get("energy"), dict) else {}
+    pc_total = (pc_energy.get("total")
+                if isinstance(pc_energy.get("total"), dict) else {})
+    pc_checks = (pc.get("crosscheck_vs_trapezoid")
+                 if isinstance(pc.get("crosscheck_vs_trapezoid"), dict) else {})
+    pc_check_total = (pc_checks.get("total")
+                      if isinstance(pc_checks.get("total"), dict) else {})
     return {
         "outcome": {
             "pass_pow_k": _num(fair.get("pass_pow_k")),
@@ -1107,6 +1117,30 @@ def _sota_model(results: dict, fair: dict | None,
             "non_gpu_energy": fair.get("non_gpu_energy"),
             "non_gpu_caveat": fair.get("energy_non_gpu_caveat"),
             "denominator": fair.get("energy_denominator") or {},
+        },
+        "power_counter": {
+            "present": bool(pc_raw),
+            "available": pc_series.get("available"),
+            "reason": (pc_series.get("reason") or pc_total.get("reason")),
+            "n": pc_series.get("n"),
+            "gpu_uuids": pc_series.get("gpu_uuids") or [],
+            "reset_detected": pc_series.get("reset_detected"),
+            "invalid_counter_gap_count": pc_series.get(
+                "invalid_counter_gap_count"),
+            "energy_j": _num(pc_total.get("energy_j")),
+            "method": pc_total.get("method"),
+            "coverage_fraction": _num(pc_total.get("coverage_fraction")),
+            "check_comparable": pc_check_total.get("comparable"),
+            "check_counter_energy_j": _num(
+                pc_check_total.get("counter_energy_j")),
+            "check_trapezoid_energy_j": _num(
+                pc_check_total.get("trapezoid_energy_j")),
+            "check_relative_diff_pct": _num(
+                pc_check_total.get("relative_diff_pct")),
+            "check_absolute_diff_j": _num(
+                pc_check_total.get("absolute_diff_j")),
+            "check_reason": pc_check_total.get("reason"),
+            "separate_from": "power_energy (1-Hz trapezoid)",
         },
     }
 
@@ -2485,6 +2519,28 @@ def _sota_rows(sota: dict) -> list[tuple[str, str]]:
         ("Non-GPU Caveat", _clean(energy.get("non_gpu_caveat"))),
         ("Energy denominator", _clean(energy.get("denominator"))),
     ]
+    pc = sota.get("power_counter") or {}
+    if pc.get("present"):
+        rows += [
+            ("NVML Counter-Delta Energie J",
+             _fair_num(pc.get("energy_j"), 3, pc.get("reason"))),
+            ("NVML Counter Methode / Coverage / separater Pfad",
+             f"{_clean(pc.get('method'))} / "
+             f"{_fair_num(pc.get('coverage_fraction'), 3, pc.get('reason'))} / "
+             f"separate from {_clean(pc.get('separate_from'))}"),
+            ("NVML Counter Serie (n / UUIDs / reset / gaps)",
+             f"{_clean(pc.get('n'))} / {_clean(pc.get('gpu_uuids'))} / "
+             f"{_clean(pc.get('reset_detected'))} / "
+             f"{_clean(pc.get('invalid_counter_gap_count'))}"),
+            ("NVML Counter Crosscheck vs 1-Hz Trapez",
+             f"comparable={_clean(pc.get('check_comparable'))}, "
+             f"counter={_fair_num(pc.get('check_counter_energy_j'), 3)}, "
+             f"trapez={_fair_num(pc.get('check_trapezoid_energy_j'), 3)}, "
+             f"diff={_fair_num(pc.get('check_absolute_diff_j'), 3)} J / "
+             f"{_fair_num(pc.get('check_relative_diff_pct'), 3)} %"
+             + (f" ({_clean(pc.get('check_reason'))})"
+                if pc.get("check_reason") else "")),
+        ]
     return rows
 
 
