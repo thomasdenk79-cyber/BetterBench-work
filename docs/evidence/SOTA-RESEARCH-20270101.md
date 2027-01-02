@@ -52,8 +52,14 @@ increasing mJ counter (`104,162,743 mJ` at probe time). So the P0-2 counter
 path is technically feasible as an additive producer (separate
 `power_counter.csv` with timestamp, UUID, energy_mJ_total and reset/wrap
 guard) rather than changing the existing 8-column 1-Hz power CSV contract.
-It was **not implemented in this pass**; the executed live power evidence uses
-the hardened 1-Hz `nvidia-smi` sidecar with trapezoid integration
-(`docs/evidence/power-window-20270102/README.md`). If added later it should be
-clearly labelled as counter-delta energy and cross-checked against the
-1-Hz integration, never mixed into the same field without provenance.
+It was **not implemented in the original hardening pass**; the executed live
+power evidence uses the hardened 1-Hz `nvidia-smi` sidecar with trapezoid
+integration (`docs/evidence/power-window-20270102/README.md`).
+
+Follow-up 2027-01-02: the additive consumer side is now implemented
+(`betterbench/power_counter.py`: `power_counter.csv` parser, reset/wrap-guarded
+counter-delta windows, `--counter-log` attachment and trapezoid cross-check,
+contract §13.6, `tests/test_power_counter.py`). No live counter capture /
+NVML producer was run in this pass, so there is no live counter evidence or
+hardware verification yet; a counter CSV is expected as an external artifact
+(`timestamp,uuid,energy_mJ_total`).

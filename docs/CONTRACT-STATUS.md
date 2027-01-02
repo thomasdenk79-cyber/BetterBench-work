@@ -237,7 +237,10 @@ Owner approved the only contract-semantics item (P0-1 outcome/state verifier) on
   PNG sign-off.
 - Live server telemetry series for non-Basalt engines (vLLM/SGLang/DCGM) are
   mapping-tested only, not verified against a live exporter in this pass.
-- NVML cumulative energy counter path is feasibility-checked only (README
-  addendum in `docs/evidence/SOTA-RESEARCH-20270101.md`), not implemented.
+- NVML cumulative energy counter path: additive parser/integrator +
+  `power-attach --counter-log` + cross-check implemented and unit-tested
+  (`betterbench/power_counter.py`, `tests/test_power_counter.py`, contract
+  §13.6), but **no live `power_counter.csv` producer/capture exists yet** —
+  the shipped live power evidence remains 1-Hz trapezoid only.
 - Free-route smoke numbers are route-as-observed, not fixed-backend or
   publishable numbers.

@@ -542,3 +542,19 @@ Research mapping and sources: `docs/evidence/SOTA-RESEARCH-20270101.md`.
   Default is honestly `api_timing`; `native_exact` only with verified evidence.
 - SOTA quality/telemetry section renders P0-1/P0-3/P0-4/P0-6/P1-9 fields from the same
   normalized model with null+reason everywhere.
+
+### 13.6 Optional NVML cumulative-energy counter path (`power_counter.csv`)
+
+- Separate additive artifact, never mixed with the 8-column 1-Hz CSV contract or the
+  trapezoid `power_energy` fields. Header `timestamp,uuid,energy_mJ_total` (UTC-Z),
+  producer may write `INVALID_COUNTER_GAP` markers (skipped and counted).
+- `betterbench power-attach --counter-log CSV` (alongside required `--power-log`)
+  attaches `power_counter = {series, energy, crosscheck_vs_trapezoid}` and records
+  `counter_log_path` in provenance. `energy` windows carry `method="counter_delta"`,
+  `basis` (NVML mJ delta with linear boundary interpolation), per-GPU delta/coverage,
+  `coverage_fraction` (clipped to sample span; no extrapolation), and `reason`.
+- Reset/wrap (counter decrease in window) -> `energy_j=null` with reason
+  `counter reset/wrap in window`; partial/missing GPU -> `null` with `gpus_missing`.
+  Duplicate `(uuid,timestamp)` rows keep the first and are counted.
+- `crosscheck_vs_trapezoid` reports `comparable`, `absolute_diff_j`,
+  `relative_diff_pct` or `reason`; it never overwrites either energy value.

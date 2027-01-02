@@ -2235,6 +2235,49 @@ def cmd_power_attach(args):
     groups = _saved_power_groups(doc)
     attach_args = types.SimpleNamespace(power_log=str(log_path), note=[])
     _attach_power(doc, attach_args, groups)
+    counter_path = getattr(args, "counter_log", None)
+    if counter_path:
+        from . import power_counter
+        cpath = Path(counter_path)
+        try:
+            cdata = power.read_power_log(cpath)
+        except PowerLogError as exc:
+            sys.exit(f"--counter-log: {exc}")
+        cseries = power_counter.parse_counter_csv(
+            cdata.decode("utf-8", "replace"))
+        cseries["source_sha256"] = storage.sha256_bytes(cdata)
+        cseries["source_bytes"] = len(cdata)
+        cenergy: dict = {}
+        penergy = doc.get("power_energy") if isinstance(
+            doc.get("power_energy"), dict) else {}
+        # Cross-check additive only: never overwrites trapezoid energy.
+        checks: dict = {}
+        if groups:
+            for group_name, value in groups.items():
+                if group_name == "total":
+                    spec = value if isinstance(value, dict) else {}
+                    cenergy["total"] = power_counter.energy_windows(
+                        cseries, {"total": spec}).get("total", {
+                            "energy_j": None,
+                            "reason": "total window not supplied"})
+                    checks["total"] = power_counter.crosscheck_trapezoid(
+                        cenergy.get("total"), penergy.get("total"))
+                elif isinstance(value, dict):
+                    cenergy[group_name] = power_counter.energy_windows(
+                        cseries, value)
+                    checks[group_name] = {
+                        window: power_counter.crosscheck_trapezoid(
+                            (cenergy.get(group_name) or {}).get(window),
+                            (penergy.get(group_name) or {}).get(window))
+                        for window in value
+                    }
+        doc["power_counter"] = {
+            "series": cseries,
+            "energy": cenergy,
+            "crosscheck_vs_trapezoid": checks,
+        }
+        if prov is not None:
+            prov["counter_log_path"] = str(cpath)
     if isinstance(doc.get("measurements"), list) or doc.get("schema") == "smart-run/1":
         fairness.attach_fairness(doc, power_series=doc.get("power_series"))
         from . import trajectory as trajectory_mod
@@ -2698,6 +2741,11 @@ def main(argv=None):
                     help="saved run document (report.json/smart-run.json)")
     pa.add_argument("--power-log", required=True, metavar="CSV",
                     help="finished 1-Hz power CSV (UUID keyed, UTC-Z)")
+    pa.add_argument("--counter-log", default=None, metavar="CSV",
+                    help="optional separate NVML cumulative-energy counter CSV "
+                         "(header timestamp,uuid,energy_mJ_total); attached "
+                         "additively as counter-delta energy, never mixed "
+                         "into the 1-Hz trapezoid energy")
     pa.add_argument("--out", default=None, metavar="JSON",
                     help="output JSON path (default: update the input document)")
     pa.add_argument("--html-out", default=None,
