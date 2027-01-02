@@ -1,14 +1,30 @@
 {
   "temperature": 0.6,
   "greedy": false,
-  "chat_template_kwargs": {"enable_thinking": false},
+  "chat_template_kwargs": {
+    "enable_thinking": false
+  },
   "warmup": 1,
   "runs_per_category": 5,
   "unique_nonce": false,
-  "category_order": ["conv", "struct", "prose"],
+  "category_order": [
+    "conv",
+    "struct",
+    "prose"
+  ],
   "run_single_stream": true,
   "run_concurrency": false,
-  "run_prefill": false,
-  "weights": {"conv": 1.0, "struct": 1.0, "prose": 1.0},
-  "timeout_s": 1800.0
+  "run_prefill": true,
+  "weights": {
+    "conv": 1.0,
+    "struct": 1.0,
+    "prose": 1.0
+  },
+  "timeout_s": 1800.0,
+  "prefill_depths": [
+    16384
+  ],
+  "prefill_runs": 3,
+  "prefill_warmup": 1,
+  "system_sampling": true
 }

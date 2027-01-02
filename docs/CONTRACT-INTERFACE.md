@@ -584,3 +584,35 @@ Research mapping and sources: `docs/evidence/SOTA-RESEARCH-20270101.md`.
 - SOTA report view exposes the block as `sota.power_counter` and renders its
   rows in HTML and Markdown only when `power_counter` is present; existing
   `power_energy`, fairness fields and CSV sidecar columns stay trapezoid-based.
+
+### 13.7 Owner report fields and basalt-bench side-by-side comparison
+
+- **E2E / FT2T:** concurrency rows record per-request `wall_ms` (client request start
+  to stream end) and `decode_wall_ms` (first token to last token delivery);
+  `report.single_rows`/`concurrency_rows` expose `e2e_p50_ms`, `e2e_p95_ms`,
+  `ft2t_p50_ms`, `ft2t_p95_ms` (null when absent). The unchanged golden HTML stays
+  byte-identical; Markdown tables append E2E/FT2T columns, and B4 overview renders
+  the shared normalized latency table (`deltas: single_stream`/`concurrency`,
+  nearest-rank p95). B4 `overview.latency` is the same model for HTML and Markdown.
+- **Provider / model / version:** `run --provider` and `smart-run --provider`
+  store `env.provider` / `run.provider`; reports show provider (or `not supplied`
+  + reason), model name, BetterBench version and git revision. Smart-run and
+  trajectory documents now record `betterbench_version` and the client `machine`
+  block (`tools.betterbench`).
+- **PC info / engine params / swapping:** `overview.client_pc` (client host, CPU
+  model/logical CPUs, GPU names + power limit when available from the system
+  sampler, mean 1-min load + CPU %, swap used mean/min/max/delta, memory free) and
+  `overview.server_pc` (server host/CPU/GPU names, per-GPU power limit/draw/VRAM
+  snapshot, 1m/5m/15m load snapshot from server-adapter metadata). Missing values
+  stay null with reasons. `overview.engine_params` exposes `pool_workers`,
+  `engine_flags`, `kv_cache_caps`, `spec_flags`, `max_running`, `max_queue`, `kv`,
+  `ple_io`, etc. `overview.swapping` combines client swap growth delta with
+  server `requests_swapped` (null + reason when telemetry lacks it).
+- **parity comparison:** `betterbench compare-basalt-bench --betterbench RESULTS
+  --native NATIVE_JSON [--json] [--out PATH]` (`basalt_compare.py`) parses native
+  `basalt-bench -o json` and BetterBench parity results (`compat` or derived via
+  `compat.build_compat`), compares per-fixture and weighted decode t/s plus
+  prefill rows, and renders both values side by side. It always records
+  `matched_ab_claim: false` and states the method difference (client HTTP vs
+  engine-internal native + fresh engine process); missing values stay null with
+  reasons.

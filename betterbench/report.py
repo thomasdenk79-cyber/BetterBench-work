@@ -224,6 +224,10 @@ def _category_row(cat: str, recs: list[dict]) -> dict:
     w_wall = sum(r["decode_wall_ms"] for r in _elig) / 1000.0
     tpot_d = summarize(tpot_samples(dtps))
     win = client_window_stats(recs)
+    e2e_d = summarize([r.get("wall_ms") for r in ok
+                       if r.get("wall_ms") is not None])
+    ft2t_d = summarize([r.get("decode_wall_ms") for r in ok
+                        if r.get("decode_wall_ms") is not None])
     row = {
         # Sample counts behind each tail, so the reader (and the gate) can see
         # what a percentile actually rests on.
@@ -237,6 +241,10 @@ def _category_row(cat: str, recs: list[dict]) -> dict:
         "error_rate": (1.0 - n_ok / len(recs)) if recs else None,
         "tokens": int(np.sum(comp)) if comp else 0,
         "ttft_p50": ttft_d.median, "ttft_p95": ttft_d.p95, "ttft_p99": ttft_d.p99,
+        "e2e_p50_ms": e2e_d.median if e2e_d.n else None,
+        "e2e_p95_ms": e2e_d.p95 if e2e_d.n else None,
+        "ft2t_p50_ms": ft2t_d.median if ft2t_d.n else None,
+        "ft2t_p95_ms": ft2t_d.p95 if ft2t_d.n else None,
         # TPOT is derived per run as 1000/decode_tps (first token in TTFT).
         "tpot_p50_ms": tpot_d.median if tpot_d.n else None,
         "tpot_p95_ms": tpot_d.p95 if tpot_d.n else None,
@@ -417,6 +425,8 @@ def concurrency_rows(results: dict) -> list[dict]:
         sd = summarize(s.get("seed_ttft_ms", []))
         hd = summarize(s.get("replay_hit_pct", []))
         shd = summarize(s.get("cached_share") or [])
+        e2e_d = summarize(s.get("wall_ms") or [])
+        ft2t_d = summarize(s.get("decode_wall_ms") or [])
         reqs = s.get("requests") or 0
         rows.append({
             "level": s["level"], "ok": s["ok"], "requests": reqs,
@@ -429,6 +439,10 @@ def concurrency_rows(results: dict) -> list[dict]:
             "ttft_p50": td.median if td.n else None,
             "ttft_p95": td.p95 if td.n else None,
             "ttft_p99": td.p99 if td.n else None,
+            "e2e_p50_ms": e2e_d.median if e2e_d.n else None,
+            "e2e_p95_ms": e2e_d.p95 if e2e_d.n else None,
+            "ft2t_p50_ms": ft2t_d.median if ft2t_d.n else None,
+            "ft2t_p95_ms": ft2t_d.p95 if ft2t_d.n else None,
             "decode_med": dd.median if dd.n else None,
             "tpot_p50_ms": tpot_d.median if tpot_d.n else None,
             "tpot_p95_ms": tpot_d.p95 if tpot_d.n else None,
@@ -910,8 +924,8 @@ def _render_native_markdown(results: dict,
                      "**decode (wght)** = token-weighted decode, "
                      "Σ(tokens−1)/Σ(decode wall) over runs with a decode wall and "
                      ">1 token (same definition as per-run decode).\n")
-            L.append("| category | passes | TTFT p50 | TTFT p95 | TTFT p99 | TPOT p50 (ms) | TPOT p95 (ms) | ms/window (client) | passes/s (client) | update p50 (ms) | update p99 (ms) | tok/update | decode t/s (med) | decode t/s (wght) | err % | ±IQR | CV |")
-            L.append("|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|")
+            L.append("| category | passes | TTFT p50 | TTFT p95 | TTFT p99 | TPOT p50 (ms) | TPOT p95 (ms) | ms/window (client) | passes/s (client) | update p50 (ms) | update p99 (ms) | tok/update | decode t/s (med) | decode t/s (wght) | err % | ±IQR | CV | E2E p50 (ms) | E2E p95 (ms) | FT2T p50 (ms) | FT2T p95 (ms) |")
+            L.append("|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|")
             for r in rows:
                 L.append(f"| {r['category']} | {r['runs']} | {_fmt(r['ttft_p50'])} | "
                          f"{_gate(r.get('ttft_p95'), r.get('ttft_p95_ok', True))} | "
@@ -922,7 +936,9 @@ def _render_native_markdown(results: dict,
                          f"{_fmt2(r['tok_per_update'])} | {_fmt(r['decode_med'])} | "
                          f"{_fmt(r['decode_weighted'])} | "
                          f"{(r['error_rate']*100 if r.get('error_rate') is not None else '—')} | "
-                         f"{_fmt(r['decode_iqr'])} | {r['decode_cv']*100:.1f}% |")
+                         f"{_fmt(r['decode_iqr'])} | {r['decode_cv']*100:.1f}% | "
+                         f"{_fmt(r.get('e2e_p50_ms'))} | {_fmt(r.get('e2e_p95_ms'))} | "
+                         f"{_fmt(r.get('ft2t_p50_ms'))} | {_fmt(r.get('ft2t_p95_ms'))} |")
         else:
             L.append("ITL columns are tokens/sec: **1% low** = slowest tokens (stutter), "
                      "**median**, **99% high** = fastest. This server delivers one token "
@@ -931,8 +947,8 @@ def _render_native_markdown(results: dict,
                      "**decode (wght)** = token-weighted decode, "
                      "Σ(tokens−1)/Σ(decode wall) over runs with a decode wall and "
                      ">1 token (same definition as per-run decode).\n")
-            L.append("| category | passes | TTFT p50 | TTFT p95 | TTFT p99 | TPOT p50 (ms) | TPOT p95 (ms) | ms/window (client) | passes/s (client) | ITL 1% low | ITL median | ITL 99% high | decode t/s (med) | decode t/s (wght) | err % | ±IQR | CV |")
-            L.append("|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|")
+            L.append("| category | passes | TTFT p50 | TTFT p95 | TTFT p99 | TPOT p50 (ms) | TPOT p95 (ms) | ms/window (client) | passes/s (client) | ITL 1% low | ITL median | ITL 99% high | decode t/s (med) | decode t/s (wght) | err % | ±IQR | CV | E2E p50 (ms) | E2E p95 (ms) | FT2T p50 (ms) | FT2T p95 (ms) |")
+            L.append("|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|")
             for r in rows:
                 L.append(f"| {r['category']} | {r['runs']} | {_fmt(r['ttft_p50'])} | "
                          f"{_gate(r.get('ttft_p95'), r.get('ttft_p95_ok', True))} | "
@@ -943,7 +959,9 @@ def _render_native_markdown(results: dict,
                          f"{_gate(r['itl_high99'], r['tail_ok'])} | {_fmt(r['decode_med'])} | "
                          f"{_fmt(r['decode_weighted'])} | "
                          f"{(r['error_rate']*100 if r.get('error_rate') is not None else '—')} | "
-                         f"{_fmt(r['decode_iqr'])} | {r['decode_cv']*100:.1f}% |")
+                         f"{_fmt(r['decode_iqr'])} | {r['decode_cv']*100:.1f}% | "
+                         f"{_fmt(r.get('e2e_p50_ms'))} | {_fmt(r.get('e2e_p95_ms'))} | "
+                         f"{_fmt(r.get('ft2t_p50_ms'))} | {_fmt(r.get('ft2t_p95_ms'))} |")
         # combined weighted
         weights = cfg.get("weights", {})
         comb = _combined(rows, weights)
@@ -1017,8 +1035,8 @@ def _render_native_markdown(results: dict,
                      "are the replay turns only; each session's cold seed "
                      "turn is reported separately — pooling them made p99 a "
                      "seed-queueing number.*\n")
-            L.append("| level | ok/req | err % | end-to-end t/s | decode t/s (wght) | scaling eff. (vs C1) | per-req retention (vs C1) | cache hit (med) | replay TTFT p50 | replay TTFT p95 | replay TTFT p99 | TPOT p50 (ms) | TPOT p95 (ms) | seed TTFT p50 | replay hit (med) | per-req decode t/s (med) |")
-            L.append("|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|")
+            L.append("| level | ok/req | err % | end-to-end t/s | decode t/s (wght) | scaling eff. (vs C1) | per-req retention (vs C1) | cache hit (med) | replay TTFT p50 | replay TTFT p95 | replay TTFT p99 | TPOT p50 (ms) | TPOT p95 (ms) | seed TTFT p50 | replay hit (med) | per-req decode t/s (med) | E2E p50 (ms) | E2E p95 (ms) | FT2T p50 (ms) | FT2T p95 (ms) |")
+            L.append("|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|")
             for c in crows:
                 hit = f"{c['replay_hit_med'] * 100:.0f}%" \
                     if c["replay_hit_med"] is not None else "—"
@@ -1033,10 +1051,12 @@ def _render_native_markdown(results: dict,
                          f"{_gate(c.get('ttft_p95'), c.get('ttft_p95_ok', True))} | "
                          f"{_gate(c['ttft_p99'], c['ttft_p99_ok'])} | "
                          f"{_fmt(c.get('tpot_p50_ms'))} | {_fmt(c.get('tpot_p95_ms'))} | "
-                         f"{_fmt(c['seed_ttft_p50'])} | {hit} | {_fmt(c['decode_med'])} |")
+                         f"{_fmt(c['seed_ttft_p50'])} | {hit} | {_fmt(c['decode_med'])} | "
+                         f"{_fmt(c.get('e2e_p50_ms'))} | {_fmt(c.get('e2e_p95_ms'))} | "
+                         f"{_fmt(c.get('ft2t_p50_ms'))} | {_fmt(c.get('ft2t_p95_ms'))} |")
         else:
-            L.append("| level | ok/req | err % | end-to-end t/s | decode t/s (wght) | scaling eff. (vs C1) | per-req retention (vs C1) | cache hit (med) | TTFT p50 | TTFT p95 | TTFT p99 | TPOT p50 (ms) | TPOT p95 (ms) | per-req decode t/s (med) |")
-            L.append("|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|")
+            L.append("| level | ok/req | err % | end-to-end t/s | decode t/s (wght) | scaling eff. (vs C1) | per-req retention (vs C1) | cache hit (med) | TTFT p50 | TTFT p95 | TTFT p99 | TPOT p50 (ms) | TPOT p95 (ms) | per-req decode t/s (med) | E2E p50 (ms) | E2E p95 (ms) | FT2T p50 (ms) | FT2T p95 (ms) |")
+            L.append("|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|")
             for c in crows:
                 share = (f"{c['cached_share_med']*100:.0f}%"
                          if c.get("cached_share_med") is not None else "—")
@@ -1049,7 +1069,9 @@ def _render_native_markdown(results: dict,
                          f"{_gate(c.get('ttft_p95'), c.get('ttft_p95_ok', True))} | "
                          f"{_gate(c['ttft_p99'], c['ttft_p99_ok'])} | "
                          f"{_fmt(c.get('tpot_p50_ms'))} | {_fmt(c.get('tpot_p95_ms'))} | "
-                         f"{_fmt(c['decode_med'])} |")
+                         f"{_fmt(c['decode_med'])} | "
+                         f"{_fmt(c.get('e2e_p50_ms'))} | {_fmt(c.get('e2e_p95_ms'))} | "
+                         f"{_fmt(c.get('ft2t_p50_ms'))} | {_fmt(c.get('ft2t_p95_ms'))} |")
         L.append("*decode t/s (wght)* = token-weighted decode, "
                  "Σ(tokens−1)/Σ(decode wall) over eligible runs (same definition "
                  "as single-stream decode (wght)); *end-to-end t/s* divides all "

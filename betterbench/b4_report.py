@@ -1145,6 +1145,249 @@ def _sota_model(results: dict, fair: dict | None,
     }
 
 
+def _stat_summary(values: list[Any]) -> dict:
+    """Small honest E2E/FT2T summary (p50/p95 nearest-rank, n, reason)."""
+    nums = sorted(float(v) for v in values if _num(v) is not None)
+    if not nums:
+        return {"n": 0, "p50_ms": None, "p95_ms": None,
+                "reason": "no numeric samples"}
+    p50 = statistics.median(nums)
+    idx = max(0, min(len(nums) - 1, int(math.ceil(0.95 * len(nums))) - 1))
+    return {"n": len(nums), "p50_ms": p50, "p95_ms": nums[idx],
+            "p95_basis": "nearest_rank", "reason": None}
+
+
+def _latency_model(results: dict) -> dict:
+    """E2E (wall_ms) and FT2T (first-token-to-last-token = decode_wall_ms)."""
+    results = results if isinstance(results, dict) else {}
+    single: dict[str, dict] = {}
+    for cat, recs in (results.get("single_stream") or {}).items():
+        if not isinstance(recs, list):
+            continue
+        ok = [r for r in recs if isinstance(r, dict) and r.get("ok")]
+        e2e = _stat_summary([r.get("wall_ms") for r in ok])
+        ft2t = _stat_summary([r.get("decode_wall_ms") for r in ok])
+        single[str(cat)] = {
+            "n": len(ok), "e2e": e2e, "ft2t": ft2t,
+            "reason": (None if e2e["n"] or ft2t["n"] else
+                       "wall_ms/decode_wall_ms not recorded in single_stream")}
+    conc: dict[str, dict] = {}
+    for row in results.get("concurrency") or []:
+        if not isinstance(row, dict) or row.get("level") is None:
+            continue
+        raw_e2e = row.get("wall_ms")
+        raw_ft2t = row.get("decode_wall_ms")
+        e2e = _stat_summary(raw_e2e if isinstance(raw_e2e, list) else [])
+        ft2t = _stat_summary(raw_ft2t if isinstance(raw_ft2t, list) else [])
+        reason = None
+        if not e2e["n"] or not ft2t["n"]:
+            reason = ("per-request wall_ms/decode_wall_ms not recorded in "
+                      "this concurrency row (older result format)")
+        conc[str(row["level"])] = {
+            "ok": row.get("ok"), "requests": row.get("requests"),
+            "e2e": e2e, "ft2t": ft2t, "reason": reason}
+    return {
+        "definitions": {
+            "e2e": "wall_ms: client request start to stream end",
+            "ft2t": "decode_wall_ms: first token to last token delivery",
+        },
+        "single_stream": single,
+        "concurrency": conc,
+    }
+
+
+def _pc_stat_blocks(system: dict, key: str) -> list[dict]:
+    """All measured stat blocks for one system-sampler field."""
+    blocks: list[dict] = []
+    per_phase = system.get("per_phase") if isinstance(
+        system.get("per_phase"), dict) else {}
+    for agg in per_phase.values():
+        if isinstance(agg, dict) and isinstance(agg.get(key), dict):
+            blocks.append(agg[key])
+    if not blocks:
+        entry = (system.get("fields") or {}).get(key)
+        if isinstance(entry, dict):
+            blocks.append(entry)
+    return blocks
+
+
+def _client_pc_model(results: dict) -> dict:
+    """Client PC info (CPU/GPU/power limit/load/swap) from machine+system."""
+    results = results if isinstance(results, dict) else {}
+    mach = results.get("machine") if isinstance(results.get("machine"), dict) else {}
+    local = mach.get("machine") if isinstance(mach.get("machine"), dict) else {}
+    cpu = local.get("cpu") if isinstance(local.get("cpu"), dict) else {}
+    gpu_local = ((local.get("gpu") or {}).get("gpus")
+                 if isinstance(local.get("gpu"), dict) else None) or []
+    system = results.get("system") if isinstance(results.get("system"), dict) else {}
+    sys_gpus = system.get("gpus") if isinstance(system.get("gpus"), dict) else {}
+
+    def block_mean(key: str) -> list[float]:
+        vals = []
+        for b in _pc_stat_blocks(system, key):
+            if _num(b.get("mean")) is not None:
+                vals.append(float(b["mean"]))
+        return vals
+
+    load = block_mean("load1")
+    cpu_pct = block_mean("cpu_pct")
+    swap = block_mean("swap_used_gib")
+    ram_free = block_mean("mem_free_gib")
+    swap_blocks = _pc_stat_blocks(system, "swap_used_gib")
+    sw_min = [float(b["min"]) for b in swap_blocks
+              if _num(b.get("min")) is not None]
+    sw_max = [float(b["max"]) for b in swap_blocks
+              if _num(b.get("max")) is not None]
+    swap_min = min(sw_min) if sw_min else None
+    swap_max = max(sw_max) if sw_max else None
+    swap_delta = (swap_max - swap_min
+                  if swap_min is not None and swap_max is not None else None)
+
+    sys_gpu_list = [g for g in sys_gpus.values() if isinstance(g, dict)]
+    local_gpus = []
+    seen = set()
+    for g in gpu_local:
+        if not isinstance(g, dict):
+            continue
+        name = g.get("name")
+        pl = None
+        power_w = None
+        for sys_g in sys_gpu_list:
+            if sys_g.get("name") == name:
+                entry = sys_g.get("power_limit_w") or {}
+                if isinstance(entry, dict):
+                    pl = _num(entry.get("mean"))
+                pentry = sys_g.get("power_w") or {}
+                if isinstance(pentry, dict):
+                    power_w = _num(pentry.get("mean"))
+                break
+        seen.add(name)
+        local_gpus.append({"name": name, "power_limit_w": pl,
+                           "power_w_mean": power_w})
+    # Trajectory documents may have no machine block yet the system sampler
+    # still observed the local GPU; show that measured name without inventing
+    # a power limit.
+    for sys_g in sys_gpu_list:
+        name = sys_g.get("name")
+        if not name or name in seen:
+            continue
+        entry = sys_g.get("power_limit_w") or {}
+        pl = _num(entry.get("mean")) if isinstance(entry, dict) else None
+        pentry = sys_g.get("power_w") or {}
+        power_w = _num(pentry.get("mean")) if isinstance(pentry, dict) else None
+        seen.add(name)
+        local_gpus.append({"name": name, "power_limit_w": pl,
+                           "power_w_mean": power_w})
+    return {
+        "source": "client_local",
+        "host": local.get("host") or MISSING,
+        "cpu_model": cpu.get("model") or MISSING,
+        "cpu_logical": cpu.get("logical_cpus"),
+        "cpu_load_mean_1m": (sum(load) / len(load)) if load else None,
+        "cpu_load_reason": (None if load else
+                            "system sampler disabled or loadavg unavailable"),
+        "cpu_pct_mean": (sum(cpu_pct) / len(cpu_pct)) if cpu_pct else None,
+        "swap_used_gib_mean": (sum(swap) / len(swap)) if swap else None,
+        "swap_used_gib_min": swap_min,
+        "swap_used_gib_max": swap_max,
+        "swap_used_gib_delta": swap_delta,
+        "swap_reason": (None if swap else
+                        "system sampler disabled or swap info unavailable"),
+        "mem_free_gib_mean": (sum(ram_free) / len(ram_free)) if ram_free else None,
+        "gpus": local_gpus,
+        "gpu_power_limit_reason": (
+            None if any(g.get("power_limit_w") is not None for g in local_gpus)
+            else "power_limit_w unavailable from client system sampler"),
+        "system_enabled": bool(system.get("enabled")),
+    }
+
+
+def _server_pc_model(results: dict) -> dict:
+    """Server/guest PC info reported by server-adapter/1 metadata."""
+    results = results if isinstance(results, dict) else {}
+    ra = results.get("server_adapter") if isinstance(
+        results.get("server_adapter"), dict) else {}
+    if not ra:
+        return {"available": False, "reason": "no server_adapter metadata",
+                "host": MISSING, "cpu_model": MISSING, "cpu_logical": None,
+                "loadavg": {}, "gpus": [], "ram_total_gib": None}
+
+    def as_list(v):
+        return v if isinstance(v, list) else []
+
+    names = [ra.get("gpu0"), ra.get("gpu1")]
+    names = [n for n in names if isinstance(n, str) and n.strip()]
+    if not names and isinstance(ra.get("gpu_devices"), list):
+        for dev in ra["gpu_devices"]:
+            if isinstance(dev, dict) and isinstance(dev.get("name"), str):
+                names.append(dev["name"])
+    pls = as_list(ra.get("gpu_power_limit_w"))
+    draws = as_list(ra.get("gpu_power_draw_w"))
+    used = as_list(ra.get("gpu_vram_used_mib"))
+    total = as_list(ra.get("gpu_vram_total_mib"))
+    gpus = []
+    for idx, name in enumerate(names):
+        gpus.append({
+            "name": name,
+            "power_limit_w": _num(pls[idx]) if idx < len(pls) else None,
+            "power_draw_w": _num(draws[idx]) if idx < len(draws) else None,
+            "vram_used_mib": _num(used[idx]) if idx < len(used) else None,
+            "vram_total_mib": _num(total[idx]) if idx < len(total) else None,
+        })
+    cpu = ra.get("cpu") if isinstance(ra.get("cpu"), dict) else {}
+    loadavg = cpu.get("loadavg") if isinstance(cpu.get("loadavg"), dict) else {}
+    return {
+        "available": True,
+        "host": _clean(ra.get("host")),
+        "cpu_model": _clean(ra.get("cpu_model") or cpu.get("model")),
+        "cpu_logical": cpu.get("logical_cpus"),
+        "loadavg": {k: _num(v) for k, v in loadavg.items()},
+        "cpu_load": _clean(ra.get("cpu_load")),
+        "gpus": gpus,
+        "ram_total_gib": _num(ra.get("ram_total_gib")),
+        "power_limit": _clean(ra.get("power_limit")),
+    }
+
+
+def _engine_params_model(results: dict) -> dict:
+    """Important server/engine parameters (pool workers, KV/spec/caps)."""
+    results = results if isinstance(results, dict) else {}
+    ra = results.get("server_adapter") if isinstance(
+        results.get("server_adapter"), dict) else {}
+    info = ra.get("engine_info") if isinstance(ra.get("engine_info"), dict) else {}
+    flags = ra.get("engine_flags")
+    pool_workers = info.get("pool_workers")
+    if pool_workers is None and isinstance(flags, str):
+        m = re.search(r"--pool-workers[=\s]+(\S+)", flags)
+        if m:
+            pool_workers = m.group(1)
+    def pick(key: str):
+        val = ra.get(key)
+        if val is None or val == "" or val == MISSING:
+            val = info.get(key)
+        return MISSING if val in (None, "", MISSING) else val
+    out = {
+        "pool_workers": (pool_workers if pool_workers is not None else MISSING),
+        "pool_workers_reason": (
+            None if pool_workers is not None else
+            "engine_flags/engine_info expose no --pool-workers"),
+        "engine_flags": pick("engine_flags"),
+        "kv_cache_caps": pick("kv_cache_caps"),
+        "spec_flags": pick("spec_flags"),
+        "max_running": pick("max_running"),
+        "max_queue": pick("max_queue"),
+        "slots_per_gpu": pick("slots_per_gpu"),
+        "gpu_mode": pick("gpu_mode"),
+        "kv": pick("kv"),
+        "ple_io": pick("ple_io"),
+        "row_cache": pick("row_cache"),
+        "cuda_graphs": pick("cuda_graphs"),
+        "spec": pick("spec"),
+        "model_max_context": pick("max_context"),
+    }
+    return out
+
+
 def build_run_b4(results: dict, provenance: dict | None = None) -> dict:
     """Model shared by HTML and Markdown for the owner-required fields."""
     results = results if isinstance(results, dict) else {}
@@ -1318,11 +1561,55 @@ def build_run_b4(results: dict, provenance: dict | None = None) -> dict:
         limits.append("kein Client-System-Sampler im Rohergebnis")
     if results.get("status") == "partial":
         limits.append("Teilbericht: " + str(results.get("partial_reason") or "Grund fehlt"))
+    client_pc = _client_pc_model(results)
+    server_pc = _server_pc_model(results)
+    engine_params = _engine_params_model(results)
+    latency = _latency_model(results)
+    notes = ((results.get("env") or {}).get("notes") or {})
+    run_block = results.get("run") if isinstance(results.get("run"), dict) else {}
+    provider = (env.get("provider")
+                or (notes.get("provider") if isinstance(notes, dict) else None)
+                or run_block.get("provider")
+                or results.get("provider"))
+    bb_ver = (results.get("betterbench_version")
+              or (((results.get("machine") or {}).get("tools") or {})
+                  .get("betterbench") or {}).get("version")
+              or MISSING)
+    bb_rev = (env.get("revision")
+              or (((results.get("machine") or {}).get("tools") or {})
+                  .get("betterbench") or {}).get("revision")
+              or MISSING)
+    tele_latest = telemetry.get("latest_sample") if isinstance(
+        telemetry.get("latest_sample"), dict) else {}
+    server_swapped = (tele_latest.get("requests_swapped")
+                      if isinstance(tele_latest, dict) else None)
     overview = {
         "model": _clean(env.get("model")),
+        "provider": (_clean(provider) if provider not in (None, "")
+                     else MISSING),
+        "provider_reason": (
+            None if provider not in (None, "") else
+            "provider not supplied (--provider or --note provider missing)"),
+        "betterbench_version": _clean(bb_ver),
+        "betterbench_revision": _clean(bb_rev),
         "endpoint": _clean(env.get("endpoint")),
         "host": _clean(sv.get("host")),
         "timestamp": _clean(env.get("timestamp") or sv.get("timestamp")),
+        "client_pc": client_pc,
+        "server_pc": server_pc,
+        "engine_params": engine_params,
+        "latency": latency,
+        "swapping": {
+            "client_swap_used_gib_mean": client_pc.get("swap_used_gib_mean"),
+            "client_swap_used_gib_min": client_pc.get("swap_used_gib_min"),
+            "client_swap_used_gib_max": client_pc.get("swap_used_gib_max"),
+            "client_swap_used_gib_delta": client_pc.get("swap_used_gib_delta"),
+            "client_swap_reason": client_pc.get("swap_reason"),
+            "server_requests_swapped": server_swapped,
+            "server_swap_reason": (
+                None if server_swapped is not None else
+                "server telemetry exposes no requests_swapped"),
+        },
         "gpu": gpu_model,
         "checkpoint": ck_path,
         "checkpoint_sha": ck_sha,
@@ -1357,6 +1644,10 @@ def build_run_b4(results: dict, provenance: dict | None = None) -> dict:
         "energy_rows": erows,
         "energy_total_per_token": (ept, ept_src),
         "overview": overview,
+        "latency": latency,
+        "client_pc": client_pc,
+        "server_pc": server_pc,
+        "engine_params": engine_params,
         "peer": peer,
         "telemetry": telemetry,
         "peer_group_id": peer["peer_group_id"],
@@ -2230,6 +2521,124 @@ def _run_verdict(pref, dec, ept, limits) -> str:
     return text
 
 
+def _latency_table_rows(ov: dict) -> list[dict]:
+    lat = ov.get("latency") if isinstance(ov, dict) else {}
+    lat = lat if isinstance(lat, dict) else {}
+    rows: list[dict] = []
+    for cat, entry in (lat.get("single_stream") or {}).items():
+        if not isinstance(entry, dict):
+            continue
+        e2e = entry.get("e2e") or {}
+        ft2t = entry.get("ft2t") or {}
+        rows.append({
+            "scope": "single", "key": str(cat), "n": entry.get("n"),
+            "e2e_p50": e2e.get("p50_ms"), "e2e_p95": e2e.get("p95_ms"),
+            "ft2t_p50": ft2t.get("p50_ms"), "ft2t_p95": ft2t.get("p95_ms"),
+            "reason": entry.get("reason") or e2e.get("reason")
+                      or ft2t.get("reason"),
+        })
+    for lv, entry in (lat.get("concurrency") or {}).items():
+        if not isinstance(entry, dict):
+            continue
+        e2e = entry.get("e2e") or {}
+        ft2t = entry.get("ft2t") or {}
+        rows.append({
+            "scope": "concurrency", "key": f"C{lv}", "n": e2e.get("n") or ft2t.get("n"),
+            "e2e_p50": e2e.get("p50_ms"), "e2e_p95": e2e.get("p95_ms"),
+            "ft2t_p50": ft2t.get("p50_ms"), "ft2t_p95": ft2t.get("p95_ms"),
+            "reason": entry.get("reason") or e2e.get("reason")
+                      or ft2t.get("reason"),
+        })
+    return rows
+
+
+def _ov_pc_rows(ov: dict) -> list[tuple[str, str]]:
+    pc = ov.get("client_pc") if isinstance(ov.get("client_pc"), dict) else {}
+    spc = ov.get("server_pc") if isinstance(ov.get("server_pc"), dict) else {}
+    ep = ov.get("engine_params") if isinstance(
+        ov.get("engine_params"), dict) else {}
+    sw = ov.get("swapping") if isinstance(ov.get("swapping"), dict) else {}
+    cpu = f"{pc.get('cpu_model', MISSING)} · {_clean(pc.get('cpu_logical'))} logical"
+    gpus = pc.get("gpus") or []
+    gpu_bits = []
+    for g in gpus:
+        if not isinstance(g, dict):
+            continue
+        pl = _num(g.get("power_limit_w"))
+        gpu_bits.append(f"{g.get('name', MISSING)}" + (
+            f" (Wattlimit {pl:g} W)" if pl is not None else
+            f" (Wattlimit {MISSING}: {pc.get('gpu_power_limit_reason', MISSING)})"))
+    gpu = " · ".join(gpu_bits) if gpu_bits else MISSING
+    load = (_fmt_num(pc.get("cpu_load_mean_1m"), 2)
+            if pc.get("cpu_load_mean_1m") is not None
+            else f"{MISSING} ({pc.get('cpu_load_reason', MISSING)})")
+    swap = (_fmt_num(pc.get("swap_used_gib_mean"), 2, " GiB")
+            if pc.get("swap_used_gib_mean") is not None
+            else f"{MISSING} ({pc.get('swap_reason', MISSING)})")
+    swap_delta = ""
+    if pc.get("swap_used_gib_delta") is not None:
+        swap_delta = (f" (min {_fmt_num(pc.get('swap_used_gib_min'), 2)} / "
+                      f"max {_fmt_num(pc.get('swap_used_gib_max'), 2)} / "
+                      f"delta {_fmt_num(pc.get('swap_used_gib_delta'), 2)} GiB)")
+    spc_cpu = (f"{spc.get('host', MISSING)} · {spc.get('cpu_model', MISSING)}"
+               + (f" · {_clean(spc.get('cpu_logical'))} logical"
+                  if spc.get("cpu_logical") is not None else ""))
+    spc_gpus = []
+    for g in spc.get("gpus") or []:
+        if not isinstance(g, dict):
+            continue
+        bits = [str(g.get("name", MISSING))]
+        pl = _num(g.get("power_limit_w"))
+        dr = _num(g.get("power_draw_w"))
+        bits.append(f"Wattlimit {pl:g} W" if pl is not None
+                    else f"Wattlimit {MISSING}")
+        if dr is not None:
+            bits.append(f"draw {dr:g} W (snapshot)")
+        vu, vt = _num(g.get("vram_used_mib")), _num(g.get("vram_total_mib"))
+        if vu is not None and vt is not None:
+            bits.append(f"VRAM {vu:,.0f}/{vt:,.0f} MiB")
+        spc_gpus.append(" / ".join(bits))
+    spc_gpu = " · ".join(spc_gpus) if spc_gpus else MISSING
+    la = spc.get("loadavg") if isinstance(spc.get("loadavg"), dict) else {}
+    spc_load = (" · ".join(f"{k}={_fmt_num(v, 2)}"
+                           for k, v in la.items() if _num(v) is not None)
+                if any(_num(v) is not None for v in la.values())
+                else f"{MISSING} ({spc.get('reason') or 'snapshot loadavg missing'})")
+    rows = [
+        ("Provider", f"{ov.get('provider', MISSING)}"
+         + (f" ({ov['provider_reason']})" if ov.get("provider_reason") else "")),
+        ("Modellname", ov.get("model", MISSING)),
+        ("BetterBench-Version", f"{ov.get('betterbench_version', MISSING)} @ "
+         f"{ov.get('betterbench_revision', MISSING)}"),
+        ("Server-PC: Host / CPU", spc_cpu),
+        ("Server-PC: GPU / Wattlimit", spc_gpu),
+        ("Server-PC: Load (Snapshot 1m/5m/15m)", spc_load),
+        ("Client-PC: CPU", cpu),
+        ("Client-PC: GPU / Wattlimit", gpu),
+        ("Client-PC: Avg Load 1m / CPU %", f"{load} · "
+         f"{_fmt_num(pc.get('cpu_pct_mean'), 1, ' %')}"),
+        ("Client-PC: Swap belegt (mean/min/max/delta)", swap + swap_delta),
+        ("Engine: Worker Pools / Parameter",
+         f"pool_workers={_clean(ep.get('pool_workers'))}"
+         + (f" ({ep['pool_workers_reason']})" if ep.get("pool_workers_reason") else "")
+         + f" · max_running={_clean(ep.get('max_running'))}"
+         f" · max_queue={_clean(ep.get('max_queue'))}"
+         f" · kv={_clean(ep.get('kv'))}"
+         f" · spec_flags={_clean(ep.get('spec_flags'))}"
+         f" · ple_io={_clean(ep.get('ple_io'))}"),
+        ("Engine: Flags / KV-Caps / Row-Cache",
+         f"{_clean(ep.get('engine_flags'))} · KV-Caps={_clean(ep.get('kv_cache_caps'))}"
+         f" · row_cache={_clean(ep.get('row_cache'))}"
+         f" · cuda_graphs={_clean(ep.get('cuda_graphs'))}"),
+        ("Swapping (Client / Server)",
+         f"client swap mean={swap}{swap_delta} "
+         f"(delta>0 = active growth during run) · server requests_swapped="
+         f"{_clean(sw.get('server_requests_swapped'))}"
+         + (f" ({sw['server_swap_reason']})" if sw.get("server_swap_reason") else "")),
+    ]
+    return rows
+
+
 def render_run_overview_html(model: dict) -> str:
     ov = model.get("overview") or {}
     def row(label, value):
@@ -2251,6 +2660,28 @@ def render_run_overview_html(model: dict) -> str:
         row("Host / Zeit", f"{ov.get('host', MISSING)} · "
                            f"{ov.get('timestamp', MISSING)}"),
     ]
+    meta_rows += [row(k, v) for k, v in _ov_pc_rows(ov)]
+    latency_rows = _latency_table_rows(ov)
+    if latency_rows:
+        lat_html = "".join(
+            "<tr>"
+            f"<td>{_esc(r['scope'])}</td><td>{_esc(r['key'])}</td>"
+            f"<td class=\"num\">{_esc(_clean(r.get('n')))}</td>"
+            f"<td class=\"num\">{_esc(_fmt_num(r.get('e2e_p50'), 1))}</td>"
+            f"<td class=\"num\">{_esc(_fmt_num(r.get('e2e_p95'), 1))}</td>"
+            f"<td class=\"num\">{_esc(_fmt_num(r.get('ft2t_p50'), 1))}</td>"
+            f"<td class=\"num\">{_esc(_fmt_num(r.get('ft2t_p95'), 1))}</td>"
+            f"<td>{_esc(_clean(r.get('reason')))}</td></tr>"
+            for r in latency_rows)
+        latency_html = (
+            '<div class="tscroll"><table><caption>E2E und FT2T Latenz '
+            '(ms, Client, p50/p95 nearest-rank)</caption><thead><tr>'
+            '<th>Scope</th><th>Kategorie/Level</th><th>n</th>'
+            '<th>E2E p50</th><th>E2E p95</th><th>FT2T p50</th>'
+            '<th>FT2T p95</th><th>Reason</th></tr></thead><tbody>'
+            + lat_html + "</tbody></table></div>")
+    else:
+        latency_html = ""
     kpis = [
         ("Prefill tok/s (Headline)", _fmt_num(ov.get("prefill_tps"), 1),
          ov.get("prefill_source", MISSING)),
@@ -2319,6 +2750,7 @@ def render_run_overview_html(model: dict) -> str:
         + f'<div class="b4-kpis">{cards}</div>'
         + chart + c1_html
         + _trajectory_category_c_html(traj)
+        + latency_html
         + '<div class="tscroll"><table class="kv"><caption>Messgegenstand</caption>'
         '<thead><tr><th>Feld</th><th>Wert</th></tr></thead><tbody>'
         + "".join(meta_rows) + "</tbody></table></div>"
@@ -2357,6 +2789,19 @@ def render_run_overview_md(model: dict) -> str:
             out.append(f"| C{lv} | {_fmt_num(val, 1)} |")
     traj = model.get("trajectory") or {}
     out += _trajectory_category_c_md(traj).splitlines() if traj.get("present") else []
+    latency_rows = _latency_table_rows(ov)
+    if latency_rows:
+        out += ["", "### E2E und FT2T Latenz (ms, Client, p50/p95 nearest-rank)", "",
+                "| Scope | Kategorie/Level | n | E2E p50 | E2E p95 | FT2T p50 | FT2T p95 | Reason |",
+                "|---|---|---:|---:|---:|---:|---:|---|"]
+        for r in latency_rows:
+            out.append(
+                f"| {_clean(r['scope'])} | {_clean(r['key'])} | "
+                f"{_clean(r.get('n'))} | {_fmt_num(r.get('e2e_p50'), 1)} | "
+                f"{_fmt_num(r.get('e2e_p95'), 1)} | "
+                f"{_fmt_num(r.get('ft2t_p50'), 1)} | "
+                f"{_fmt_num(r.get('ft2t_p95'), 1)} | "
+                f"{_clean(r.get('reason'))} |")
     out += ["", "| Messgegenstand | Wert |", "|---|---|",
             f"| Modell | {ov.get('model', MISSING)} |",
             f"| GPU | {ov.get('gpu', MISSING)} |",
@@ -2365,6 +2810,7 @@ def render_run_overview_md(model: dict) -> str:
             f"| Getestete PR-Patches | {ov.get('patches', MISSING)} |",
             f"| Methode | {ov.get('method', MISSING)} |",
             f"| Host / Zeit | {ov.get('host', MISSING)} · {ov.get('timestamp', MISSING)} |"]
+    out += [f"| {k} | {v} |" for k, v in _ov_pc_rows(ov)]
     out += _trajectory_recommendation_md(traj).splitlines() if traj.get("present") else []
     limits = ov.get("limitations") or []
     out += ["", "**Wichtigste Einschränkungen / Urteil:**", ""]

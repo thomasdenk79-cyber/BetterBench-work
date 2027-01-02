@@ -4,6 +4,25 @@
 
 ### Added
 
+- **Owner report fields: E2E/FT2T, provider/model/version, PC info, engine
+  parameters, swapping.** Concurrency rows now store per-request `wall_ms` and
+  `decode_wall_ms`; single-stream/concurrency rows and the B4 overview render
+  E2E p50/p95 and FT2T p50/p95 (Markdown tables append the columns; golden HTML
+  stays byte-identical). `--provider` (run and smart-run) records provider;
+  reports show provider, model name, BetterBench version/revision, client and
+  server PC info (CPU, GPU + power limit, average load, swap delta), engine
+  parameters (`pool_workers`, flags, KV/spec caps, max_running/queue) and
+  swap indicators, with null+reason where unavailable. Smart-run/trajectory
+  documents record `betterbench_version` and the client `machine` block.
+- **Canonical `general-standard` trajectory profile** (`config/general-standard.json`,
+  corpus `config/general-standard-corpus/`): blocks prose/struct/conv/code/raw,
+  40k block increments, 200k trigger, `compaction_staggered` admission with
+  `admission_fill_ratio: 0.25`; legacy `trajectory-general` alias kept.
+- **`betterbench compare-basalt-bench`** and `scripts/run-parity-both.sh`:
+  run both BetterBench parity fixtures (+ 16384 prefill) and native
+  `basalt-bench -t conv,struct,prose -p 16384 -o json`, then render both values
+  side by side with explicit method labels and `matched_ab_claim: false`.
+
 - **Smart-run end-to-end mock test and contract documentation (BBA-13).**
   `tests/test_smart_run_e2e.py` walks the mock-only chain plan → calibration →
   compact smart-run → interrupt → resume → `validate_smart_run()` without

@@ -259,6 +259,10 @@ async def concurrency_sweep(endpoint: str, model: str,
                              if getattr(r, "prompt_tokens", None)
                              and getattr(r, "cached_tokens", None) is not None],
             "ttft_ms": [r.ttft_ms for r in ok if r.ttft_ms],
+            "wall_ms": [getattr(r, "wall_ms", None) for r in ok
+                        if getattr(r, "wall_ms", None) is not None],
+            "decode_wall_ms": [getattr(r, "decode_wall_ms", None) for r in ok
+                               if getattr(r, "decode_wall_ms", None) is not None],
             "decode_tps": [r.decode_tps for r in ok if r.decode_tps],
             # Per-request gap series would dwarf the rest of the file at this
             # request count; the ratio is what the report needs to know whether

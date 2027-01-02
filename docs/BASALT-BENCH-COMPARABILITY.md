@@ -3,7 +3,8 @@
 `config/bb-basalt-bench-parity.json` + `config/basalt-bench-corpus/` measure
 the three basalt-bench decode fixtures **conv**, **struct** and **prose** through
 the OpenAI chat API as a comparable proxy for
-`basalt-bench -t conv,struct,prose`. The parity profile keeps the prompt text
+`basalt-bench -t conv,struct,prose`, plus a 16384-token prefill depth matching
+`basalt-bench -p 16384`. The parity profile keeps the prompt text
 unchanged (`unique_nonce: false`) and executes categories in basalt's order
 (`conv`, `struct`, `prose`); basalt-bench still sends fixed pre-tokenized prompts
 — see the caveats below:
@@ -47,10 +48,78 @@ parity.
   and client parsing included); basalt-bench reports engine-internal decode
   timing (`decode_ms`, `tok_s`) with speculation statistics. Compare decode
   throughput and ordering, not exact milliseconds.
-- Grammar handling differs by fixture and basalt-bench version: the
-  inspected tree constrains `conv` with a JSON schema (`--grammar on` by
-  default) while `struct` runs unconstrained. BetterBench sends plain chat
-  requests for all three. Grammar-constrained output changes decode work.
+- Grammar handling: in the current basalt tree (verified in
+  `src/program/bench_common.hpp`, 2027-01-02) the default fixtures
+  `conv`, `struct`, `prose` all have `grammar = nullptr` and run
+  unconstrained; `--grammar on` / `-t grammar` is opt-in. Older basalt-bench
+  builds constrained `conv` by default before that change. BetterBench sends
+  plain chat requests for all three; check the installed `basalt-bench --help`
+  or tree before comparing grammar behavior.
 - basalt-bench sends pre-tokenized chat-templated token IDs from `conv.ids`,
   `struct.ids`, `prose.ids`; BetterBench sends text rendered by the server's
   chat template. Token counts should be checked against `usage.prompt_tokens`.
+
+
+## Run both tools for every comparison (owner rule)
+
+For the near future, every conv/struct/prose comparison must record **both**
+BetterBench and native `basalt-bench` results side by side. Run them
+sequentially against the same model/checkpoint and comparable engine flags —
+never concurrently, because `basalt-bench` starts its own engine process.
+
+1. **BetterBench parity run** (existing endpoint, e.g. isolated Basalt server):
+
+```bash
+betterbench run --no-update-check \
+  --endpoint http://127.0.0.1:8080/v1 --model '<your-model>' \
+  --provider basalt-local \
+  --corpus config/basalt-bench-corpus \
+  --config config/bb-basalt-bench-parity.json \
+  --server-meta server-meta.json \
+  --no-html --out results-betterbench-parity.json
+```
+
+2. **Native basalt-bench run** (same pack and engine binary; fresh engine):
+
+```bash
+basalt-bench --model /path/to/model.basalt \
+  --engine /path/to/basalt/bin/basalt \
+  --gpu 0 -t conv,struct,prose -p 16384 -o json > basalt-bench-native.json
+```
+
+`-p 16384` records the native prefill row (`pp16384`); the parity profile runs
+a matching 16384-token prefill depth (`prefill_runs: 3`, `prefill_warmup: 1`,
+`system_sampling: true`) so the comparison covers prefill and E2E/FT2T too.
+
+Add the same explicit engine flags as the server where applicable (for example
+`--kv int8 --kv-pool auto --max-running 8 --expert-cache auto --ple-io ram
+--spec 8 --pool-workers 8`) and check the `engine_args` field recorded in the
+native JSON. A different model identifier is surfaced as `model_same: false`.
+
+3. **Side-by-side comparison** (both values, method labels, honest caveats):
+
+```bash
+betterbench compare-basalt-bench \
+  --betterbench results-betterbench-parity.json \
+  --native basalt-bench-native.json \
+  --out comparison.md
+# or --json for machine-readable output
+```
+
+`scripts/run-parity-both.sh` wraps these three steps (dry run with `DRY_RUN=1`;
+it never runs the two tools concurrently). Example:
+
+```bash
+ENDPOINT=http://127.0.0.1:18088/v1 MODEL=qwen4-ada-bench \
+NATIVE_BIN=/srv/community-repos/basalt-hp-latest-20261231/bin/basalt-bench \
+NATIVE_MODEL=/srv/llm-models/.../model.basalt \
+NATIVE_ENGINE=/srv/community-repos/basalt-hp-latest-20261231/bin/basalt \
+GPU=1 OUT_DIR=docs/evidence/parity-20270102 scripts/run-parity-both.sh
+```
+
+The comparison always records `matched_ab_claim: false`: BetterBench is
+`client_http_stream` (network/parsing included), basalt-bench is
+`engine_internal_native` from a fresh process. Compare throughput and ordering;
+do not call the delta a causal or identical-clock result. The command reports
+per-fixture decode t/s, weighted decode t/s, token counts, prefill engine/wall
+t/s, deltas and missing-value reasons.

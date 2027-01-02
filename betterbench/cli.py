@@ -687,6 +687,8 @@ def cmd_run(args):
                             "missing); C1-only run without a concurrency "
                             "stage allowed (gate at C=1 trivially satisfied)")),
     }
+    if getattr(args, "provider", None):
+        results["env"]["provider"] = args.provider
     if server_meta is not None:
         results["server_adapter"] = server_meta
     top_k_provenance = _top_k_provenance(args)
@@ -1273,6 +1275,28 @@ def _load_capability_provider(value, *, raw_spec_off: bool = False):
     return provider
 
 
+def _attach_client_metadata(doc: dict, args, server_meta: dict | None) -> None:
+    """Record BetterBench version, provider and client machine on smart docs."""
+    from .env import git_revision
+    doc["betterbench_version"] = __version__
+    machine = doc.get("machine") if isinstance(doc.get("machine"), dict) else None
+    if machine is None:
+        machine = collect_machine(dict(getattr(args, "note", None) or []),
+                                  server_meta)
+    tools = machine.setdefault("tools", {})
+    bb_tool = tools.get("betterbench") if isinstance(
+        tools.get("betterbench"), dict) else {}
+    tools["betterbench"] = {
+        "version": __version__,
+        "revision": bb_tool.get("revision") or git_revision(),
+    }
+    doc["machine"] = machine
+    provider = getattr(args, "provider", None)
+    if provider:
+        doc["provider"] = provider
+        doc.setdefault("run", {})["provider"] = provider
+
+
 def _trajectory_provenance_extra(doc: dict, args, *, server_meta: dict | None,
                                  telemetry_artifact, out_path: Path | None) -> dict:
     """Contract §7.3 provenance sidecar fields (unknown values stay null+reason)."""
@@ -1532,6 +1556,7 @@ def _cmd_smart_trajectory(args, cfg, key) -> None:
     run_block.setdefault("model", args.model)
     run_block.setdefault("endpoint", args.endpoint)
     run_block["wall_offset_s"] = wall_offset
+    _attach_client_metadata(doc, args, meta)
     if wall_offset_reason:
         run_block["wall_offset_reason"] = wall_offset_reason
     top_k_provenance = _top_k_provenance(args)
@@ -1774,6 +1799,7 @@ def cmd_smart_run(args):
     doc["run"].setdefault("model", args.model)
     doc["run"].setdefault("endpoint", args.endpoint)
     doc["run"]["calibration"] = cal
+    _attach_client_metadata(doc, args, server_meta)
     doc["server_meta"] = server_meta_field
     if server_meta is not None:
         doc["server_adapter"] = server_meta
@@ -1834,6 +1860,25 @@ def cmd_report_multi(args):
         print(f"wrote {args.out}")
     else:
         print(md)
+
+
+def cmd_compare_basalt_bench(args):
+    """Side-by-side comparison of BetterBench parity results and native basalt-bench."""
+    from . import basalt_compare
+    try:
+        rep = basalt_compare.compare_files(args.betterbench, args.native)
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        sys.exit(f"compare-basalt-bench: {exc}")
+    if getattr(args, "json", False):
+        text = json.dumps(rep, indent=2, ensure_ascii=False, sort_keys=True) + "\n"
+    else:
+        text = basalt_compare.render_markdown(rep)
+    out = getattr(args, "out", None)
+    if out:
+        _atomic_write(out, text)
+        print(f"wrote {out}")
+    else:
+        sys.stdout.write(text if text.endswith("\n") else text + "\n")
 
 
 def cmd_compare(args):
@@ -2478,6 +2523,8 @@ def main(argv=None):
                    help="omit top_k from chat-completions payloads for "
                         "openai-responses compatibility; does not replace it "
                         "with an invented value and records the omission")
+    r.add_argument("--provider", default=None,
+                   help="provider name recorded in env.provider for reports")
     _add_storage_flags(r)
     r.set_defaults(func=cmd_run)
 
@@ -2635,6 +2682,8 @@ def main(argv=None):
                     help="omit top_k from chat-completions payloads for "
                          "openai-responses compatibility; does not replace it "
                          "with an invented value and records the omission")
+    sr.add_argument("--provider", default=None,
+                    help="provider name recorded in run/env for reports")
     sr.add_argument("--server-meta", default=None, metavar="JSON",
                     help="server-adapter fields for the fail-closed max-running gate")
     sr.add_argument("--capability-provider", default=None, metavar="JSON|PATH",
@@ -2674,6 +2723,22 @@ def main(argv=None):
                     metavar="SEC", help="system sampler poll interval (default 1.0 s)")
     _add_storage_flags(sr, has_hash_flags=False)
     sr.set_defaults(func=cmd_smart_run)
+
+    cbb = sub.add_parser(
+        "compare-basalt-bench",
+        help="side-by-side compare BetterBench parity results with native "
+             "basalt-bench JSON (method differences stay labelled)",
+        parents=[common])
+    cbb.add_argument("--betterbench", required=True,
+                     metavar="RESULTS_JSON",
+                     help="BetterBench results.json from bb-basalt-bench-parity.")
+    cbb.add_argument("--native", required=True, metavar="NATIVE_JSON",
+                     help="native basalt-bench JSON output (basalt-bench -o json).")
+    cbb.add_argument("--json", action="store_true",
+                     help="emit the comparison model as JSON")
+    cbb.add_argument("--out", default=None,
+                     help="write Markdown/JSON to this path instead of stdout")
+    cbb.set_defaults(func=cmd_compare_basalt_bench)
 
     cmp = sub.add_parser("compare", help="offline compare two results.json", parents=[common])
     cmp.add_argument("results", nargs="*", metavar="RESULT_JSON",
