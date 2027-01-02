@@ -548,6 +548,11 @@ Research mapping and sources: `docs/evidence/SOTA-RESEARCH-20270101.md`.
 - Separate additive artifact, never mixed with the 8-column 1-Hz CSV contract or the
   trapezoid `power_energy` fields. Header `timestamp,uuid,energy_mJ_total` (UTC-Z),
   producer may write `INVALID_COUNTER_GAP` markers (skipped and counted).
+- Standalone producer `tools/g2/power_counter_sidecar.py` (stdlib + ctypes NVML,
+  `--uuids --out --interval --duration/--until-file`): reads
+  `nvmlDeviceGetTotalEnergyConsumption` raw mJ per UUID, writes gap markers on failed
+  query ticks, fails closed before opening output on identity/init errors and publishes
+  atomically (existing output immutable).
 - `betterbench power-attach --counter-log CSV` (alongside required `--power-log`)
   attaches `power_counter = {series, energy, crosscheck_vs_trapezoid}` and records
   `counter_log_path` in provenance. `energy` windows carry `method="counter_delta"`,

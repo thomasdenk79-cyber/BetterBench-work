@@ -241,7 +241,9 @@ Owner approved the only contract-semantics item (P0-1 outcome/state verifier) on
 - NVML cumulative energy counter path: additive parser/integrator +
   `power-attach --counter-log` + cross-check implemented and unit-tested
   (`betterbench/power_counter.py`, `tests/test_power_counter.py`, contract
-  §13.6), but **no live `power_counter.csv` producer/capture exists yet** —
-  the shipped live power evidence remains 1-Hz trapezoid only.
+  §13.6); standalone NVML producer `tools/g2/power_counter_sidecar.py`
+  added and unit-tested with an injected reader
+  (`tests/test_power_counter_sidecar.py`). **No live `power_counter.csv`
+  capture exists yet** — live power evidence remains 1-Hz trapezoid only.
 - Free-route smoke numbers are route-as-observed, not fixed-backend or
   publishable numbers.

@@ -59,7 +59,9 @@ integration (`docs/evidence/power-window-20270102/README.md`).
 Follow-up 2027-01-02: the additive consumer side is now implemented
 (`betterbench/power_counter.py`: `power_counter.csv` parser, reset/wrap-guarded
 counter-delta windows, `--counter-log` attachment and trapezoid cross-check,
-contract §13.6, `tests/test_power_counter.py`). No live counter capture /
-NVML producer was run in this pass, so there is no live counter evidence or
-hardware verification yet; a counter CSV is expected as an external artifact
-(`timestamp,uuid,energy_mJ_total`).
+contract §13.6, `tests/test_power_counter.py`). The standalone NVML producer
+`tools/g2/power_counter_sidecar.py` was added in the same follow-up
+(`tests/test_power_counter_sidecar.py` tests it with an injected reader). No
+live counter capture was run at that point, so live counter evidence remained
+pending; see the live run README under `docs/evidence/` for the executed
+capture.
