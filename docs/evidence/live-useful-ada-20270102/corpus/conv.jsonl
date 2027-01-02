@@ -1,0 +1,1 @@
+{"id": "outcome-conv-1", "category": "conv", "input_len_bucket": "short", "output_len_bucket": "short", "max_tokens": 96, "messages": [{"role": "user", "content": "Reply with exactly this word and nothing else: BRAVO"}]}

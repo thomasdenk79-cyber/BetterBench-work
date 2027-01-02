@@ -1,0 +1,52 @@
+{
+  "profile": "trajectory-live-ada-useful",
+  "cx": 1,
+  "blocks": [
+    "prose",
+    "struct",
+    "conv"
+  ],
+  "turns_per_block": 2,
+  "block_increment_tokens": 1500,
+  "initial_context_tokens": 200,
+  "hard_limit_tokens": 12000,
+  "reserve_output_tokens": 1500,
+  "reserve_summary_tokens": 1000,
+  "requested_trigger_tokens": 6000,
+  "compact_to_tokens": 1200,
+  "max_cycles_per_agent": 2,
+  "output_tokens": 64,
+  "corpus_dir": "docs/evidence/live-useful-ada-20270102/corpus",
+  "quality_probes": {
+    "enabled": true,
+    "probe_turns": [
+      1
+    ],
+    "positions": [
+      "early"
+    ],
+    "verifier": "declared_outcome",
+    "redaction": "excerpt_120",
+    "declared_outcome": {
+      "by_category": {
+        "prose": {
+          "expected": "ALPHA",
+          "match": "normalized_contains"
+        },
+        "struct": {
+          "expected_state": {
+            "status": "ok",
+            "count": 2
+          }
+        },
+        "conv": {
+          "expected": "BRAVO",
+          "match": "normalized_contains"
+        }
+      }
+    }
+  },
+  "admission_policy": "compaction_triggered",
+  "hold_policy": "hold",
+  "seed": 42
+}
