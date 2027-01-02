@@ -99,7 +99,9 @@ def _parse_watts(text: Any) -> float | None:
         value = float(t)
     except ValueError:
         return None
-    return value if math.isfinite(value) else None
+    # Negative power draw is physically invalid; skip it honestly rather than
+    # integrating a negative watt reading.
+    return value if math.isfinite(value) and value >= 0 else None
 
 
 def _iso_from_epoch(epoch: float | None) -> str | None:
@@ -217,9 +219,12 @@ def parse_power_csv(text: str) -> dict:
             for token in parts[1:]:
                 if token.startswith("gap_s="):
                     try:
-                        gap_s = float(token.split("=", 1)[1])
+                        candidate = float(token.split("=", 1)[1])
                     except ValueError:
-                        gap_s = None
+                        candidate = None
+                    gap_s = (candidate if candidate is not None
+                             and math.isfinite(candidate) and candidate > 0
+                             else None)
             gap_markers.append({"t_epoch_s": ts_gap, "gap_s": gap_s})
             skipped += 1
             continue
@@ -417,8 +422,29 @@ def _series_gpu_samples(series: dict) -> dict[str, list[tuple[float, float]]]:
     return per_gpu
 
 
+def _merged_intervals(intervals: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    """Merge touching/overlapping/nested intervals so overlap is never double-counted."""
+    cleaned = sorted((float(a), float(b)) for a, b in intervals
+                     if math.isfinite(float(a)) and math.isfinite(float(b))
+                     and float(b) > float(a))
+    merged: list[tuple[float, float]] = []
+    for a, b in cleaned:
+        if merged and a <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+        else:
+            merged.append((a, b))
+    return merged
+
+
+def _interval_overlap(a: float, b: float,
+                      intervals: list[tuple[float, float]]) -> float:
+    """Total length of the union of ``intervals`` overlapping ``[a, b]``."""
+    return sum(max(0.0, min(b, ge) - max(a, gs))
+               for gs, ge in intervals if ge > a and gs < b)
+
+
 def _gap_intervals(series: dict) -> list[tuple[float, float]]:
-    """Return sorted (gap_start_epoch_s, gap_end_epoch_s) intervals > 0s."""
+    """Return sorted, merged (gap_start_epoch_s, gap_end_epoch_s) intervals > 0s."""
     intervals: list[tuple[float, float]] = []
     for gap in series.get("power_gaps") or []:
         if not isinstance(gap, dict):
@@ -428,10 +454,9 @@ def _gap_intervals(series: dict) -> list[tuple[float, float]]:
         if _is_num(gt) and _is_num(gs) and float(gs) > 0:
             start = float(gt) - float(gs)
             end = float(gt)
-            if end > start:
+            if math.isfinite(start) and end > start:
                 intervals.append((start, end))
-    intervals.sort()
-    return intervals
+    return _merged_intervals(intervals)
 
 
 def _covered_segments(start: float, end: float,
@@ -502,16 +527,8 @@ def energy_windows(series: dict, windows: dict[str, dict]) -> dict[str, dict]:
             covered_seconds: list[float] = []
             window_touches_samples = False
             gaps = _gap_intervals(series)
-            for gap in series.get("power_gaps") or []:
-                if not isinstance(gap, dict):
-                    continue
-                gt = gap.get("t_epoch_s")
-                gs = gap.get("gap_s")
-                if _is_num(gt) and _is_num(gs) and float(gs) > 0:
-                    gstart = float(gt) - float(gs)
-                    gend = float(gt)
-                    gap_overlap_s += max(
-                        0.0, min(float(end), gend) - max(float(start), gstart))
+            gap_overlap_s = _interval_overlap(
+                float(start), float(end), gaps)
             segments = _covered_segments(float(start), float(end), gaps)
             for key, samples in per_gpu_samples.items():
                 # Never stack/integrate across INVALID_POWER_GAP: only sum
@@ -520,19 +537,23 @@ def energy_windows(series: dict, windows: dict[str, dict]) -> dict[str, dict]:
                 gpu_covered: float | None = None
                 raw_covered = None
                 gpu_reason = None
+                gpu_gap_s = gap_overlap_s
                 if samples:
                     lo = max(float(start), samples[0][0])
                     hi = min(float(end), samples[-1][0])
                     if hi > lo:
                         window_touches_samples = True
                     raw_covered = max(0.0, hi - lo)
+                    # Per-GPU gap overlap is local to that GPU's measured
+                    # span, so a gap outside it never reduces its coverage.
+                    gpu_gap_s = _interval_overlap(lo, hi, gaps) if hi > lo else 0.0
                 if gpu_energy is not None and samples:
                     gpu_covered = max(0.0, raw_covered - min(
-                        raw_covered, gap_overlap_s))
+                        raw_covered, gpu_gap_s))
                 elif gpu_energy is None and raw_covered and raw_covered > 0:
                     # Samples exist in the window, but gaps removed every
                     # measured sub-interval -> honest zero coverage, no energy.
-                    if gap_overlap_s > 0:
+                    if gpu_gap_s > 0:
                         gpu_covered = 0.0
                         gpu_reason = "power window covered only by INVALID_POWER_GAP"
                     else:
@@ -544,8 +565,8 @@ def energy_windows(series: dict, windows: dict[str, dict]) -> dict[str, dict]:
                     "energy_j": gpu_energy,
                     "covered_s": gpu_covered,
                     "raw_covered_s": raw_covered,
-                    "gap_s": gap_overlap_s,
-                    "gap_detected": gap_overlap_s > 0,
+                    "gap_s": gpu_gap_s,
+                    "gap_detected": gpu_gap_s > 0,
                     "coverage_fraction": fraction,
                     "energy_per_token_j": (gpu_energy / tokens
                                            if gpu_energy is not None and tokens

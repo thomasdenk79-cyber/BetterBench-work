@@ -56,7 +56,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
+import secrets
 import shutil
 import signal
 import subprocess
@@ -82,6 +84,8 @@ REQUIRED_NUMERIC = (
 GAP_MARKER = "INVALID_POWER_GAP"
 DEFAULT_QUERY_TIMEOUT_S = 6.0
 DEFAULT_MAX_RETRIES = 2
+MAX_QUERY_TIMEOUT_S = 60.0
+MAX_RETRIES_LIMIT = 10
 
 
 class SidecarError(RuntimeError):
@@ -90,6 +94,40 @@ class SidecarError(RuntimeError):
 
 class SidecarTimeout(SidecarError):
     """A transient nvidia-smi timeout (retried; identity errors are not)."""
+
+
+class _SignalStop:
+    """Lock-free stop flag safe to set from a Python signal handler.
+
+    ``threading.Event.set()`` acquires a non-reentrant condition lock; if a
+    signal arrives while the main thread holds that lock (in ``wait`` or
+    ``is_set``), the handler deadlocks.  This flag only assigns a boolean in
+    the handler and polls in ``wait``.
+    """
+
+    def __init__(self) -> None:
+        self._flag = False
+
+    def set(self) -> None:
+        self._flag = True
+
+    def is_set(self) -> bool:
+        return self._flag
+
+    def wait(self, timeout: float | None = None) -> bool:
+        if self._flag:
+            return True
+        if timeout is None:
+            while not self._flag:
+                time.sleep(0.01)
+            return True
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        while not self._flag:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            time.sleep(min(0.01, remaining))
+        return True
 
 
 def _normalize_uuids(values) -> list[str]:
@@ -145,9 +183,15 @@ def _parse_number(field: str, value: str, uuid: str) -> float:
     except ValueError as exc:
         raise SidecarError(
             f"nvidia-smi returned non-numeric {field} on {uuid}: {value!r}") from exc
-    if number != number or number in (float("inf"), float("-inf")):
+    if not math.isfinite(number):
         raise SidecarError(
             f"nvidia-smi returned non-finite {field} on {uuid}: {value!r}")
+    if number < 0:
+        raise SidecarError(
+            f"nvidia-smi returned negative {field} on {uuid}: {value!r}")
+    if field == "index" and not number.is_integer():
+        raise SidecarError(
+            f"nvidia-smi returned non-integer {field} on {uuid}: {value!r}")
     return number
 
 
@@ -286,7 +330,7 @@ def run_sidecar(*, uuids=None, targets=None, out, interval: float = 1.0,
     if duration_s is not None and until_file:
         raise SidecarError("--duration and --until-file are mutually exclusive")
     out_path = Path(out)
-    if out_path.exists():
+    if os.path.lexists(str(out_path)):
         raise SidecarError(f"output already exists (immutable): {out_path}")
     exe = nvidia_smi or shutil.which("nvidia-smi")
     if not exe:
@@ -299,14 +343,15 @@ def run_sidecar(*, uuids=None, targets=None, out, interval: float = 1.0,
     except (TypeError, ValueError) as exc:
         raise SidecarError(
             f"invalid --query-timeout: {chosen_timeout!r}") from exc
-    if not (timeout > 0) or timeout != timeout or timeout in (
-            float("inf"), float("-inf")):
+    if not math.isfinite(timeout) or not (0 < timeout <= MAX_QUERY_TIMEOUT_S):
         raise SidecarError(
-            f"--query-timeout must be a positive finite number: {chosen_timeout!r}")
+            f"--query-timeout must be in (0, {MAX_QUERY_TIMEOUT_S:g}] seconds: "
+            f"{chosen_timeout!r}")
     if (isinstance(max_retries, bool) or not isinstance(max_retries, int)
-            or max_retries < 0):
+            or not (0 <= max_retries <= MAX_RETRIES_LIMIT)):
         raise SidecarError(
-            f"--max-retries must be a non-negative integer: {max_retries!r}")
+            f"--max-retries must be an integer in [0, {MAX_RETRIES_LIMIT}]: "
+            f"{max_retries!r}")
     stop = stop_event if stop_event is not None else threading.Event()
     wall_now = wall_clock if wall_clock is not None else time.time
 
@@ -323,10 +368,11 @@ def run_sidecar(*, uuids=None, targets=None, out, interval: float = 1.0,
     failed_queries = 0
     stop_reason = "duration"
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = out_path.with_name(out_path.name + ".tmp")
-    if tmp_path.exists():
-        tmp_path.unlink()
+    # Unique staging name: never clobber another sidecar's temp file.
+    tmp_path = out_path.with_name(
+        f".{out_path.name}.{os.getpid()}.{secrets.token_hex(8)}.tmp")
     handle = None
+    pending_gap_start_mono: float | None = None
     try:
         handle = tmp_path.open("x", encoding="utf-8")
 
@@ -338,7 +384,7 @@ def run_sidecar(*, uuids=None, targets=None, out, interval: float = 1.0,
             last_wall_epoch = wall_epoch
             return wall_epoch
 
-        def write_gap(gap_s: float) -> None:
+        def write_gap(gap_s: float) -> float:
             """Explicit gap marker covering elapsed sampling time (no rows)."""
             nonlocal gaps
             gaps += 1
@@ -348,16 +394,30 @@ def run_sidecar(*, uuids=None, targets=None, out, interval: float = 1.0,
                 f"gap_s={max(0.0, float(gap_s)):.3f}\n")
             handle.flush()
             os.fsync(handle.fileno())
+            return wall_epoch
 
         def emit(rows_now: dict[str, dict]) -> None:
-            nonlocal last_emit_mono, samples
+            nonlocal last_emit_mono, samples, gaps, pending_gap_start_mono
             mono_s = time.monotonic()
-            if last_emit_mono is not None:
+            wall_epoch = _next_wall_epoch()
+            # One single gap marker per outage, in the monotonic domain: from
+            # the last successful sample (or failure start) to this sample.
+            # Never write overlapping gap markers or mix wall/monotonic deltas.
+            if pending_gap_start_mono is not None:
+                gap_s = mono_s - pending_gap_start_mono
+                if gap_s > 0:
+                    gaps += 1
+                    handle.write(
+                        f"{GAP_MARKER}, {_wall_iso(wall_epoch)}, "
+                        f"gap_s={gap_s:.3f}\n")
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                pending_gap_start_mono = None
+            elif last_emit_mono is not None:
                 delta = mono_s - last_emit_mono
                 if delta > gap_threshold:
                     write_gap(delta)
             last_emit_mono = mono_s
-            wall_epoch = _next_wall_epoch()
             wall_iso = _wall_iso(wall_epoch)
             for uuid in wanted:
                 handle.write(_sample_row_text(
@@ -368,12 +428,23 @@ def run_sidecar(*, uuids=None, targets=None, out, interval: float = 1.0,
 
         def mark_query_gap() -> None:
             """Record a failed query tick as an honest gap without aborting."""
-            nonlocal last_emit_mono
+            nonlocal pending_gap_start_mono
             mono_s = time.monotonic()
-            delta = (mono_s - last_emit_mono
-                     if last_emit_mono is not None else interval_s)
-            write_gap(delta)
-            last_emit_mono = mono_s
+            if pending_gap_start_mono is None:
+                pending_gap_start_mono = (
+                    last_emit_mono if last_emit_mono is not None else mono_s)
+            # Do not advance last_emit_mono: the next successful emit closes
+            # the whole outage once from the last good sample.
+
+        def close_pending_gap() -> None:
+            nonlocal pending_gap_start_mono
+            if pending_gap_start_mono is None:
+                return
+            mono_s = time.monotonic()
+            gap_s = mono_s - pending_gap_start_mono
+            if gap_s > 0:
+                write_gap(gap_s)
+            pending_gap_start_mono = None
 
         emit(rows)
         next_tick = start_mono + interval_s
@@ -408,18 +479,18 @@ def run_sidecar(*, uuids=None, targets=None, out, interval: float = 1.0,
                     emit(rows)
                 while next_tick <= time.monotonic():
                     next_tick += interval_s
-        # Graceful stop: one final sample line.  During signal shutdown use a
-        # single attempt with a short timeout (<=2 s, no retries) so stop does
-        # not burn max_retries x query_timeout; a final timeout is recorded as
-        # an honest gap marker and the CSV still closes cleanly.
-        shutting_down = stop.is_set() or stop_reason == "signal"
-        final_timeout = (min(timeout, 2.0) if shutting_down else timeout)
-        final_retries = 0 if shutting_down else max_retries
+        # Graceful stop: one final sample line with a single short attempt
+        # (<=2 s, no retries) so stopping never burns max_retries x
+        # query_timeout; a final timeout is recorded as an honest gap marker
+        # and the CSV still closes cleanly.
+        final_timeout = min(timeout, 2.0)
+        final_retries = 0
         try:
             rows = _query_with_retry(
                 exe, wanted, final_timeout, final_retries, stop=stop)
         except SidecarTimeout:
             mark_query_gap()
+            close_pending_gap()
             failed_queries += 1
         else:
             emit(rows)
@@ -427,7 +498,17 @@ def run_sidecar(*, uuids=None, targets=None, out, interval: float = 1.0,
         os.fsync(handle.fileno())
         handle.close()
         handle = None
-        os.replace(tmp_path, out_path)
+        # Atomic exclusive publish: os.link fails with FileExistsError if
+        # another writer won the race, so the output stays immutable.
+        try:
+            os.link(tmp_path, out_path)
+        except FileExistsError as exc:
+            raise SidecarError(
+                f"output already exists (immutable): {out_path}") from exc
+        except OSError as exc:
+            raise SidecarError(
+                f"cannot publish output {out_path}: {exc}") from exc
+        tmp_path.unlink()
     except Exception:
         if handle is not None:
             try:
@@ -490,7 +571,7 @@ def _build_parser() -> argparse.ArgumentParser:
 def main(argv=None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
-    stop = threading.Event()
+    stop = _SignalStop()
 
     def _handle(signum, _frame):
         stop.set()
