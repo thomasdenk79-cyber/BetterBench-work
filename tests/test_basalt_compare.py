@@ -259,3 +259,17 @@ def test_compare_basalt_bench_cli_writes_markdown_and_json(tmp_path):
     assert rep["matched_ab_claim"] is False
     assert {r["category"] for r in rep["fixtures"]} == {
         "conv", "struct", "prose"}
+
+
+def test_category_set_mismatch_is_labelled_in_weighted_comparison():
+    bb_doc = _betterbench()
+    bb_doc["single_stream"]["raw"] = bb_doc["single_stream"]["conv"]
+    rep = basalt_compare.compare_parity(
+        basalt_compare.parse_betterbench_parity(bb_doc),
+        basalt_compare.parse_native_basalt_bench(_native()))
+    assert rep["category_sets"]["same"] is False
+    assert rep["category_sets"]["betterbench"] == [
+        "conv", "prose", "raw", "struct"]
+    assert any("Category sets differ" in c for c in rep["caveats"])
+    md = basalt_compare.render_markdown(rep)
+    assert "Category sets differ" in md

@@ -347,6 +347,13 @@ def compare_parity(betterbench: dict, native: dict) -> dict:
         "Prompt token counts can differ when chat-template rendering differs; "
         "check tokens per fixture before interpreting small deltas.",
     ]
+    bb_set, nat_set = set(bb_rows), set(nat_rows)
+    if bb_set != nat_set:
+        caveats.append(
+            "Category sets differ: BetterBench="
+            f"{sorted(bb_set)} vs basalt-bench={sorted(nat_set)}; weighted "
+            "values cover different category sets and are not directly "
+            "comparable.")
     if same_model is False:
         caveats.append(f"Model identifiers differ: BetterBench={bb_model!r}, "
                        f"basalt-bench={nat_model!r}.")
@@ -373,6 +380,11 @@ def compare_parity(betterbench: dict, native: dict) -> dict:
         "fixtures": fixtures,
         "weighted": weighted,
         "prefill": prefill,
+        "category_sets": {
+            "betterbench": sorted(bb_set),
+            "basalt_bench": sorted(nat_set),
+            "same": bb_set == nat_set,
+        },
         "caveats": caveats,
     }
 
