@@ -229,6 +229,13 @@ Owner approved the only contract-semantics item (P0-1 outcome/state verifier) on
   (3 productive turns honestly `not_useful` due `context_off_target`);
   evidence `docs/evidence/live-useful-ada-20270102/` (see that README for
   artifact hashes).
+- Live NVML counter-delta proof on Ada GPU1: standalone
+  `tools/g2/power_counter_sidecar.py` (36 samples, 0 gaps, no reset)
+  alongside 1-Hz sidecar (36 samples, 0 gaps); counter-delta **2169.69 J** vs
+  trapezoid **2015.59 J** (+7.65 %, full coverage, equal 22.218 s window),
+  attached additively via `power-attach --counter-log`; fairness/HTML/MD/CSV
+  stay on the 1-Hz trapezoid basis (`docs/evidence/live-counter-ada-20270102/`).
+  DeepSeek review of the counter code: blockers fixed, recheck **APPROVE**.
 
 ### Remaining limits (not proven live)
 
@@ -238,12 +245,8 @@ Owner approved the only contract-semantics item (P0-1 outcome/state verifier) on
   PNG sign-off.
 - Live server telemetry series for non-Basalt engines (vLLM/SGLang/DCGM) are
   mapping-tested only, not verified against a live exporter in this pass.
-- NVML cumulative energy counter path: additive parser/integrator +
-  `power-attach --counter-log` + cross-check implemented and unit-tested
-  (`betterbench/power_counter.py`, `tests/test_power_counter.py`, contract
-  §13.6); standalone NVML producer `tools/g2/power_counter_sidecar.py`
-  added and unit-tested with an injected reader
-  (`tests/test_power_counter_sidecar.py`). **No live `power_counter.csv`
-  capture exists yet** — live power evidence remains 1-Hz trapezoid only.
+- NVML counter path live proof is one single-GPU ~22 s C1 run; reset/wrap
+  and multi-GPU missing-GPU behavior are unit-tested only, and the counter
+  block is JSON/provenance-only (not rendered in HTML/MD/CSV).
 - Free-route smoke numbers are route-as-observed, not fixed-backend or
   publishable numbers.
