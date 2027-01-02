@@ -1,0 +1,40 @@
+{
+  "profile": "trajectory-live-ada-slo",
+  "cx": 1,
+  "blocks": [
+    "prose",
+    "struct",
+    "conv",
+    "raw"
+  ],
+  "turns_per_block": 2,
+  "block_increment_tokens": 1500,
+  "initial_context_tokens": 200,
+  "hard_limit_tokens": 12000,
+  "reserve_output_tokens": 1500,
+  "reserve_summary_tokens": 1000,
+  "requested_trigger_tokens": 6000,
+  "compact_to_tokens": 1200,
+  "max_cycles_per_agent": 2,
+  "output_tokens": 128,
+  "corpus_dir": "config/standard-corpus",
+  "quality_probes": {
+    "enabled": true,
+    "probe_turns": [
+      1
+    ],
+    "positions": [
+      "early"
+    ],
+    "verifier": "captured_model_text",
+    "redaction": "excerpt_120"
+  },
+  "admission_policy": "compaction_triggered",
+  "hold_policy": "hold",
+  "seed": 42,
+  "slo": {
+    "ttft_ms": 1000,
+    "tpot_ms": 10,
+    "e2el_ms": 2500
+  }
+}
