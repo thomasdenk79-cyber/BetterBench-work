@@ -29,16 +29,33 @@ per block) with the tiny C1 profile
   (provider queue/throttle spike) to ~126 tok/s, which widens the paired CI.
   The harness correctly refuses to claim a significant difference.
 
+## Retry (owner: "nochmal probier am Tool", 2027-01-02)
+
+Second 3-cycle run with `--max-pairs 4` (the 2-prompt tiny corpus still
+yields 2 runs/block; 24 runs, 0 failed):
+
+- Per-cycle % difference: `[-7.84, +4.95, +40.85]`, mean ~`+10.9 %`.
+- 95 % CI: **`[-50.05 %, +75.36 %]`**, width `125.41 %` →
+  **`significant=null`, `significance_eligible=false`** (still inconclusive,
+  but visibly tighter than the first run).
+- Drift: A `-11.0 %`, B `-10.2 %`; mean block-median decode A `85.7 t/s`
+  vs B `93.0 t/s`.
+- The tool again refused to claim significance under cloud noise; no errors
+  or fabricated values.
+
 ## Files
 
-- `ab.json` — SHA-256
+- `ab.json` — first run, SHA-256
   `157d3796f453f1f66c23766944300497a0e124b0da722e70ae365dfd14b87203`
+- `ab-retry.json` — retry run, SHA-256
+  `c1cf3f554e596536c208fd720dd02bdf577c873ad58a6e1adb7320d1406f72e7`
 
 ## Limits
 
 - Route/transport comparison only; both endpoints are the same cloud model,
   so no local engine/GPU measurement and no energy data.
 - Tiny 2-prompt prose corpus, smoke-level, not publishable; cloud rate
-  limiting/noise makes the result inconclusive at 3 cycles.
+  limiting/noise makes both runs inconclusive at 3 cycles.
 - No matched A/B/ABBA arm on a local real engine yet
-  (`docs/evidence/abba-window-20270102/RUNBOOK.md` remains prepared).
+  (`docs/evidence/abba-window-20270102/RUNBOOK.md` remains prepared; Ada GPU1
+  was busy with another job at retry time).
