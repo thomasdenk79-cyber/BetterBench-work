@@ -195,6 +195,18 @@ Owner approved the only contract-semantics item (P0-1 outcome/state verifier) on
   counter HTML/Markdown rendering (`46f3504`; 992 baseline + 11
   `tests/test_power_counter.py` + 5 `tests/test_power_counter_sidecar.py`);
   DeepSeek review of `46f3504`: **APPROVE**.
+- General/Standard canonical profile (`84a6cff`, `1aad04c`): blocks
+  prose/struct/conv/code/raw, 40k rotation, `compaction_staggered`
+  (`admission_fill_ratio: 0.25`); separate `config/general-standard-corpus/`
+  keeps the basalt parity corpus untouched. Owner report fields (E2E/FT2T,
+  provider/model/version, client+server PC info, engine params, swapping) and
+  `compare-basalt-bench` + `scripts/run-parity-both.sh` (`02af003`):
+  `.venv/bin/python -m pytest -q` -> **1015 passed in 237.92 s** (new
+  `test_report_fields.py` 3 tests, `test_basalt_compare.py` 3 tests,
+  parity prefill config); offline comparison verified against the native
+  baseline JSON. The live side-by-side BetterBench + native basalt-bench run
+  still waits for a coordinated GPU window (HP GPU0 has production `8088`
+  active; p16 busy with other agents/builds).
 - `git diff --check` clean; `uv.lock` remains untracked/preserved.
 - All local commits; **no push** per owner rule.
 

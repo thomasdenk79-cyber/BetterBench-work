@@ -9,7 +9,10 @@ Profiles (all load with `Config.load`):
 - `config/general-standard.json` — canonical General/Standard trajectory
   profile over `config/general-standard-corpus/` (prose/struct/conv/code/raw),
   blocks switching every 40k tokens, 200k trigger, `compaction_staggered`
-  admission with fill ratio 0.25.
+  admission with fill ratio 0.25. Block rotation is driven by the declared
+  context-growth threshold (`block_increment_tokens: 40000`); it changes the
+  prompt category without truncating output, shortening requests or reducing
+  work, so throughput/latency measurements stay comparable across types.
 - `config/standard-parity.json` — conv/struct/prose parity only
   (no concurrency, no prefill).
 - `config/standard-raw.json` — raw long-decode only (greedy, no nonce).
