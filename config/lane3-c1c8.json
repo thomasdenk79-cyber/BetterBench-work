@@ -1,0 +1,28 @@
+{
+  "contract": "lane3-c1c8/1",
+  "task": "#66",
+  "categories": ["prose", "conv", "struct", "raw"],
+  "stages": [1000, 4000, 8000],
+  "concurrency_levels": [1, 2, 3, 4, 5, 6, 7, 8],
+  "auto_concurrency_scale": false,
+  "engine_required": {
+    "max_running": 8,
+    "kv_pool": "auto",
+    "resident_experts": "1.55sqt (STQ 2.0bpw)",
+    "session_growth_tokens": 200000,
+    "compact_to_tokens": 16384,
+    "trajectory_profile": "trajectory-general.json (CX=4, admission compaction_triggered, hold)"
+  },
+  "metric_columns": [
+    "c", "category", "stage_tokens", "tok_s", "ttft_ms", "prefill_ms",
+    "error_rate", "gpu_util_avg_pct", "gpu_util_max_pct", "vram_used_mib",
+    "power_draw_avg_w", "sm_clock_mhz", "throttle_reasons"
+  ],
+  "hw_metadata_schema": "lane3-hw-meta/1",
+  "window_protocol": {
+    "duration_min": "3-5",
+    "isolation": "isolated port, no Prod stops on 8080/8081/8088 without owner approval",
+    "trap_restore": "restore original serving state on EXIT/INT/TERM",
+    "evidence_dir": "docs/evidence/lane3-20270102"
+  }
+}
