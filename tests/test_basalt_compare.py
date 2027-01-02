@@ -193,3 +193,38 @@ def test_prefill_zero_denominator_has_reason():
     assert "zero" in pref["delta_reason"]
     md = basalt_compare.render_markdown(rep)
     assert "prefill engine t/s is zero" in md
+
+
+def test_run_parity_both_script_guard_and_phases(tmp_path):
+    import os
+    import subprocess
+    script = ROOT / "scripts" / "run-parity-both.sh"
+    base = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "ENDPOINT": "http://127.0.0.1:18088/v1",
+        "MODEL": "m", "NATIVE_BIN": "/bin/true", "NATIVE_MODEL": "/tmp/x.basalt",
+        "OUT_DIR": str(tmp_path / "out"),
+    }
+    # Native phase without explicit GPU-free confirmation must refuse early.
+    r = subprocess.run([str(script)], env={**base, "PHASE": "native"},
+                       capture_output=True, text=True)
+    assert r.returncode == 2
+    assert "CONFIRM_NATIVE_GPU_FREE" in r.stderr
+    assert not (tmp_path / "out").exists()
+
+    # Dry-run phase separation prints only the selected commands.
+    r = subprocess.run([str(script)],
+                       env={**base, "PHASE": "betterbench", "DRY_RUN": "1"},
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert "run --no-update-check" in r.stdout
+    assert "basalt-bench-native" not in r.stdout
+    assert "phase=betterbench" in r.stdout
+
+    r = subprocess.run([str(script)],
+                       env={**base, "PHASE": "native", "DRY_RUN": "1"},
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert "basalt-bench-native.json" in r.stdout
+    assert "compare-basalt-bench" in r.stdout
+    assert "betterbench run" not in r.stdout

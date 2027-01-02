@@ -109,20 +109,28 @@ betterbench compare-basalt-bench \
 # or --json for machine-readable output
 ```
 
-`scripts/run-parity-both.sh` wraps these three steps (dry run with `DRY_RUN=1`;
-it never runs the two tools concurrently without confirmation). Example:
+`scripts/run-parity-both.sh` wraps these three steps and supports phases
+(`PHASE=all|betterbench|native|compare`; dry run with `DRY_RUN=1`). For a local
+isolated endpoint on the same GPU, use two invocations so the endpoint is
+stopped between the tools:
 
 ```bash
-ENDPOINT=http://127.0.0.1:18088/v1 MODEL=qwen4-ada-bench \
+COMMON="ENDPOINT=http://127.0.0.1:18088/v1 MODEL=qwen4-ada-bench \
 NATIVE_BIN=/srv/community-repos/basalt-hp-latest-20261231/bin/basalt-bench \
 NATIVE_MODEL=/srv/llm-models/.../model.basalt \
 NATIVE_ENGINE=/srv/community-repos/basalt-hp-latest-20261231/bin/basalt \
-GPU=1 OUT_DIR=docs/evidence/parity-20270102 \
-CONFIRM_NATIVE_GPU_FREE=1 scripts/run-parity-both.sh
+GPU=1 OUT_DIR=docs/evidence/parity-20270102"
+
+# 1) BetterBench against the running isolated endpoint
+env $COMMON PHASE=betterbench scripts/run-parity-both.sh
+# 2) stop the isolated endpoint, verify the GPU is free, then native + compare
+env $COMMON PHASE=native CONFIRM_NATIVE_GPU_FREE=1 scripts/run-parity-both.sh
 ```
 
 Set `CONFIRM_NATIVE_GPU_FREE=1` only after the isolated BetterBench endpoint on
-that GPU has been stopped; the script never stops engines itself.
+that GPU has been stopped; the script refuses the native phase without it and
+never stops engines itself. Use `PHASE=compare` to re-render only the
+comparison from existing result files.
 
 The comparison always records `matched_ab_claim: false`: BetterBench is
 `client_http_stream` (network/parsing included), basalt-bench is
