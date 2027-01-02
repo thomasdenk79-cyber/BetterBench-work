@@ -27,6 +27,11 @@
     "verifier": "captured_model_text",
     "redaction": "excerpt_120"
   },
+  "slo": {
+    "ttft_ms": null,
+    "tpot_ms": null,
+    "e2el_ms": null
+  },
   "capability_provider": {
     "kind": "basalt",
     "endpoint": "http://127.0.0.1:8080",

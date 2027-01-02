@@ -35,7 +35,14 @@ DEFAULT_BLOCKS = ["prose", "struct", "conv", "raw"]
 ADMISSION_POLICIES = ("compaction_triggered", "initial", "staggered",
                       "time", "pressure")
 HOLD_POLICIES = ("hold", "rotate")
-VERIFIERS = ("captured_model_text", "none")
+OUTCOME_VERIFIERS = ("declared_outcome", "outcome_verifier")
+VERIFIERS = ("captured_model_text", "none") + OUTCOME_VERIFIERS
+_EV_OUTCOME_KEYS = (
+    "outcome", "expected_outcome", "declared_outcome", "reference",
+    "reference_outcome", "expected", "expected_terms", "target",
+    "expected_state", "state", "regex", "match", "match_mode",
+    "verifier_id", "source",
+)
 EVIDENCE_KINDS = ("native_exact", "api_timing")
 PROBE_POSITIONS = ("early", "middle", "recent", "tool")
 _REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -87,13 +94,59 @@ def _resolve_corpus_dir(value):
 
 
 def _load_declared_corpus(corpus_dir, categories):
-    """Load declared corpus prompts; missing category is a config error."""
+    """Load declared corpus prompts; missing category is a config error.
+
+    Additive: optional per-prompt outcome metadata (``expected_outcome``,
+    ``reference``, ``expected_state``, ``regex``, ...) from JSONL lines is
+    attached to the loaded Prompt object so the outcome verifier can check it.
+    The prompt id/messages (and therefore corpus_hash) are unchanged.
+    """
     if corpus_dir is None:
         return {}
     loaded = load_corpus(corpus_dir, categories=list(categories))
     missing = [c for c in categories if c not in loaded or not loaded[c]]
     if missing:
         raise ValueError(f"missing corpus category in {corpus_dir}: {missing}")
+    root = Path(corpus_dir)
+    outcome_errors: list[dict] = []
+    for cat, prompts in loaded.items():
+        if not isinstance(prompts, list):
+            continue
+        path = root / f"{cat}.jsonl"
+        if not path.is_file():
+            continue
+        by_id = {p.id: p for p in prompts}
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except OSError as exc:
+            outcome_errors.append({
+                "category": cat, "path": str(path),
+                "reason": f"corpus outcome metadata read error: {exc}"})
+            continue
+        for lineno, line in enumerate(lines, start=1):
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            try:
+                obj = json.loads(line)
+            except ValueError as exc:
+                outcome_errors.append({
+                    "category": cat, "path": str(path), "line": lineno,
+                    "reason": f"corpus outcome metadata invalid JSON: {exc}"})
+                continue
+            if not isinstance(obj, dict) or obj.get("id") not in by_id:
+                continue
+            decl = {k: obj[k] for k in _EV_OUTCOME_KEYS if k in obj}
+            if decl:
+                try:
+                    setattr(by_id[obj["id"]], "outcome", decl)
+                except Exception as exc:
+                    outcome_errors.append({
+                        "category": cat, "path": str(path), "line": lineno,
+                        "prompt_id": obj.get("id"),
+                        "reason": f"corpus outcome metadata attach error: {exc}"})
+    if outcome_errors:
+        loaded["__outcome_meta_errors__"] = outcome_errors
     return loaded
 
 
@@ -102,7 +155,12 @@ def _corpus_hash(corpus: dict) -> str | None:
         return None
     payload = {cat: [{"id": p.id, "messages": p.messages}
                      for p in prompts]
-               for cat, prompts in sorted(corpus.items())}
+               for cat, prompts in sorted(corpus.items())
+               if isinstance(prompts, list)
+               and all(hasattr(p, "id") and hasattr(p, "messages")
+                       for p in prompts)}
+    if not payload:
+        return None
     return _sha256_obj(payload)
 
 
@@ -118,14 +176,19 @@ def _normalize_blocks(raw_blocks):
             cat = entry.get("category") or entry.get("id")
             if not isinstance(cat, str):
                 raise ValueError(f"trajectory block object needs a category: {entry!r}")
-            specs.append({
+            spec = {
                 "id": str(entry.get("id") or cat),
                 "category": cat,
                 "turns_per_block": entry.get("turns_per_block"),
                 "fixture": entry.get("fixture"),
                 "weight": entry.get("weight"),
                 "mode": entry.get("mode"),
-            })
+            }
+            outcome = (entry.get("outcome") or entry.get("expected_outcome")
+                       or entry.get("declared_outcome"))
+            if outcome is not None:
+                spec["outcome"] = outcome
+            specs.append(spec)
         else:
             raise ValueError(f"invalid trajectory block: {entry!r}")
     for spec in specs:
@@ -167,11 +230,17 @@ def _validate_quality_probes(value, turns_per_block):
             raise ValueError("quality_probes.probe_turns exceeds turns_per_block")
         if n not in cleaned:
             cleaned.append(n)
-    if enabled and not cleaned:
+    if enabled and not cleaned and verifier not in OUTCOME_VERIFIERS:
         raise ValueError("quality_probes.probe_turns required when enabled")
-    return {"enabled": enabled, "probe_turns": sorted(cleaned),
-            "positions": positions or list(PROBE_POSITIONS),
-            "verifier": verifier, "redaction": redaction}
+    declared_outcome = value.get("declared_outcome")
+    if declared_outcome is not None and not isinstance(declared_outcome, dict):
+        raise ValueError("quality_probes.declared_outcome must be an object")
+    out = {"enabled": enabled, "probe_turns": sorted(cleaned),
+           "positions": positions or list(PROBE_POSITIONS),
+           "verifier": verifier, "redaction": redaction}
+    if declared_outcome is not None:
+        out["declared_outcome"] = declared_outcome
+    return out
 
 
 def load_trajectory_profile(profile):
@@ -227,6 +296,7 @@ def resolve_trajectory_config(profile=None, overrides: dict | None = None) -> di
         "capability_provider": ("capability_provider",),
         "spec_control_arm": ("spec_control_arm",),
         "system_sampler": ("system_sampler",),
+        "slo": ("slo",),
     }
     out = {}
     overrides = overrides if isinstance(overrides, dict) else {}
@@ -249,6 +319,10 @@ def resolve_trajectory_config(profile=None, overrides: dict | None = None) -> di
             if name in merged and merged[name] is None:
                 out["max_running"] = None
                 break
+    # top_k accepts an explicit None as the "omitted" sentinel (--no-top-k);
+    # other None overrides keep their historical ignore behavior.
+    if "top_k" in overrides:
+        out["top_k"] = overrides["top_k"]
     for key, value in merged.items():
         if key not in out:
             out[key] = value
@@ -301,6 +375,9 @@ def resolve_trajectory_config(profile=None, overrides: dict | None = None) -> di
         corpus = _load_declared_corpus(corpus_dir, set(out["blocks"]))
         out["corpus_dir"] = str(corpus_dir)
         out["corpus_hash"] = _corpus_hash(corpus)
+        if corpus.get("__outcome_meta_errors__"):
+            out["corpus_outcome_metadata_errors"] = list(
+                corpus["__outcome_meta_errors__"])
         # Duplicate fixture/weight declarations are a config error.
         seen = set()
         for spec in specs:
@@ -351,6 +428,20 @@ def resolve_trajectory_config(profile=None, overrides: dict | None = None) -> di
     out["compact_to_tokens"] = min(out["compact_to_tokens"],
                                    max(1, out["effective_trigger_tokens"] - 1))
     out["weights"] = out.get("weights") if isinstance(out.get("weights"), dict) else None
+    if "slo" in out and out.get("slo") is not None:
+        raw_slo = out.get("slo")
+        if not isinstance(raw_slo, dict):
+            raise ValueError("slo must be an object with ttft_ms/tpot_ms/e2el_ms")
+        slo_clean = {}
+        for key in ("ttft_ms", "tpot_ms", "e2el_ms"):
+            val = raw_slo.get(key)
+            if val is None:
+                continue
+            n = _num(val)
+            if n is None or n <= 0:
+                raise ValueError(f"slo.{key} must be a positive number or null")
+            slo_clean[key] = n
+        out["slo"] = slo_clean
     out["seed"] = int(out.get("seed", 0)) if isinstance(out.get("seed", 0), int) else 0
     out["profile_hash"] = _sha256_obj({k: v for k, v in out.items()
                                        if k not in ("clock", "cancel_event",
@@ -453,6 +544,249 @@ def _undeclared_fact_tokens(capture: str, facts: list[dict]) -> list[str]:
     return extra
 
 
+def _is_outcome_verifier(qcfg: dict) -> bool:
+    return qcfg.get("verifier", "captured_model_text") in OUTCOME_VERIFIERS
+
+
+def _merge_outcome_decl(base, override):
+    if not isinstance(override, dict):
+        return base
+    merged = dict(base) if isinstance(base, dict) else {}
+    merged.update(override)
+    return merged
+
+
+def _select_outcome_declaration(qcfg: dict, *, meta: dict | None, spec: dict | None,
+                                category: str, block_id: str | None,
+                                prompt_id: str | None) -> tuple[dict | None, str | None]:
+    """Resolve a declared outcome for one task (never inferred from filler)."""
+    meta = meta if isinstance(meta, dict) else {}
+    spec = spec if isinstance(spec, dict) else {}
+    root = qcfg.get("declared_outcome")
+    root = root if isinstance(root, dict) else None
+    base = {}
+    sources: list[str] = []
+    if root:
+        default = {k: v for k, v in root.items() if not k.startswith("by_")}
+        if any(k in default for k in _EV_OUTCOME_KEYS):
+            base = dict(default)
+            sources.append("quality_probes.declared_outcome")
+        for selector, wanted, label in (
+                ("by_prompt_id", prompt_id, "quality_probes.declared_outcome.by_prompt_id"),
+                ("by_block_id", block_id, "quality_probes.declared_outcome.by_block_id"),
+                ("by_fixture", meta.get("fixture"),
+                 "quality_probes.declared_outcome.by_fixture"),
+                ("by_category", category,
+                 "quality_probes.declared_outcome.by_category")):
+            mapping = root.get(selector)
+            if (isinstance(mapping, dict) and wanted is not None
+                    and isinstance(mapping.get(wanted), dict)):
+                base = _merge_outcome_decl(base, mapping[wanted])
+                sources.append(label)
+    prompt_decl = meta.get("outcome")
+    if isinstance(prompt_decl, dict) and prompt_decl:
+        if not base:
+            return dict(prompt_decl), "corpus.prompt.outcome"
+        base = _merge_outcome_decl(base, prompt_decl)
+        sources.append("corpus.prompt.outcome")
+    spec_decl = spec.get("outcome")
+    if isinstance(spec_decl, dict) and spec_decl:
+        if not base:
+            return dict(spec_decl), "trajectory.block_spec.outcome"
+        base = _merge_outcome_decl(base, spec_decl)
+        sources.append("trajectory.block_spec.outcome")
+    if base:
+        return base, " + ".join(dict.fromkeys(sources))
+    return None, None
+
+
+def _extract_json_object(text: str):
+    """Find the first decodable JSON object inside captured model text."""
+    if not isinstance(text, str):
+        return None
+    decoder = json.JSONDecoder()
+    idx = 0
+    while True:
+        idx = text.find("{", idx)
+        if idx < 0:
+            return None
+        try:
+            obj, _end = decoder.raw_decode(text[idx:])
+        except ValueError:
+            idx += 1
+            continue
+        if isinstance(obj, dict):
+            return obj
+
+
+def _verify_declared_outcome(qcfg: dict, declaration: dict | None,
+                             captured_text, verifier_result=None) -> dict:
+    """Check a declared outcome/reference/state on real captured model text.
+
+    Additive P0-1 verifier: never evaluates ``_filler`` and never infers an
+    outcome from the prompt category.  A declared verifier result supplied by a
+    caller/runtime is accepted only as an explicit record with provenance.
+    """
+    base = {
+        "declared": bool(declaration),
+        "status": "unknown",
+        "reason": None,
+        "basis": None,
+        "source": None,
+        "declaration_source": None,
+        "expected_terms": [],
+        "matched_terms": [],
+        "missing_terms": [],
+        "match": None,
+        "state_checked": False,
+        "state_matched": None,
+        "regex_checked": False,
+        "regex_matched": None,
+        "observed_excerpt": None,
+    }
+    if isinstance(verifier_result, dict) and verifier_result:
+        source = verifier_result.get("source") or verifier_result.get("verifier_id")
+        source = (source.strip() if isinstance(source, str) and source.strip()
+                  else "declared_outcome")
+        passed = verifier_result.get("passed")
+        if passed is None:
+            passed = verifier_result.get("verified")
+        if passed is None:
+            status_text = str(verifier_result.get("status", "")).strip().lower()
+            passed = (True if status_text == "passed"
+                      else (False if status_text == "failed" else None))
+        base.update(source=source, basis="declared_verifier_result",
+                    declaration_source="declared_verifier_result")
+        if passed is True:
+            base.update(status="passed", reason=None)
+        elif passed is False:
+            base.update(status="failed",
+                        reason=str(verifier_result.get("reason")
+                                   or "declared verifier result failed"))
+        else:
+            detail = verifier_result.get("reason")
+            reason = "declared verifier result missing pass/fail"
+            if isinstance(detail, str) and detail.strip():
+                reason += f": {detail}"
+            base.update(status="unknown", reason=reason)
+        return base
+    if not isinstance(declaration, dict) or not declaration:
+        base["reason"] = "no declared outcome for task"
+        return base
+    capture = captured_text if isinstance(captured_text, str) and captured_text.strip() else None
+    if capture is None:
+        base["reason"] = "no captured model text for declared outcome verification"
+        return base
+    terms_raw = None
+    for key in ("expected_terms", "expected", "reference", "reference_outcome",
+                "target"):
+        if declaration.get(key) is not None:
+            terms_raw = declaration.get(key)
+            break
+    terms = []
+    if isinstance(terms_raw, str):
+        terms = [terms_raw] if terms_raw.strip() else []
+    elif isinstance(terms_raw, (list, tuple)):
+        terms = [str(t) for t in terms_raw if isinstance(t, (str, int, float))
+                 and str(t).strip()]
+    elif isinstance(terms_raw, dict) and isinstance(terms_raw.get("terms"), list):
+        terms = [str(t) for t in terms_raw["terms"] if str(t).strip()]
+    match_mode = str(declaration.get("match") or declaration.get("match_mode")
+                     or "normalized_contains").strip().lower()
+    state_decl = declaration.get("expected_state")
+    if state_decl is None:
+        state_decl = declaration.get("state")
+    if state_decl is not None and not isinstance(state_decl, dict):
+        base.update(reason="declared outcome state must be an object")
+        return base
+    regex_decl = declaration.get("regex")
+    regexes = []
+    if isinstance(regex_decl, str) and regex_decl:
+        regexes = [regex_decl]
+    elif isinstance(regex_decl, (list, tuple)):
+        regexes = [str(r) for r in regex_decl if isinstance(r, str) and r]
+    if not terms and not state_decl and not regexes:
+        base["reason"] = "declared outcome has no expected terms/state/regex"
+        return base
+    base.update(
+        expected_terms=terms, match=match_mode,
+        source=("declared_outcome" if not declaration.get("verifier_id")
+                else str(declaration.get("verifier_id"))),
+        basis="captured_model_text")
+    norm_capture = _norm_text(capture)
+    checked = False
+    failed_any = False
+    failure_reasons = []
+    if terms:
+        checked = True
+        if match_mode in ("exact", "normalized_exact"):
+            norm_terms = [_norm_text(t) for t in terms]
+            passed = bool(norm_terms) and norm_capture in norm_terms
+            matched = [t for t, nt in zip(terms, norm_terms) if nt == norm_capture]
+            missing = [t for t in terms if t not in matched]
+        else:
+            matched = []
+            missing = []
+            for term in terms:
+                nt = _norm_text(term)
+                hit = bool(nt and nt in norm_capture)
+                if hit:
+                    matched.append(term)
+                else:
+                    missing.append(term)
+            if match_mode in ("any", "any_term", "any_of"):
+                passed = bool(matched)
+            else:
+                passed = not missing
+        base["matched_terms"] = matched
+        base["missing_terms"] = missing
+        if not passed:
+            failed_any = True
+            failure_reasons.append("declared outcome terms not found in captured text")
+    if state_decl:
+        checked = True
+        base["state_checked"] = True
+        observed_state = _extract_json_object(capture)
+        if observed_state is None:
+            base["state_matched"] = False
+            failed_any = True
+            failure_reasons.append("declared state check: no JSON object in captured text")
+        else:
+            mismatch = []
+            for key, expected in state_decl.items():
+                if key not in observed_state or observed_state.get(key) != expected:
+                    mismatch.append(str(key))
+            base["state_matched"] = not mismatch
+            if mismatch:
+                failed_any = True
+                failure_reasons.append(
+                    "declared state mismatch: " + ", ".join(mismatch))
+    if regexes:
+        checked = True
+        base["regex_checked"] = True
+        try:
+            flags = 0 if declaration.get("case_sensitive") is True else re.IGNORECASE
+            matched_re = [r for r in regexes if re.search(r, capture, flags)]
+            base["regex_matched"] = len(matched_re) == len(regexes)
+        except re.error as exc:
+            base.update(status="unknown",
+                        reason=f"declared outcome regex invalid: {exc}")
+            return base
+        if not base["regex_matched"]:
+            failed_any = True
+            failure_reasons.append("declared outcome regex not matched")
+    excerpt = capture[:240] if len(capture) > 240 else capture
+    base["observed_excerpt"] = " ".join(excerpt.split())
+    if not checked:
+        base["reason"] = "declared outcome produced no checks"
+        return base
+    if failed_any:
+        base.update(status="failed", reason="; ".join(failure_reasons))
+    else:
+        base.update(status="passed", reason=None)
+    return base
+
+
 def _verify_probe_facts(qcfg: dict, facts: list[dict], captured_text) -> dict:
     """Evaluate injected facts strictly against real captured model text."""
     verifier = qcfg.get("verifier", "captured_model_text")
@@ -505,14 +839,59 @@ def _verify_probe_facts(qcfg: dict, facts: list[dict], captured_text) -> dict:
 def _quality_measurement_fields(qcfg: dict, retained: dict | None, *,
                                 status: str, cancelled: bool = False,
                                 refused: bool = False,
-                                truncated: bool = False) -> dict:
-    """Tri-state quality_verified/useful_turn fields per contract §1.2–§1.3."""
+                                truncated: bool = False,
+                                outcome: dict | None = None,
+                                declared_task_key: str | None = None) -> dict:
+    """Tri-state quality_verified/useful_turn fields per contract §1.2–§1.3.
+
+    Additive P0-1: when the verifier is ``declared_outcome``/``outcome_verifier``
+    the verified state comes from the outcome check on real captured model text
+    (or an explicit declared verifier result); ``retained_facts`` stays a
+    separate fact-probe diagnostic and never gates the outcome result.
+    """
+    if _is_outcome_verifier(qcfg):
+        outcome = outcome if isinstance(outcome, dict) else None
+        reasons = []
+        status_out = outcome.get("status") if outcome else None
+        if outcome is None:
+            reasons.append("declared outcome not evaluated")
+        elif status_out == "passed":
+            pass
+        elif status_out == "failed":
+            reasons.append(outcome.get("reason") or "declared outcome failed")
+        else:
+            reasons.append(outcome.get("reason") or "declared outcome unknown")
+        if status != "ok":
+            reasons.append(f"turn status {status}")
+        if cancelled or refused or truncated:
+            reasons.append("cancelled/refused/truncated turn")
+        verified = (not reasons and status_out == "passed" and status == "ok"
+                    and not (cancelled or refused or truncated))
+        source = None
+        if verified:
+            source = (outcome.get("source") if outcome and outcome.get("source")
+                      else "declared_outcome")
+        qv = True if verified else (
+            False if (status_out == "failed" or status == "error" or refused
+                      or truncated or cancelled) else None)
+        return {
+            "quality_verified": qv,
+            "quality_verified_source": source,
+            "quality_reason": None if verified else "; ".join(dict.fromkeys(reasons)),
+            "retained_facts": retained,
+            "outcome_check": outcome,
+            "declared_task_key": declared_task_key,
+            "useful_turn": bool(verified and status == "ok" and not (
+                cancelled or refused or truncated)),
+        }
     if retained is None:
         return {
             "quality_verified": None,
             "quality_verified_source": None,
             "quality_reason": "no quality probe declared for turn",
             "retained_facts": None,
+            "outcome_check": None,
+            "declared_task_key": declared_task_key,
             "useful_turn": False,
         }
     source = "captured_model_text" if qcfg.get("verifier") == "captured_model_text" else None
@@ -539,14 +918,17 @@ def _quality_measurement_fields(qcfg: dict, retained: dict | None, *,
         "quality_verified_source": source if verified else None,
         "quality_reason": reason,
         "retained_facts": retained,
+        "outcome_check": None,
+        "declared_task_key": declared_task_key,
         "useful_turn": bool(verified and status == "ok" and not (
             cancelled or refused or truncated)),
     }
 
 
-def _declared_prompt(corpus: dict, spec: dict, *, block_no: int, turn_in_block: int,
-                     seed: int, agent_id: str) -> str:
-    """Declared workload prompt from corpus/fixture (or category task fallback)."""
+def _declared_prompt_with_meta(corpus: dict, spec: dict, *, block_no: int,
+                               turn_in_block: int, seed: int,
+                               agent_id: str) -> tuple[str, dict]:
+    """Declared workload prompt plus prompt metadata (never filler text)."""
     cat = spec["category"]
     prompts = corpus.get(cat) or []
     fixture = spec.get("fixture")
@@ -561,11 +943,23 @@ def _declared_prompt(corpus: dict, spec: dict, *, block_no: int, turn_in_block: 
     if chosen is None and prompts:
         chosen = prompts[(block_no - 1 + turn_in_block - 1) % len(prompts)]
     if chosen is not None:
-        return "\n".join(str(m.get("content", "")) for m in chosen.messages
+        text = "\n".join(str(m.get("content", "")) for m in chosen.messages
                          if m.get("role") != "system")
+        meta = {"prompt_id": chosen.id, "category": cat,
+                "fixture": fixture, "outcome": getattr(chosen, "outcome", None)}
+        return text, meta
     # Legacy/minimal profile without declared corpus_dir: the declared category
     # task is the prompt; _filler is only transport padding appended after it.
-    return growing.CATEGORY_TASKS[cat]
+    return growing.CATEGORY_TASKS[cat], {
+        "prompt_id": None, "category": cat, "fixture": fixture, "outcome": None}
+
+
+def _declared_prompt(corpus: dict, spec: dict, *, block_no: int, turn_in_block: int,
+                     seed: int, agent_id: str) -> str:
+    """Declared workload prompt from corpus/fixture (or category task fallback)."""
+    return _declared_prompt_with_meta(
+        corpus, spec, block_no=block_no, turn_in_block=turn_in_block,
+        seed=seed, agent_id=agent_id)[0]
 
 
 class _Recorder:
@@ -1009,9 +1403,14 @@ def _demand_telemetry_fields(raw, *, status: str, reason: str | None) -> dict:
     if not isinstance(dem_reason, str) or not dem_reason.strip():
         dem_reason = None
     counts = {}
-    for key in ("expert_demand_n_known", "expert_demand_n_unknown",
-                "expert_demand_n_eligible"):
-        counts[key] = growing._valid_int(raw.get(key))
+    if status not in ("ok", "anomaly"):
+        counts = {"expert_demand_n_known": 0,
+                  "expert_demand_n_unknown": 0,
+                  "expert_demand_n_eligible": 0}
+    else:
+        for key in ("expert_demand_n_known", "expert_demand_n_unknown",
+                    "expert_demand_n_eligible"):
+            counts[key] = growing._valid_int(raw.get(key))
     rate = _num(raw.get("expert_demand_hit_rate"))
     if rate is None:
         rate = _num(raw.get("demand_hit_rate"))
@@ -1033,15 +1432,421 @@ def _demand_telemetry_fields(raw, *, status: str, reason: str | None) -> dict:
     }
 
 
+def _prefix_cache_telemetry_fields(raw, *, status: str,
+                                   reason: str | None) -> dict:
+    """Propagate server prefix-cache counters/rate; null + reason when absent."""
+    raw = raw if isinstance(raw, dict) else {}
+    queries = _num(raw.get("prefix_cache_queries_total"))
+    if queries is None:
+        queries = _num(raw.get("prefix_cache_queries"))
+    hits = _num(raw.get("prefix_cache_hits_total"))
+    if hits is None:
+        hits = _num(raw.get("prefix_cache_hits"))
+    rate = _num(raw.get("prefix_cache_hit_rate"))
+    basis = raw.get("prefix_cache_hit_rate_basis")
+    if not isinstance(basis, str) or not basis.strip():
+        basis = None
+    raw_reason = raw.get("prefix_cache_hit_rate_reason")
+    if not isinstance(raw_reason, str) or not raw_reason.strip():
+        raw_reason = None
+    out_reason = None
+    if status not in ("ok", "anomaly"):
+        queries = hits = rate = None
+        basis = None
+        out_reason = (reason or raw_reason
+                      or f"telemetry status {status!r}; prefix-cache telemetry unknown")
+    elif rate is None:
+        if queries is not None and hits is not None and queries > 0:
+            if 0 <= hits <= queries:
+                rate = hits / queries
+                basis = "derived:cumulative_hits_over_queries"
+            else:
+                out_reason = ("prefix-cache hits exceed queries (anomaly not clamped)"
+                              if hits > queries else "negative prefix-cache counter")
+        else:
+            out_reason = raw_reason or "prefix_cache counters/rate not supplied"
+    if rate is not None:
+        out_reason = raw_reason
+    return {
+        "prefix_cache_queries_total": queries,
+        "prefix_cache_hits_total": hits,
+        "prefix_cache_hit_rate": rate,
+        "prefix_cache_hit_rate_basis": basis if rate is not None else None,
+        "prefix_cache_hit_rate_reason": out_reason,
+    }
+
+
+def _prefix_cache_fields(tele: dict | None) -> dict:
+    """Extract a pre/post prefix-cache view from one telemetry sample."""
+    tele = tele if isinstance(tele, dict) else {}
+    rate = _num(tele.get("prefix_cache_hit_rate"))
+    queries = _num(tele.get("prefix_cache_queries_total"))
+    hits = _num(tele.get("prefix_cache_hits_total"))
+    basis = tele.get("prefix_cache_hit_rate_basis")
+    reason = tele.get("prefix_cache_hit_rate_reason")
+    if rate is None and queries is not None and hits is not None and queries > 0:
+        if 0 <= hits <= queries:
+            rate = hits / queries
+            basis = basis or "derived:cumulative_hits_over_queries"
+            reason = None
+        else:
+            reason = "prefix-cache counters invalid (hits>queries or negative)"
+    if rate is None and not reason:
+        reason = "prefix_cache counters/rate not supplied"
+    return {
+        "hit_rate": rate,
+        "queries_total": queries,
+        "hits_total": hits,
+        "basis": basis,
+        "reason": reason if rate is None else None,
+        "source": tele.get("source"),
+        "t_ns": tele.get("t_ns"),
+        "clock_id": tele.get("clock_id"),
+    }
+
+
+def _prefix_fields_null(reason: str) -> dict:
+    return {
+        "prefix_cache_hit_rate_pre": None,
+        "prefix_cache_hit_rate_pre_reason": reason,
+        "prefix_cache_hit_rate_post": None,
+        "prefix_cache_hit_rate_post_reason": reason,
+        "prefix_cache_hit_rate_drop": None,
+        "prefix_cache_hit_rate_drop_reason": reason,
+        "prefix_cache_hit_rate_basis": None,
+        "prefix_cache_hit_rate_drop_basis": None,
+        "prefix_cache_counter_delta": None,
+        "prefix_cache_counter_delta_reason": reason,
+        "prefix_cache_counters_pre": None,
+        "prefix_cache_counters_post": None,
+        "prefix_cache_pre_source": None,
+        "prefix_cache_post_source": None,
+        "prefix_cache_pre_basis": None,
+        "prefix_cache_post_basis": None,
+    }
+
+
+def _prefix_counter_delta(pre: dict, post: dict) -> tuple[dict | None, float | None,
+                                                          str | None]:
+    """Hit rate from the counter delta between two samples (not lifetime ratio)."""
+    pre_q = _num(pre.get("queries_total"))
+    pre_h = _num(pre.get("hits_total"))
+    post_q = _num(post.get("queries_total"))
+    post_h = _num(post.get("hits_total"))
+    if pre_q is None or pre_h is None or post_q is None or post_h is None:
+        return None, None, "prefix-cache counters unavailable for counter_delta"
+    dq = post_q - pre_q
+    dh = post_h - pre_h
+    if dq < 0 or dh < 0:
+        return ({"queries_delta": dq, "hits_delta": dh, "hit_rate": None,
+                 "window": "pre_to_post", "reason": "counter reset/wrap (delta<0)"},
+                None, "prefix-cache counter reset/wrap (delta<0)")
+    if dq == 0:
+        return ({"queries_delta": dq, "hits_delta": dh, "hit_rate": None,
+                 "window": "pre_to_post", "reason": "zero query delta"},
+                None, "zero prefix-cache query delta between pre and post samples")
+    if dh > dq:
+        return ({"queries_delta": dq, "hits_delta": dh, "hit_rate": None,
+                 "window": "pre_to_post",
+                 "reason": "hits delta exceeds queries delta"},
+                None, "invalid prefix-cache counter delta (hits>queries)")
+    rate = dh / dq
+    return ({"queries_delta": dq, "hits_delta": dh, "hit_rate": rate,
+             "window": ("pre-compaction sample to first post-compaction turn "
+                        "sample (spans compaction request only; excludes the "
+                        "post-compaction turn request)"),
+             "basis": "counter_delta"},
+            rate, None)
+
+
+def _prefix_interval_rate(sample: dict, *, previous: dict | None = None) -> tuple[float | None,
+                                                                                  str | None,
+                                                                                  str | None]:
+    """Rate from a sample: reported gauge, or counter delta from previous sample."""
+    rate = _num(sample.get("hit_rate"))
+    basis = sample.get("basis")
+    derived_cum = (isinstance(basis, str)
+                   and basis.startswith("derived:cumulative"))
+    if rate is not None and not derived_cum:
+        return rate, (basis or "reported_rate"), None
+    if isinstance(previous, dict):
+        _delta, delta_rate, delta_reason = _prefix_counter_delta(previous, sample)
+        if delta_rate is not None:
+            return delta_rate, "counter_delta_pre", None
+        if derived_cum and rate is not None:
+            return None, None, delta_reason
+    if rate is not None and derived_cum:
+        return None, None, ("cumulative counter ratio is not a pre/post interval "
+                            "rate; counter delta baseline unavailable")
+    return None, None, (sample.get("reason")
+                        or "prefix-cache rate not supplied")
+
+
+def _finalize_compaction_prefix(entry: dict, *,
+                                post_prefix: dict | None = None,
+                                post_reason: str | None = None) -> None:
+    """Finalize additive pre/post/drop prefix-cache fields on a compaction.
+
+    Disruption uses the counter delta between the pre-compaction sample and
+    the first post-compaction turn sample (basis ``counter_delta``), or an
+    explicitly reported gauge rate delta.  Cumulative lifetime ratios are
+    never presented as pre/post disruption.
+    """
+    pre = entry.pop("_prefix_cache_pre", None)
+    pre = pre if isinstance(pre, dict) else {}
+    post = entry.pop("_prefix_cache_post", None)
+    entry.pop("_prefix_cache_post_window", None)
+    if not isinstance(post, dict):
+        post = post_prefix if isinstance(post_prefix, dict) else {}
+    previous = pre.get("previous_sample")
+    previous = previous if isinstance(previous, dict) else None
+    pre_rate, pre_basis, pre_reason = _prefix_interval_rate(
+        pre, previous=previous)
+    if pre.get("hit_rate") is None and not pre.get("reason") and not pre:
+        pre_reason = "no pre-compaction telemetry sample"
+    delta_obj, delta_rate, delta_reason = _prefix_counter_delta(pre, post)
+    pre_has_counters = (_num(pre.get("queries_total")) is not None
+                        and _num(pre.get("hits_total")) is not None)
+    post_has_counters = (_num(post.get("queries_total")) is not None
+                         and _num(post.get("hits_total")) is not None)
+    post_rate = None
+    post_basis = None
+    post_reason_eff = None
+    if pre_has_counters and post_has_counters:
+        # Both samples have counters: require a valid monotonic counter delta;
+        # cumulative lifetime ratios are never used as disruption.
+        if delta_rate is not None:
+            post_rate, post_basis, post_reason_eff = (
+                delta_rate, "counter_delta", None)
+        else:
+            post_rate, post_basis, post_reason_eff = None, None, delta_reason
+    else:
+        post_rate, post_basis, post_reason_eff = _prefix_interval_rate(
+            post, previous=None)
+        if post_rate is not None:
+            post_basis = post_basis or "reported_rate"
+        elif not post_reason_eff:
+            post_reason_eff = post.get("reason") or (
+                post_reason or "no post-compaction telemetry sample")
+    if post_rate is None and not post_reason_eff:
+        post_reason_eff = post_reason or "no post-compaction telemetry sample"
+    drop = None
+    drop_basis = None
+    drop_reason = None
+    if pre_rate is None:
+        drop_reason = "pre interval prefix-cache hit rate missing"
+        if pre_reason and pre_reason not in drop_reason:
+            drop_reason += f" ({pre_reason})"
+    elif post_rate is None:
+        drop_reason = "post interval prefix-cache hit rate missing"
+        if post_reason_eff and post_reason_eff not in drop_reason:
+            drop_reason += f" ({post_reason_eff})"
+    else:
+        drop = pre_rate - post_rate
+        drop_basis = ("counter_delta"
+                      if post_basis == "counter_delta"
+                      else "reported_rate_delta")
+    entry.update({
+        "prefix_cache_hit_rate_pre": pre_rate,
+        "prefix_cache_hit_rate_pre_reason": (None if pre_rate is not None
+                                             else (pre_reason or "no pre-compaction telemetry sample")),
+        "prefix_cache_hit_rate_post": post_rate,
+        "prefix_cache_hit_rate_post_reason": (None if post_rate is not None
+                                              else post_reason_eff),
+        "prefix_cache_hit_rate_drop": drop,
+        "prefix_cache_hit_rate_drop_reason": drop_reason,
+        "prefix_cache_hit_rate_basis": drop_basis,
+        "prefix_cache_hit_rate_drop_basis": drop_basis,
+        "prefix_cache_counter_delta": delta_obj,
+        "prefix_cache_counter_delta_reason": (
+            delta_reason if delta_obj is None or delta_obj.get("hit_rate") is None
+            else None),
+        "prefix_cache_counters_pre": ({
+            "queries_total": pre.get("queries_total"),
+            "hits_total": pre.get("hits_total")}
+            if pre.get("queries_total") is not None
+            or pre.get("hits_total") is not None else None),
+        "prefix_cache_counters_post": ({
+            "queries_total": post.get("queries_total"),
+            "hits_total": post.get("hits_total")}
+            if post.get("queries_total") is not None
+            or post.get("hits_total") is not None else None),
+        "prefix_cache_pre_source": pre.get("source"),
+        "prefix_cache_post_source": post.get("source"),
+        "prefix_cache_pre_basis": pre_basis,
+        "prefix_cache_post_basis": post_basis,
+    })
+
+
+def _interval_union_length(intervals: list[tuple[float, float]]) -> float:
+    cleaned = sorted((float(a), float(b)) for a, b in intervals
+                     if math.isfinite(float(a)) and math.isfinite(float(b))
+                     and float(b) > float(a))
+    total = 0.0
+    cur_a = cur_b = None
+    for a, b in cleaned:
+        if cur_a is None:
+            cur_a, cur_b = a, b
+        elif a <= cur_b:
+            cur_b = max(cur_b, b)
+        else:
+            total += cur_b - cur_a
+            cur_a, cur_b = a, b
+    if cur_a is not None:
+        total += cur_b - cur_a
+    return total
+
+
+def _finalize_run_compactions(sessions: list[dict]) -> None:
+    """Finalize prefix-cache fields and compaction critical-path share.
+
+    Critical-path share uses the union of compaction measurement intervals
+    ``[start_monotonic_ms, end_monotonic_ms]`` over the session measured wall
+    span (max end - min start), never summed overlapping durations.
+    """
+    for session in sessions or []:
+        if not isinstance(session, dict):
+            continue
+        compactions = session.get("compactions") or []
+        measurements = session.get("measurements") or []
+        all_intervals: list[tuple[float, float]] = []
+        comp_intervals: list[tuple[float, float]] = []
+        non_compaction_intervals = 0
+        for m in measurements:
+            if not isinstance(m, dict):
+                continue
+            start = _num(m.get("start_monotonic_ms"))
+            end = _num(m.get("end_monotonic_ms"))
+            if start is None or end is None or end <= start:
+                continue
+            all_intervals.append((start, end))
+            if m.get("kind") == "compaction":
+                comp_intervals.append((start, end))
+            else:
+                non_compaction_intervals += 1
+        span_ms = (max(b for _, b in all_intervals)
+                   - min(a for a, _ in all_intervals)
+                   if all_intervals else None)
+        union_comp_ms = _interval_union_length(comp_intervals)
+        if (span_ms is not None and span_ms > 0 and union_comp_ms > 0
+                and non_compaction_intervals > 0):
+            share = union_comp_ms / span_ms
+            share_reason = None
+        elif not all_intervals:
+            share, share_reason = None, (
+                "measurement start_monotonic_ms/end_monotonic_ms intervals "
+                "not recorded; critical-path share unavailable")
+        elif union_comp_ms <= 0:
+            share, share_reason = None, (
+                "no compaction interval start_monotonic_ms/end_monotonic_ms "
+                "measured")
+        elif non_compaction_intervals == 0:
+            share, share_reason = None, (
+                "only compaction measurement intervals recorded; measured "
+                "span fallback would be circular (needs non-compaction intervals)")
+        else:
+            share, share_reason = None, "session measured span is zero"
+        for entry in compactions:
+            if not isinstance(entry, dict):
+                continue
+            has_pre = "prefix_cache_hit_rate_pre" in entry
+            if not has_pre or "_prefix_cache_pre" in entry or "_prefix_cache_post" in entry:
+                _finalize_compaction_prefix(
+                    entry,
+                    post_reason="no post-compaction turn measured")
+            entry.setdefault("compaction_wall_ms",
+                             _num(entry.get("compaction_wall_ms")))
+            entry["compaction_critical_path_share"] = share
+            entry["compaction_critical_path_share_reason"] = share_reason
+            entry["compaction_critical_path_share_basis"] = (
+                "union(compaction intervals [start_monotonic_ms,"
+                "end_monotonic_ms]) / session measured wall span "
+                "(max end - min start); never sums overlapping durations")
+
+
+_TELEMETRY_ADDITIVE_FIELDS = (
+    "engine", "engine_metric_map", "requests_running", "requests_queued",
+    "requests_swapped", "kv_cache_usage_ratio",
+    "prefix_cache_queries_total", "prefix_cache_hits_total",
+    "prefix_cache_hit_rate", "prefix_cache_hit_rate_basis",
+    "prefix_cache_hit_rate_reason",
+    "kv_block_evictions_total", "kv_block_reuses_total",
+    "kv_block_lifetime_mean_s", "kv_block_idle_mean_s",
+    "kv_block_reuse_gap_mean_s",
+    "gpu_framebuffer_used_bytes", "gpu_framebuffer_free_bytes",
+    "gpu_framebuffer_reserved_bytes", "gpu_power_w",
+    "gpu_energy_mj_total", "gpu_util_pct", "gpu_temp_c",
+)
+_TELEMETRY_DICT_FIELDS = (
+    "field_sources", "metric_types", "field_aggregation", "field_reasons",
+)
+
+
 _observe_telemetry_base = _observe_telemetry
 
 
 def _observe_telemetry(provider, recorder: _Recorder, max_age_s: float = 5.0) -> dict:
-    """Normalize one telemetry sample, attaching explicit refusal signals."""
+    """Normalize one telemetry sample, attaching explicit refusal signals.
+
+    Propagates all additive normalized provider fields verbatim (null when the
+    provider did not emit them; reasons in ``missing``/``field_reasons``).
+    """
     out = _observe_telemetry_base(provider, recorder, max_age_s=max_age_s)
-    out["refusal_signal"] = _refusal_signal(out.get("raw"))
+    raw = out.get("raw") if isinstance(out.get("raw"), dict) else {}
+    stale_or_unavailable = (
+        raw.get("stale") is True or raw.get("available") is False
+        or out.get("status") not in ("ok", "anomaly"))
+    if stale_or_unavailable:
+        # A stale/unavailable sample must never expose fresh-looking additive
+        # values; null them and record the base reason for every field.
+        why = (out.get("reason") or raw.get("reason")
+               or "stale or unavailable telemetry sample")
+        for key in _TELEMETRY_ADDITIVE_FIELDS:
+            out[key] = None
+        for key in _TELEMETRY_DICT_FIELDS:
+            out[key] = {}
+        out["gpu_count"] = None
+        out["missing"] = [
+            {"field": key, "reason": why}
+            for key in _TELEMETRY_ADDITIVE_FIELDS + ("gpu_count",)]
+        out["engine_state"] = None
+        out["replica_marker"] = None
+        out["capacity_trust"] = None
+    else:
+        # Propagate additive normalized provider fields (never invent values).
+        for key in _TELEMETRY_ADDITIVE_FIELDS:
+            out[key] = raw.get(key)
+        for key in _TELEMETRY_DICT_FIELDS:
+            val = raw.get(key)
+            out[key] = dict(val) if isinstance(val, dict) else {}
+        out["gpu_count"] = raw.get("gpu_count")
+        out["missing"] = ([dict(m) for m in raw["missing"]
+                           if isinstance(m, dict)]
+                          if isinstance(raw.get("missing"), list) else [])
+        missing_fields = {str(m.get("field")) for m in out["missing"]
+                          if isinstance(m, dict)}
+        raw_reasons = raw.get("field_reasons") if isinstance(
+            raw.get("field_reasons"), dict) else {}
+        for key in _TELEMETRY_ADDITIVE_FIELDS + ("gpu_count",):
+            if out.get(key) is None and key not in missing_fields:
+                out["missing"].append({
+                    "field": key,
+                    "reason": raw_reasons.get(key)
+                    or "not supplied by telemetry provider"})
+                missing_fields.add(key)
+        out["engine_state"] = raw.get("engine_state")
+        out["replica_marker"] = raw.get("replica_marker")
+        out["capacity_trust"] = raw.get("capacity_trust")
+    out["status"] = out.get("status", raw.get("status"))
+    out["available"] = (raw.get("available")
+                        if isinstance(raw.get("available"), bool)
+                        else out.get("status") in ("ok", "anomaly"))
+    out["validity"] = raw.get("validity", out.get("status"))
+    out["refusal_signal"] = _refusal_signal(raw)
     out.update(_demand_telemetry_fields(
-        out.get("raw"), status=out.get("status"), reason=out.get("reason")))
+        raw, status=out.get("status"), reason=out.get("reason")))
+    out.update(_prefix_cache_telemetry_fields(
+        raw, status=out.get("status"), reason=out.get("reason")))
     return out
 
 
@@ -1106,7 +1911,8 @@ def _valid_measurement(agent_id: str, session_id: str, ordinal: int, *,
                        delta_reason: str | None = None,
                        quality: dict | None = None,
                        excluded_from_aggregates: bool = False,
-                       spec_control_arm: str | None = None) -> dict:
+                       spec_control_arm: str | None = None,
+                       declared_task_key: str | None = None) -> dict:
     timings = _get(result, "timings")
     timings = dict(timings) if isinstance(timings, dict) else None
     cache_n, prompt_n, prefill_rate = growing._timings_evidence(timings)
@@ -1256,6 +2062,7 @@ def _valid_measurement(agent_id: str, session_id: str, ordinal: int, *,
         "peak_active_decode": peak_active,
         "telemetry": telemetry,
         "prompt_id": _get(result, "prompt_id"),
+        "declared_task_key": declared_task_key,
     }
     m["useful_turn"] = bool(quality and quality.get("useful_turn") is True)
     if quality:
@@ -1428,6 +2235,8 @@ async def run_trajectory(endpoint: str, model: str, *,
         "block_specs": cfg["block_specs"],
         "corpus_dir": str(corpus_dir) if corpus_dir else None,
         "corpus_hash": corpus_hash,
+        "corpus_outcome_metadata_errors": list(
+            corpus.get("__outcome_meta_errors__") or []),
         "fixture": cfg.get("fixture"),
         "quality_probes": qcfg,
         "profile_hash": cfg["profile_hash"],
@@ -1440,6 +2249,7 @@ async def run_trajectory(endpoint: str, model: str, *,
         "admission_interval_s": cfg.get("admission_interval_s"),
         "admission_pressure_ratio": cfg.get("admission_pressure_ratio"),
         "rotations": [],
+        "slo": cfg.get("slo"),
         "stop_policy": {
             "max_cycles_per_agent": cfg["max_cycles_per_agent"],
             "max_total_turns": cfg.get("max_total_turns"),
@@ -1849,7 +2659,7 @@ async def run_trajectory(endpoint: str, model: str, *,
                     messages = list(session["_messages"])
                     prefix = f"[{agent_id} c{cycle} b{block_no} {category} t{turn_in_block}] "
                     existing_chars = growing._content_chars(messages)
-                    declared = _declared_prompt(
+                    declared, prompt_meta = _declared_prompt_with_meta(
                         corpus, item, block_no=block_no,
                         turn_in_block=turn_in_block, seed=seed, agent_id=agent_id)
                     probe_turn = bool(
@@ -1885,6 +2695,17 @@ async def run_trajectory(endpoint: str, model: str, *,
                     messages.append({"role": "user", "content": user_text})
                     prompt_id = (f"{agent_id}-{category}-c{cycle}-b{block_no}"
                                  f"-t{turn_no}")
+                    outcome_declaration, outcome_declaration_source = (
+                        _select_outcome_declaration(
+                            qcfg, meta=prompt_meta, spec=item,
+                            category=category, block_id=block_id,
+                            prompt_id=prompt_meta.get("prompt_id")))
+                    # Only a task with an actual outcome declaration gets a
+                    # pass^k key; no synthesized key for every productive turn.
+                    declared_task_key = (
+                        f"{category}|{block_id}|c{cycle}|t{turn_in_block}"
+                        + (f"|f{item.get('fixture')}" if item.get("fixture") else "")
+                        if outcome_declaration is not None else None)
                     capability = _capability(capability_provider, category,
                                              spec_control_arm=spec_control_arm,
                                              spec_control_match=arm_match)
@@ -1906,7 +2727,10 @@ async def run_trajectory(endpoint: str, model: str, *,
                         output_tokens=output_tokens,
                         temperature=temperature, top_p=top_p, top_k=top_k,
                         timeout=timeout, api_key=api_key, extra_body=extra_body,
-                        seed=seed, endpoint=endpoint, model=model)
+                        seed=seed, endpoint=endpoint, model=model,
+                        outcome_declaration=outcome_declaration,
+                        outcome_declaration_source=outcome_declaration_source,
+                        declared_task_key=declared_task_key)
                     if _is_refusal(result) or tele.get("refusal_signal"):
                         if _is_refusal(result) or (not bool(_get(result, "ok"))):
                             _lock_refusal(result, agent_id, session_id, tele)
@@ -1943,6 +2767,7 @@ async def run_trajectory(endpoint: str, model: str, *,
                             post_entry["post_tokens_reason"] = (
                                 "post-compaction prompt count not measured")
                             post_entry["discarded_tokens"] = None
+                        _finalize_compaction_prefix(post_entry)
                         session["_post_tokens_entry"] = None
                     if pt is not None and pt > 0:
                         rendered_chars = growing._content_chars(messages)
@@ -2008,7 +2833,10 @@ async def run_trajectory(endpoint: str, model: str, *,
                              quality_requested: bool = False,
                              probe_facts: list[dict] | None = None,
                              excluded_from_aggregates: bool = False,
-                             spec_control_arm: str | None = None):
+                             spec_control_arm: str | None = None,
+                             outcome_declaration: dict | None = None,
+                             outcome_declaration_source: str | None = None,
+                             declared_task_key: str | None = None):
         agent_id = session["agent_id"]
         session_id = session["session_id"]
         gen = session["_generation"]
@@ -2023,6 +2851,11 @@ async def run_trajectory(endpoint: str, model: str, *,
                       spec_mode=spec_mode, active_decode=recorder.active_decode)
         start_ms = recorder.now_ms()
         tele = _observe_telemetry(telemetry_provider, recorder)
+        # Track the previous telemetry prefix-cache sample per session so a
+        # pre-compaction interval rate can be derived from counter deltas.
+        prev_prefix_sample = session.get("_last_prefix_sample")
+        session["_last_prefix_prev_sample"] = prev_prefix_sample
+        session["_last_prefix_sample"] = _prefix_cache_fields(tele)
         try:
             result = await growing.stream_chat(
                 endpoint, model, messages,
@@ -2067,33 +2900,61 @@ async def run_trajectory(endpoint: str, model: str, *,
         if session.get("_post_tokens_entry") is not None:
             delta_reason = "post-compaction prompt count not measured"
         quality = None
-        if quality_requested and probe_facts is not None:
-            try:
-                retained = _verify_probe_facts(qcfg, probe_facts, _get(result, "text"))
-                truncated = (_get(result, "finish_reason") == "length"
-                             or _get(result, "terminal_status") == "length")
-                quality = _quality_measurement_fields(
-                    qcfg, retained, status=("ok" if _get(result, "ok") else "error"),
-                    cancelled=is_cancelled(), refused=_is_refusal(result),
-                    truncated=truncated)
-            except Exception as exc:  # probe exception is unknown, never auto-true
-                retained = {"probed": len(probe_facts), "passed": 0, "failed": 0,
-                            "unknown": len(probe_facts),
-                            "reason": f"probe verification error: {exc}",
-                            "probes": [{"probe_id": f["probe_id"],
-                                        "fact": f["fact"],
-                                        "position": f.get("position"),
-                                        "status": "unknown",
-                                        "observed_excerpt": None,
-                                        "reason": f"probe verification error: {exc}"}
-                                       for f in probe_facts]}
-                quality = _quality_measurement_fields(
-                    qcfg, retained,
-                    status=("ok" if _get(result, "ok") else "error"),
-                    refused=_is_refusal(result))
+        is_outcome = _is_outcome_verifier(qcfg)
+        outcome_mode = bool(qcfg.get("enabled") and is_outcome
+                            and kind == "productive")
+        if (quality_requested and probe_facts is not None) or outcome_mode:
+            truncated = (_get(result, "finish_reason") == "length"
+                         or _get(result, "terminal_status") == "length")
+            retained = None
+            if probe_facts is not None:
+                try:
+                    retained = _verify_probe_facts(
+                        qcfg, probe_facts, _get(result, "text"))
+                except Exception as exc:  # probe exception is unknown, never auto-true
+                    retained = {"probed": len(probe_facts), "passed": 0, "failed": 0,
+                                "unknown": len(probe_facts),
+                                "reason": f"probe verification error: {exc}",
+                                "probes": [{"probe_id": f["probe_id"],
+                                            "fact": f["fact"],
+                                            "position": f.get("position"),
+                                            "status": "unknown",
+                                            "observed_excerpt": None,
+                                            "reason": f"probe verification error: {exc}"}
+                                           for f in probe_facts]}
+            outcome = None
+            if outcome_mode:
+                declared_verifier_result = None
+                for key in ("verifier_result", "declared_verifier_result",
+                            "outcome_verifier", "declared_verifier"):
+                    cand = _get(result, key)
+                    if isinstance(cand, dict) and cand:
+                        declared_verifier_result = cand
+                        break
+                try:
+                    outcome = _verify_declared_outcome(
+                        qcfg, outcome_declaration, _get(result, "text"),
+                        verifier_result=declared_verifier_result)
+                except Exception as exc:
+                    outcome = {"declared": bool(outcome_declaration),
+                               "status": "unknown",
+                               "reason": f"declared outcome verification error: {exc}",
+                               "basis": None, "source": None,
+                               "declaration_source": outcome_declaration_source}
+                if outcome is not None:
+                    outcome["declaration_source"] = (
+                        outcome.get("declaration_source")
+                        or outcome_declaration_source)
+            quality = _quality_measurement_fields(
+                qcfg, retained,
+                status=("ok" if _get(result, "ok") else "error"),
+                cancelled=is_cancelled(), refused=_is_refusal(result),
+                truncated=truncated, outcome=outcome,
+                declared_task_key=declared_task_key)
         elif quality_requested:
             quality = _quality_measurement_fields(
-                qcfg, None, status=("ok" if _get(result, "ok") else "error"))
+                qcfg, None, status=("ok" if _get(result, "ok") else "error"),
+                declared_task_key=declared_task_key)
         measurement = _valid_measurement(
             agent_id, session_id, session["replicate"], generation=gen,
             cycle=cycle, block=block, turn=turn, category=category,
@@ -2111,7 +2972,17 @@ async def run_trajectory(endpoint: str, model: str, *,
             block_id=block_id, block_turn=block_turn, block_turns=block_turns,
             delta_reason=delta_reason, quality=quality,
             excluded_from_aggregates=excluded_from_aggregates,
-            spec_control_arm=spec_control_arm)
+            spec_control_arm=spec_control_arm,
+            declared_task_key=declared_task_key)
+        # P0-4: first post-compaction turn captures the server prefix-cache
+        # state seen at the start of that turn for pre/post/drop accounting.
+        post_entry = session.get("_post_tokens_entry")
+        if (kind == "productive" and isinstance(post_entry, dict)
+                and "prefix_cache_hit_rate_pre" not in post_entry):
+            post_entry["_prefix_cache_post"] = _prefix_cache_fields(tele)
+            post_entry["_prefix_cache_post_window"] = (
+                "first post-compaction turn sample (spans compaction request "
+                "only; excludes post-compaction turn request)")
         measurement["prompt_id"] = prompt_id
         measurement["category"] = category
         measurement["context_off_target"] = context_off_target
@@ -2167,7 +3038,9 @@ async def run_trajectory(endpoint: str, model: str, *,
                 "summary_input_tokens": None,
                 "summary_output_tokens": None,
                 "status": "skipped", "reason": "cancelled",
-                "prompt_id": prompt_id}
+                "prompt_id": prompt_id,
+                "compaction_wall_ms": None}
+            cancelled_entry.update(_prefix_fields_null("compaction cancelled"))
             session["compactions"].append(cancelled_entry)
             ev = recorder.emit("compaction_skipped", agent_id=agent_id,
                                session_id=session_id, generation=gen_before,
@@ -2202,7 +3075,9 @@ async def run_trajectory(endpoint: str, model: str, *,
                 "summary_input_tokens": growing._valid_int(_get(result, "prompt_tokens")),
                 "summary_output_tokens": growing._valid_int(_get(result, "completion_tokens")),
                 "status": "failed", "reason": reason,
-                "prompt_id": prompt_id}
+                "prompt_id": prompt_id,
+                "compaction_wall_ms": meas.get("wall_ms")}
+            failed_entry.update(_prefix_fields_null("compaction failed"))
             session["compactions"].append(failed_entry)
             ev = recorder.emit("compaction_failed", agent_id=agent_id,
                                session_id=session_id, generation=gen_before,
@@ -2248,6 +3123,11 @@ async def run_trajectory(endpoint: str, model: str, *,
             "status": "succeeded",
             "reason": None,
             "prompt_id": prompt_id,
+            "compaction_wall_ms": meas.get("wall_ms"),
+            "_prefix_cache_pre": {
+                **_prefix_cache_fields(tele),
+                "previous_sample": session.get("_last_prefix_prev_sample"),
+            },
         }
         if retained is not None:
             entry["retained_facts"] = retained
@@ -2361,6 +3241,7 @@ async def run_trajectory(endpoint: str, model: str, *,
         except Exception:
             pass
     doc["system"] = _system_document()
+    _finalize_run_compactions(sessions)
     from . import fairness
     fairness.attach_fairness(doc)
     _honest_useful_rates(doc)
@@ -2422,11 +3303,15 @@ def summarize_trajectory(doc: dict) -> dict:
     if honest_rate is None and honest_reason is None:
         honest_reason = "fairness summary unavailable"
 
+    events, _ = fairness._events_measurements(doc)
+    sessions = doc.get("sessions") or []
+
     def _rollup(ms: list[dict]) -> dict:
         """Group the same normalized measurement list (no summed wall time)."""
         prod = [m for m in ms if m.get("kind") == "productive"]
         comp = [m for m in ms if m.get("kind") == "compaction"]
-        useful = sum(1 for m in prod if m.get("useful_turn") is True)
+        useful = sum(1 for m in prod if fairness.usefulness_of(
+            m, events, sessions, doc)[0] == fairness.VERIFIED)
         prod_tokens = sum(m.get("completion_tokens") or 0 for m in prod)
         comp_tokens = sum(m.get("completion_tokens") or 0 for m in comp)
         return {

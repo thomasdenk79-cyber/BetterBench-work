@@ -35,6 +35,10 @@ VERIFIED = "verified"
 NOT_USEFUL = "not_useful"
 UNKNOWN = "unknown"
 SHARED_ENERGY_REASON = "shared GPU power not attributable to overlapping agents"
+ENERGY_NON_GPU_CAVEAT = (
+    "measured power covers GPU board power only; non-GPU energy (CPU, RAM, "
+    "SSD/NVMe, PSU losses, facility/AC) is not measured, not zero")
+SLO_THRESHOLD_KEYS = ("ttft_ms", "tpot_ms", "e2el_ms")
 
 
 def _num(value: Any) -> float | None:
@@ -78,6 +82,43 @@ def _session_map(sessions: list | None) -> dict[str, dict]:
             if isinstance(val, str) and val:
                 out.setdefault(f"{key}:{val}", sess)
     return out
+
+
+def _quantile(sorted_vals: list[float], q: float) -> float:
+    if not sorted_vals:
+        return 0.0
+    if len(sorted_vals) == 1:
+        return sorted_vals[0]
+    pos = (len(sorted_vals) - 1) * q
+    lo = int(math.floor(pos))
+    hi = int(math.ceil(pos))
+    if lo == hi:
+        return sorted_vals[lo]
+    frac = pos - lo
+    return sorted_vals[lo] * (1.0 - frac) + sorted_vals[hi] * frac
+
+
+def _distribution(values: list[float] | None, *,
+                  reason: str = "no samples") -> dict:
+    """Median/mean/min/max/p90/p99 distribution; null+reason when empty."""
+    vals = [float(v) for v in (values or [])
+            if _num(v) is not None]
+    if not vals:
+        return {"n": 0, "min": None, "p50": None, "median": None,
+                "mean": None, "p90": None, "p99": None, "max": None,
+                "reason": reason}
+    vals.sort()
+    return {
+        "n": len(vals),
+        "min": vals[0],
+        "p50": _quantile(vals, 0.5),
+        "median": _quantile(vals, 0.5),
+        "mean": sum(vals) / len(vals),
+        "p90": _quantile(vals, 0.9),
+        "p99": _quantile(vals, 0.99),
+        "max": vals[-1],
+        "reason": None,
+    }
 
 
 def _quality_source(m: dict) -> str | None:
@@ -494,23 +535,32 @@ def _wall_s(doc: dict, events: list[dict]) -> float | None:
     return None
 
 
-def _energy_summary(doc: dict, series: dict | None, n_useful: int) -> dict:
+def _energy_summary(doc: dict, series: dict | None, n_useful: int, *,
+                    output_tokens: int | None = None,
+                    measurements: list[dict] | None = None, wall_s: float | None = None) -> dict:
     out = {
         "energy_per_useful_task_j": None,
+        "energy_per_output_token_j": None,
+        "energy_per_output_token_j_reason": "energy unavailable",
         "energy_j": None,
         "energy_coverage_fraction": None,
         "energy_basis": None,
         "energy_reason": None,
         "energy_gpus_missing": [],
+        "energy_boundary": "gpu_board",
+        "non_gpu_energy": "not_measured",
+        "energy_non_gpu_caveat": ENERGY_NON_GPU_CAVEAT,
     }
     if not isinstance(series, dict) or not series.get("available"):
         out["energy_reason"] = (
             series.get("reason") if isinstance(series, dict) else
             "no power series supplied (all_gpus_covered=false)")
+        out["energy_per_output_token_j_reason"] = out["energy_reason"]
         return out
     start, end = _full_run_window(doc, series)
     if start is None or end is None:
         out["energy_reason"] = "full-run epoch window unavailable (power t0/duration missing)"
+        out["energy_per_output_token_j_reason"] = out["energy_reason"]
         return out
     win = power.energy_windows(series, {"full_run": {
         "start": start, "end": end,
@@ -526,20 +576,31 @@ def _energy_summary(doc: dict, series: dict | None, n_useful: int) -> dict:
     out["energy_gpus_missing"] = list(win.get("gpus_missing") or [])
     if energy_j is None:
         out["energy_reason"] = win.get("reason") or "no power energy in window"
+        out["energy_per_output_token_j_reason"] = out["energy_reason"]
         return out
     if win.get("all_gpus_covered") is not True:
         out["energy_reason"] = ("gpus_missing: "
                                 + ", ".join(out["energy_gpus_missing"] or ["unknown"]))
+        out["energy_per_output_token_j_reason"] = out["energy_reason"]
         return out
     if coverage is None or coverage < 0.999999:
         out["energy_reason"] = (f"power coverage incomplete "
                                 f"(coverage_fraction={coverage})")
+        out["energy_per_output_token_j_reason"] = out["energy_reason"]
         return out
+    out["energy_basis"] = "measured_wall_gpu"
+    # Output-token denominator is independent of quality usefulness and uses
+    # only matched productive status=ok completion tokens.
+    if output_tokens is None or output_tokens <= 0:
+        out["energy_per_output_token_j_reason"] = (
+            "no productive completion tokens measured (matched output-token denominator)")
+    else:
+        out["energy_per_output_token_j"] = energy_j / output_tokens
+        out["energy_per_output_token_j_reason"] = None
     if n_useful <= 0:
         out["energy_reason"] = "no useful completions (N_useful=0)"
         return out
     out["energy_per_useful_task_j"] = energy_j / n_useful
-    out["energy_basis"] = "measured_wall_gpu"
     return out
 
 
@@ -676,6 +737,405 @@ def _itl_summary(measurements: list[dict]) -> dict:
             "n_gaps": n_gaps, "n_turns": n_turns, "basis": basis}
 
 
+def _declared_task_key(m: dict) -> str | None:
+    key = m.get("declared_task_key")
+    if isinstance(key, str) and key.strip():
+        return key.strip()
+    if m.get("block_turn") is not None and m.get("block_id") is not None:
+        key = (f"{m.get('category')}|{m.get('block_id')}|c{m.get('cycle')}"
+               f"|t{m.get('block_turn')}")
+        if m.get("fixture"):
+            key += f"|f{m.get('fixture')}"
+        return key
+    return None
+
+
+def pass_k_summary(measurements: list[dict]) -> dict:
+    """pass^k consistency over repeated identical declared turns/sessions.
+
+    k is the repetition count of one declared task key across sessions/agents.
+    A repetition succeeds only when ``quality_verified is True``.  Headline
+    ``pass_pow_k`` is null + reason when ANY group is unknown (missing/null
+    quality); ``pass_pow_k_known_only`` exposes the known-only denominator
+    explicitly without overstating coverage.  Only measurements carrying an
+    explicit ``declared_task_key`` participate (no synthesized keys).
+    """
+    groups: dict[str, list[dict]] = {}
+    for m in measurements or []:
+        if not isinstance(m, dict):
+            continue
+        if m.get("kind") != "productive" or m.get("excluded_from_aggregates") is True:
+            continue
+        key = m.get("declared_task_key")
+        if not isinstance(key, str) or not key.strip():
+            continue
+        groups.setdefault(key.strip(), []).append(m)
+    if not groups:
+        return {"pass_pow_k": None, "pass_pow_k_k": None,
+                "pass_pow_k_reason": "no repeated declared task keys",
+                "pass_pow_k_groups": 0, "pass_pow_k_all_passed": 0,
+                "pass_pow_k_unknown_groups": 0,
+                "pass_pow_k_known_only": None,
+                "pass_pow_k_known_only_groups": 0,
+                "pass_pow_k_known_only_reason": "no repeated declared task keys",
+                "pass_pow_k_by_k": {}}
+    sizes: dict[int, list[list[dict]]] = {}
+    for members in groups.values():
+        if len(members) >= 2:
+            sizes.setdefault(len(members), []).append(members)
+    if not sizes:
+        return {"pass_pow_k": None, "pass_pow_k_k": None,
+                "pass_pow_k_reason": "fewer than 2 repetitions per declared task (k<2)",
+                "pass_pow_k_groups": 0, "pass_pow_k_all_passed": 0,
+                "pass_pow_k_unknown_groups": 0,
+                "pass_pow_k_known_only": None,
+                "pass_pow_k_known_only_groups": 0,
+                "pass_pow_k_known_only_reason": "fewer than 2 repetitions",
+                "pass_pow_k_by_k": {}}
+    by_k: dict[str, dict] = {}
+    best_k = None
+    for k in sorted(sizes):
+        members_groups = sizes[k]
+        evaluable: list[list[bool]] = []
+        unknown_groups = 0
+        for members in members_groups:
+            outs = [m.get("quality_verified") for m in members]
+            if all(isinstance(o, bool) for o in outs):
+                evaluable.append(outs)
+            else:
+                unknown_groups += 1
+        all_passed = sum(1 for outs in evaluable if all(outs))
+        known_only = (all_passed / len(evaluable)) if evaluable else None
+        best_k = k
+        if unknown_groups > 0:
+            value = None
+            reason = (f"{unknown_groups} of {len(members_groups)} groups have "
+                      "unknown/missing quality_verified; headline pass^k null")
+            known_only_reason = (
+                f"known-only denominator {len(evaluable)} of "
+                f"{len(members_groups)} groups; unknown groups excluded")
+        elif evaluable:
+            value = known_only
+            reason = None
+            known_only_reason = None
+        else:
+            value = None
+            reason = ("quality_verified unknown or missing for repeated "
+                      "declared turns")
+            known_only_reason = reason
+        by_k[str(k)] = {
+            "k": k, "value": value, "reason": reason,
+            "groups": len(members_groups),
+            "known_groups": len(evaluable),
+            "all_passed": all_passed,
+            "unknown_groups": unknown_groups,
+            "total_groups_at_k": len(members_groups),
+            "known_only": known_only,
+            "known_only_groups": len(evaluable),
+            "known_only_reason": known_only_reason,
+            "basis": "all k repetitions pass (quality_verified is True)",
+        }
+    chosen = by_k[str(best_k)]
+    return {
+        "pass_pow_k": chosen["value"],
+        "pass_pow_k_k": best_k,
+        "pass_pow_k_reason": chosen["reason"],
+        "pass_pow_k_groups": chosen["groups"],
+        "pass_pow_k_known_groups": chosen["known_groups"],
+        "pass_pow_k_all_passed": chosen["all_passed"],
+        "pass_pow_k_unknown_groups": chosen["unknown_groups"],
+        "pass_pow_k_known_only": chosen["known_only"],
+        "pass_pow_k_known_only_groups": chosen["known_only_groups"],
+        "pass_pow_k_known_only_reason": chosen["known_only_reason"],
+        "pass_pow_k_by_k": by_k,
+        "pass_pow_k_basis": (
+            "fraction of declared task groups where all k identical "
+            "repetitions have quality_verified=True; headline null when any "
+            "group is unknown"),
+    }
+
+
+def _turn_tpot_ms(m: dict) -> tuple[float | None, str | None]:
+    direct = _num(m.get("tpot_ms"))
+    if direct is not None:
+        return direct, "measurements[].tpot_ms"
+    tokens = _num(m.get("completion_tokens"))
+    wall = _num(m.get("wall_ms"))
+    ttft = _num(m.get("ttft_ms"))
+    if (tokens is not None and tokens >= 2 and wall is not None
+            and ttft is not None and wall >= ttft):
+        return (wall - ttft) / (tokens - 1), \
+            "derived:(wall_ms-ttft_ms)/(completion_tokens-1)"
+    return None, "tpot_ms not measurable"
+
+
+def _turn_e2el_ms(m: dict) -> tuple[float | None, str | None]:
+    for key in ("e2el_ms", "e2e_ms", "wall_ms"):
+        val = _num(m.get(key))
+        if val is not None:
+            return val, f"measurements[].{key}"
+    return None, "e2el_ms/wall_ms not measured"
+
+
+def _slo_summary(doc: dict, measurements: list[dict], wall: float | None) -> dict:
+    """Declarative SLO-qualified goodput; fully separate from useful rate."""
+    run = doc.get("run") if isinstance(doc.get("run"), dict) else {}
+    raw_slo = doc.get("slo") if doc.get("slo") is not None else run.get("slo")
+    out = {
+        "slo_declared": False,
+        "slo_thresholds": None,
+        "slo_goodput_per_s": None,
+        "slo_goodput_per_s_reason": None,
+        "slo_attainment_pct": None,
+        "slo_attainment_pct_reason": None,
+        "slo_qualified_turns": 0,
+        "slo_evaluated_turns": 0,
+        "slo_error_turns": 0,
+        "slo_miss_turns": 0,
+        "slo_missing_metric_turns": 0,
+        "slo_by_metric": None,
+        "slo_basis": ("productive turns (not excluded) meeting all declared "
+                      "thresholds / shared wall_s; errors and missing metrics "
+                      "count as misses; independent of quality_verified and "
+                      "useful_completions_per_s"),
+        "slo_reason": None,
+    }
+    thresholds = {}
+    if isinstance(raw_slo, dict):
+        for key in SLO_THRESHOLD_KEYS:
+            val = _num(raw_slo.get(key))
+            if val is not None and val > 0:
+                thresholds[key] = val
+    if not thresholds:
+        out["slo_reason"] = "no SLO thresholds declared (slo.ttft_ms/tpot_ms/e2el_ms)"
+        out["slo_goodput_per_s_reason"] = out["slo_reason"]
+        out["slo_attainment_pct_reason"] = out["slo_reason"]
+        return out
+    out["slo_declared"] = True
+    out["slo_thresholds"] = thresholds
+    productive = [m for m in measurements
+                  if isinstance(m, dict) and m.get("kind") == "productive"
+                  and m.get("excluded_from_aggregates") is not True]
+    total = len(productive)
+    out["slo_evaluated_turns"] = total
+    metric_stats = {
+        k: {"threshold_ms": thresholds[k], "turns_total": total,
+            "evaluated": 0, "met": 0, "missed": 0, "missing": 0,
+            "error": 0}
+        for k in thresholds}
+    qualified = 0
+    error_turns = 0
+    miss_turns = 0
+    missing_metric_turns = 0
+    all_metrics_evaluable = 0
+    for m in productive:
+        values = {
+            "ttft_ms": _num(m.get("ttft_ms")),
+            "tpot_ms": _turn_tpot_ms(m)[0],
+            "e2el_ms": _turn_e2el_ms(m)[0],
+        }
+        if m.get("status") != "ok":
+            # Errors are misses for every metric and are never mixed into the
+            # metric-evaluated/missing buckets.
+            error_turns += 1
+            for key in thresholds:
+                metric_stats[key]["error"] += 1
+            continue
+        all_present = True
+        missing_any = False
+        exceeded = False
+        for key, limit in thresholds.items():
+            val = values.get(key)
+            if val is None:
+                all_present = False
+                missing_any = True
+                metric_stats[key]["missing"] += 1
+                continue
+            metric_stats[key]["evaluated"] += 1
+            if val <= limit:
+                metric_stats[key]["met"] += 1
+            else:
+                exceeded = True
+                metric_stats[key]["missed"] += 1
+        if all_present:
+            all_metrics_evaluable += 1
+        if all_present and not exceeded:
+            qualified += 1
+        elif missing_any:
+            missing_metric_turns += 1
+        else:
+            miss_turns += 1
+    out["slo_qualified_turns"] = qualified
+    out["slo_error_turns"] = error_turns
+    out["slo_miss_turns"] = miss_turns
+    out["slo_missing_metric_turns"] = missing_metric_turns
+    out["slo_by_metric"] = {
+        key: {
+            **stat,
+            "attainment_pct": (100.0 * stat["met"] / total if total > 0 else None),
+            "attainment_pct_evaluated": (
+                100.0 * stat["met"] / stat["evaluated"]
+                if stat["evaluated"] > 0 else None),
+            "attainment_basis": (
+                "met / all productive turns (errors, missing metrics and "
+                "threshold misses count as misses); evaluated=met+missed"),
+            "denominator_check": (
+                stat["evaluated"] + stat["missing"] + stat["error"] == total),
+        }
+        for key, stat in metric_stats.items()}
+    if total == 0:
+        out["slo_reason"] = "no productive turns to evaluate against SLO"
+        out["slo_goodput_per_s_reason"] = out["slo_reason"]
+        out["slo_attainment_pct_reason"] = out["slo_reason"]
+        return out
+    if all_metrics_evaluable == 0 and error_turns == 0:
+        out["slo_reason"] = "no productive turn has all declared SLO metrics measured"
+        out["slo_goodput_per_s_reason"] = out["slo_reason"]
+        out["slo_attainment_pct_reason"] = out["slo_reason"]
+        out["slo_attainment_pct"] = None
+        return out
+    out["slo_attainment_pct"] = 100.0 * qualified / total
+    out["slo_attainment_pct_reason"] = None
+    if wall is None or wall <= 0:
+        out["slo_goodput_per_s"] = None
+        out["slo_goodput_per_s_reason"] = "wall clock duration unavailable"
+    else:
+        out["slo_goodput_per_s"] = qualified / wall
+        out["slo_goodput_per_s_reason"] = None
+    if missing_metric_turns:
+        out["slo_reason"] = (
+            f"{missing_metric_turns} productive turn(s) missing required SLO "
+            "metrics counted as misses")
+    return out
+
+
+def _interval_union_ms(intervals: list[tuple[float, float]]) -> float:
+    cleaned = sorted((float(a), float(b)) for a, b in intervals
+                     if math.isfinite(float(a)) and math.isfinite(float(b))
+                     and float(b) > float(a))
+    total = 0.0
+    cur = None
+    for a, b in cleaned:
+        if cur is None:
+            cur = [a, b]
+        elif a <= cur[1]:
+            cur[1] = max(cur[1], b)
+        else:
+            total += cur[1] - cur[0]
+            cur = [a, b]
+    if cur is not None:
+        total += cur[1] - cur[0]
+    return total
+
+
+def _compaction_transparency(doc: dict, measurements: list[dict]) -> dict:
+    """P0-4 aggregate prefix-cache disruption and compaction critical-path share."""
+    pre_vals: list[float] = []
+    post_vals: list[float] = []
+    drops: list[float] = []
+    drop_bases: set[str] = set()
+    compaction_entries = 0
+    sessions = doc.get("sessions") if isinstance(doc.get("sessions"), list) else []
+    for sess in sessions:
+        if not isinstance(sess, dict):
+            continue
+        for entry in sess.get("compactions") or []:
+            if not isinstance(entry, dict):
+                continue
+            compaction_entries += 1
+            pre = _num(entry.get("prefix_cache_hit_rate_pre"))
+            post = _num(entry.get("prefix_cache_hit_rate_post"))
+            drop = _num(entry.get("prefix_cache_hit_rate_drop"))
+            if pre is not None:
+                pre_vals.append(pre)
+            if post is not None:
+                post_vals.append(post)
+            if drop is not None:
+                drops.append(drop)
+                basis = entry.get("prefix_cache_hit_rate_drop_basis")
+                if isinstance(basis, str) and basis.strip():
+                    drop_bases.add(basis.strip())
+    events, _ms = _events_measurements(doc)
+    wall_s = _wall_s(doc, events)
+    comp_intervals: list[tuple[float, float]] = []
+    all_intervals: list[tuple[float, float]] = []
+    non_compaction_intervals = 0
+    for m in measurements:
+        if not isinstance(m, dict):
+            continue
+        start = _num(m.get("start_monotonic_ms"))
+        end = _num(m.get("end_monotonic_ms"))
+        if start is None or end is None or end <= start:
+            continue
+        all_intervals.append((start, end))
+        if m.get("kind") == "compaction":
+            comp_intervals.append((start, end))
+        else:
+            non_compaction_intervals += 1
+    union_comp_ms = _interval_union_ms(comp_intervals)
+    share_reason = None
+    share_basis = None
+    if not comp_intervals:
+        share = None
+        share_reason = (
+            "compaction start_monotonic_ms/end_monotonic_ms intervals not "
+            "recorded; critical-path share unavailable")
+    elif wall_s is not None and wall_s > 0:
+        share = (union_comp_ms / 1000.0) / wall_s
+        share_basis = (
+            "union(compaction [start_monotonic_ms,end_monotonic_ms]) / "
+            "run wall window (run.duration_s or run_started/run_ended); "
+            "never sums overlapping durations")
+    elif all_intervals:
+        if non_compaction_intervals == 0:
+            share, share_reason = None, (
+                "only compaction measurement intervals recorded; measured "
+                "span fallback would be circular (needs non-compaction intervals)")
+        else:
+            span_ms = (max(b for _, b in all_intervals)
+                       - min(a for a, _ in all_intervals))
+            if span_ms > 0:
+                share = union_comp_ms / span_ms
+                share_basis = (
+                    "union(compaction [start_monotonic_ms,end_monotonic_ms]) / "
+                    "measured measurement span (max end - min start); "
+                    "never sums overlapping durations")
+            else:
+                share, share_reason = None, "measured measurement span is zero"
+    else:
+        share, share_reason = None, "measured wall window unavailable"
+    def _mean(vals: list[float]) -> float | None:
+        return sum(vals) / len(vals) if vals else None
+    pre_mean = _mean(pre_vals)
+    post_mean = _mean(post_vals)
+    drop_mean = _mean(drops)
+    return {
+        "prefix_cache_compactions_total": compaction_entries,
+        "prefix_cache_pre_n": len(pre_vals),
+        "prefix_cache_post_n": len(post_vals),
+        "prefix_cache_hit_rate_pre": pre_mean,
+        "prefix_cache_hit_rate_pre_reason": (
+            None if pre_mean is not None else
+            "no compaction prefix_cache_hit_rate_pre measured"),
+        "prefix_cache_hit_rate_post": post_mean,
+        "prefix_cache_hit_rate_post_reason": (
+            None if post_mean is not None else
+            "no compaction prefix_cache_hit_rate_post measured"),
+        "prefix_cache_hit_rate_drop": drop_mean,
+        "prefix_cache_hit_rate_drop_reason": (
+            None if drop_mean is not None else
+            "no compaction pre/post prefix-cache hit rate pair measured"),
+        "prefix_cache_hit_rate_drop_basis": (
+            ", ".join(sorted(drop_bases)) if drop_mean is not None and drop_bases
+            else ("per-compaction basis not recorded"
+                  if drop_mean is not None else None)),
+        "prefix_cache_hit_rate_drop_max": max(drops) if drops else None,
+        "compaction_critical_path_share": share,
+        "compaction_critical_path_share_reason": share_reason,
+        "compaction_critical_path_share_basis": share_basis,
+    }
+
+
 def fairness_summary(doc: dict, *, power_series: dict | None = None) -> dict:
     """Compute the P0-5 fairness/usefulness/energy block for one run."""
     doc = doc if isinstance(doc, dict) else {}
@@ -757,7 +1217,8 @@ def fairness_summary(doc: dict, *, power_series: dict | None = None) -> dict:
             productive_turns += 1
         elif kind == "compaction":
             compaction_turns += 1
-        if kind == "productive" and m.get("status") == "ok":
+        if (kind == "productive" and m.get("status") == "ok"
+                and m.get("excluded_from_aggregates") is not True):
             ct = _num(m.get("completion_tokens"))
             if ct is not None:
                 prod_ok_tokens += ct
@@ -957,8 +1418,38 @@ def fairness_summary(doc: dict, *, power_series: dict | None = None) -> dict:
         }
 
     series = _parse_power_series(doc, power_series)
-    energy = _energy_summary(doc, series, useful_total)
+    # P1-9: ISL/OSL denominator transparency per stratum (numeric tokens only).
+    isl_all: list[float] = []
+    osl_all: list[float] = []
+    strata_tokens: dict[str, dict[str, list[float]]] = {}
+    for m in measurements:
+        if not isinstance(m, dict) or m.get("kind") != "productive":
+            continue
+        if m.get("excluded_from_aggregates") is True:
+            continue
+        if m.get("status") != "ok":
+            continue
+        pt = _num(m.get("prompt_tokens"))
+        ct = _num(m.get("completion_tokens"))
+        key = stratum_key(m)
+        bucket = strata_tokens.setdefault(key, {"isl": [], "osl": []})
+        if pt is not None and pt >= 0:
+            isl_all.append(pt)
+            bucket["isl"].append(pt)
+        if ct is not None and ct >= 0:
+            osl_all.append(ct)
+            bucket["osl"].append(ct)
+    isl_dist = _distribution(isl_all, reason="no productive prompt_tokens measured")
+    osl_dist = _distribution(osl_all, reason="no productive completion_tokens measured")
+    isl_median = isl_dist.get("median")
+    osl_median = osl_dist.get("median")
+    energy = _energy_summary(
+        doc, series, useful_total, output_tokens=prod_ok_tokens,
+        measurements=measurements, wall_s=wall)
     per_agent_energy = _per_agent_energy(doc, series, agents, active, intervals)
+    pass_k = pass_k_summary(measurements)
+    slo = _slo_summary(doc, measurements, wall)
+    compaction = _compaction_transparency(doc, measurements)
     for aid in agents:
         if aid in per_agent:
             pa = per_agent[aid]
@@ -1001,6 +1492,9 @@ def fairness_summary(doc: dict, *, power_series: dict | None = None) -> dict:
             "window_epoch_s": (list(_full_run_window(doc, series))
                                if isinstance(series, dict) else [None, None]),
             "domain": "unix_epoch_s (power CSV timestamps)",
+            "boundary": energy["energy_boundary"],
+            "non_gpu_energy": energy["non_gpu_energy"],
+            "non_gpu_energy_caveat": energy["energy_non_gpu_caveat"],
         },
         "usefulness": {
             "source": ("measurements[].{kind,status,finish_reason,"
@@ -1066,6 +1560,102 @@ def fairness_summary(doc: dict, *, power_series: dict | None = None) -> dict:
         "energy_basis": energy["energy_basis"],
         "energy_reason": energy["energy_reason"],
         "energy_gpus_missing": energy["energy_gpus_missing"],
+        "energy_boundary": energy["energy_boundary"],
+        "non_gpu_energy": energy["non_gpu_energy"],
+        "energy_non_gpu_caveat": energy["energy_non_gpu_caveat"],
+        "gross_energy_j": energy["energy_j"],
+        "gross_energy_j_reason": (None if energy["energy_j"] is not None
+                                  else energy["energy_reason"]),
+        "energy_per_output_token_j": energy["energy_per_output_token_j"],
+        "energy_per_output_token_j_reason": energy[
+            "energy_per_output_token_j_reason"],
+        "isl_tokens_distribution": isl_dist,
+        "osl_tokens_distribution": osl_dist,
+        "isl_tokens_median": isl_median,
+        "isl_tokens_median_reason": (None if isl_median is not None
+                                     else isl_dist.get("reason")),
+        "osl_tokens_median": osl_median,
+        "osl_tokens_median_reason": (None if osl_median is not None
+                                     else osl_dist.get("reason")),
+        "energy_denominator": {
+            "gross_energy_j": energy["energy_j"],
+            "gross_energy_j_reason": (None if energy["energy_j"] is not None
+                                      else energy["energy_reason"]),
+            "useful_completions_total": useful_total,
+            "productive_completion_tokens": prod_ok_tokens,
+            "productive_prompt_tokens": prod_prefill_tokens,
+            "energy_per_useful_task_j": energy["energy_per_useful_task_j"],
+            "energy_per_output_token_j": energy["energy_per_output_token_j"],
+            "energy_per_output_token_j_reason": energy[
+                "energy_per_output_token_j_reason"],
+            "isl_tokens_distribution": isl_dist,
+            "osl_tokens_distribution": osl_dist,
+            "isl_tokens_median": isl_median,
+            "osl_tokens_median": osl_median,
+            "isl_basis": ("prompt_tokens of productive status=ok turns, "
+                          "excluded_from_aggregates turns excluded"),
+            "osl_basis": ("completion_tokens of productive status=ok turns, "
+                          "excluded_from_aggregates turns excluded"),
+            "by_stratum": {
+                str(key): {
+                    "stratum": key,
+                    "isl_tokens": _distribution(
+                        vals["isl"], reason="no productive prompt_tokens measured"),
+                    "osl_tokens": _distribution(
+                        vals["osl"], reason="no productive completion_tokens measured"),
+                    "isl_tokens_median": _distribution(vals["isl"]).get("median"),
+                    "osl_tokens_median": _distribution(vals["osl"]).get("median"),
+                } for key, vals in sorted(strata_tokens.items())
+            },
+            "energy_boundary": energy["energy_boundary"],
+            "non_gpu_energy": energy["non_gpu_energy"],
+            "non_gpu_energy_caveat": energy["energy_non_gpu_caveat"],
+            "coverage_fraction": energy["energy_coverage_fraction"],
+            "gpus_missing": energy["energy_gpus_missing"],
+            "reason": energy["energy_reason"],
+        },
+        "energy": {
+            "gross_energy_j": energy["energy_j"],
+            "gross_energy_j_reason": (None if energy["energy_j"] is not None
+                                      else energy["energy_reason"]),
+            "energy_j": energy["energy_j"],
+            "energy_per_useful_task_j": energy["energy_per_useful_task_j"],
+            "energy_per_output_token_j": energy["energy_per_output_token_j"],
+            "energy_per_output_token_j_reason": energy[
+                "energy_per_output_token_j_reason"],
+            "energy_coverage_fraction": energy["energy_coverage_fraction"],
+            "energy_basis": energy["energy_basis"],
+            "energy_reason": energy["energy_reason"],
+            "energy_gpus_missing": energy["energy_gpus_missing"],
+            "energy_boundary": energy["energy_boundary"],
+            "non_gpu_energy": energy["non_gpu_energy"],
+            "energy_non_gpu_caveat": energy["energy_non_gpu_caveat"],
+            "isl_tokens_distribution": isl_dist,
+            "osl_tokens_distribution": osl_dist,
+            "isl_tokens_median": isl_median,
+            "osl_tokens_median": osl_median,
+            "useful_completions_total": useful_total,
+            "productive_completion_tokens": prod_ok_tokens,
+            "productive_prompt_tokens": prod_prefill_tokens,
+            "by_stratum": {
+                str(key): {
+                    "stratum": key,
+                    "isl_tokens": _distribution(
+                        vals["isl"], reason="no productive prompt_tokens measured"),
+                    "osl_tokens": _distribution(
+                        vals["osl"], reason="no productive completion_tokens measured"),
+                    "isl_tokens_median": _distribution(vals["isl"]).get("median"),
+                    "osl_tokens_median": _distribution(vals["osl"]).get("median"),
+                } for key, vals in sorted(strata_tokens.items())
+            },
+            "denominator": {
+                "productive_completion_tokens": prod_ok_tokens,
+                "productive_prompt_tokens": prod_prefill_tokens,
+                "useful_completions_total": useful_total,
+                "excluded_from_aggregates": (
+                    "excluded from productive token denominators per contract"),
+            },
+        },
         "matched_strata": matched,
         "missing_strata": missing,
         "scaling_by_concurrency": scaling,
@@ -1074,6 +1664,9 @@ def fairness_summary(doc: dict, *, power_series: dict | None = None) -> dict:
         "provenance": provenance,
         "ttfa_ms": _ttfa_summary(measurements),
         "itl_ms": _itl_summary(measurements),
+        **pass_k,
+        **slo,
+        **compaction,
     }
 
 
