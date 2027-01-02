@@ -159,7 +159,7 @@ def test_answers_are_replayed_byte_exactly_via_capture_text(server, monkeypatch)
 def test_category_templates_are_versioned_and_hashed_in_document(server):
     doc = _run(server)
     desc = category_templates_descriptor()
-    assert desc["version"] >= 1
+    assert desc["version"] == 2
     assert set(CATEGORY_TASKS) == {"prose", "conv", "struct", "code", "raw"}
     canonical = json.dumps(CATEGORY_TASKS, sort_keys=True,
                            separators=(",", ":")).encode()

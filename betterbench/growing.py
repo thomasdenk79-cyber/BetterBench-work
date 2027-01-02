@@ -61,7 +61,7 @@ from .smart_schema import (
 )
 
 GROWING_SOURCE_VERSION = 1
-CATEGORY_TEMPLATE_VERSION = 1
+CATEGORY_TEMPLATE_VERSION = 2  # v2: added code category template
 INCREMENTAL_COLUMN = "incremental_prefill_tps"
 COLD_COLUMN = "prefill_tps"
 S1_PREFIX_ANOMALY_STATUS = "anomaly_s1_prefix_reuse"
