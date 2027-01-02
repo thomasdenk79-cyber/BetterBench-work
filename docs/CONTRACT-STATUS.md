@@ -194,11 +194,31 @@ Owner approved the only contract-semantics item (P0-1 outcome/state verifier) on
 - `git diff --check` clean; `uv.lock` remains untracked/preserved.
 - All local commits; **no push** per owner rule.
 
+### Live power-aligned run (2027-01-02)
+
+- Coordinated Ada GPU1 window (isolated `qwen4-ada-bench` port `18088`,
+  GPU0/Hy4.1 untouched): hardened 1-Hz sidecar with GPU1 filter gave 80
+  samples, 1 UUID, `gaps=0`, `failed_queries=0`; `power-attach --csv` on the
+  C1 run gave **`energy_j=3553.75 J`, coverage `1.0`,
+  `energy_per_output_token_j=1.388 J/tok`**; no verified useful outcomes ->
+  `energy_per_useful_task_j=null` with reason. Evidence:
+  `docs/evidence/power-window-20270102/` (commit `c375c7d`), static offline
+  HTML check passed (0 external resources, 1 GIF/1 control, 4 `<details>`).
+- Free-route ABBA smoke (2 cycles, gateway vs direct Siemens) was
+  **inconclusive** (wide CI) and is transport evidence only
+  (`docs/evidence/free-route-abba-20270102/`). Siemens direct tier check: only
+  `deepseek-v4.1-flash` was usable; other probed models returned HTTP 402
+  `gold_only` (`docs/evidence/local-models-20270101/`).
+
 ### Remaining limits (not proven live)
 
-- No post-hardening power-aligned live run with `power-attach` and no matched
-  A/B/ABBA arm; no 50k/200k canonical lengths; no human/vision PNG sign-off.
+- No matched A/B/ABBA arm on a real engine yet (runbook prepared:
+  `docs/evidence/abba-window-20270102/RUNBOOK.md`; waiting for a coordinated
+  comparable two-slot window); no 50k/200k canonical lengths; no human/vision
+  PNG sign-off.
 - Live server telemetry series for non-Basalt engines (vLLM/SGLang/DCGM) are
   mapping-tested only, not verified against a live exporter in this pass.
+- NVML cumulative energy counter path is feasibility-checked only (README
+  addendum in `docs/evidence/SOTA-RESEARCH-20270101.md`), not implemented.
 - Free-route smoke numbers are route-as-observed, not fixed-backend or
   publishable numbers.

@@ -1,6 +1,6 @@
 # Power-aligned live run — RTX 3500 Ada GPU1, 2027-01-02
 
-**Status: executed successfully in the coordinated window** (ADa GPU1 freed by
+**Status: executed successfully in the coordinated window** (Ada GPU1 freed by
 the Hy41-Perf orchestrator; GPU0 / Hy4.1 production on `8080` was not touched;
 `qwen4-ada` systemd stayed off). The run used the hardened 1-Hz sidecar,
 `power-attach`, CSV sidecars and the SOTA evaluator on a real engine.
