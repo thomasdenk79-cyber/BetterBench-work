@@ -552,9 +552,13 @@ Research mapping and sources: `docs/evidence/SOTA-RESEARCH-20270101.md`.
   attaches `power_counter = {series, energy, crosscheck_vs_trapezoid}` and records
   `counter_log_path` in provenance. `energy` windows carry `method="counter_delta"`,
   `basis` (NVML mJ delta with linear boundary interpolation), per-GPU delta/coverage,
-  `coverage_fraction` (clipped to sample span; no extrapolation), and `reason`.
-- Reset/wrap (counter decrease in window) -> `energy_j=null` with reason
-  `counter reset/wrap in window`; partial/missing GPU -> `null` with `gpus_missing`.
-  Duplicate `(uuid,timestamp)` rows keep the first and are counted.
+  `coverage_fraction` (clipped to sample span; no extrapolation; worst-GPU rule: a
+  missing/reset GPU contributes `0.0` coverage), and `reason`.
+- Reset/wrap (counter decrease strictly overlapping the window) -> `energy_j=null`
+  with reason `counter reset/wrap in window`; a reset ending exactly at `start` or
+  starting exactly at `end` does not poison the window. Partial/missing GPU ->
+  `null` with `gpus_missing`. Duplicate `(uuid,timestamp)` rows keep the first and
+  are counted.
 - `crosscheck_vs_trapezoid` reports `comparable`, `absolute_diff_j`,
-  `relative_diff_pct` or `reason`; it never overwrites either energy value.
+  `relative_diff_pct` or `reason`; comparable only when both windows have full
+  coverage and equal duration, and it never overwrites either energy value.

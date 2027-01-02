@@ -291,13 +291,16 @@ def _counter_at(points: list[tuple[float, float]], t: float) -> float | None:
     for (t0, e0), (t1, e1) in zip(points, points[1:]):
         if t1 <= t0:
             continue
-        if t0 <= t <= t1:
+        # Exact sample boundaries are known values even when the adjacent
+        # segment is a reset/wrap (e.g. a window starting on the post-reset
+        # sample).
+        if t == t0:
+            return e0
+        if t == t1:
+            return e1
+        if t0 < t < t1:
             if e1 < e0:
                 return None  # reset/wrap segment: never interpolate across
-            if t == t0:
-                return e0
-            if t == t1:
-                return e1
             return e0 + (e1 - e0) * (t - t0) / (t1 - t0)
     if t == points[-1][0]:
         return points[-1][1]
@@ -309,9 +312,11 @@ def _window_has_reset(points: list[tuple[float, float]],
     for (t0, e0), (t1, e1) in zip(points, points[1:]):
         if t1 <= t0 or e1 >= e0:
             continue
-        # Reset row at t1 affects any window that includes or starts at t1;
-        # a reset strictly before the window is not counted.
-        if t1 >= start and t0 <= end:
+        # Only a reset segment strictly overlapping the window poisons it:
+        # a reset ending exactly at start (window starts on post-reset sample)
+        # or starting exactly at end (reset strictly after the window) does
+        # not.  A segment crossing the window still rejects it.
+        if t1 > start and t0 < end:
             return True
     return False
 
@@ -352,11 +357,12 @@ def energy_windows(series: dict, windows: dict[str, dict]) -> dict[str, dict]:
             for key, points in per_gpu_points.items():
                 if len(points) < 2:
                     per_gpu[key] = {
-                        "energy_j": None, "covered_s": None,
-                        "coverage_fraction": None, "reset_detected": False,
+                        "energy_j": None, "covered_s": 0.0,
+                        "coverage_fraction": 0.0, "reset_detected": False,
                         "reason": "fewer than 2 counter samples",
                     }
                     missing_gpus.append(key)
+                    covered_seconds.append(0.0)
                     continue
                 lo = max(float(start), points[0][0])
                 hi = min(float(end), points[-1][0])
@@ -371,6 +377,7 @@ def energy_windows(series: dict, windows: dict[str, dict]) -> dict[str, dict]:
                         "reason": gpu_reason,
                     }
                     missing_gpus.append(key)
+                    covered_seconds.append(0.0)
                     continue
                 if gpu_reset:
                     gpu_reason = "counter reset/wrap in window"
@@ -380,6 +387,7 @@ def energy_windows(series: dict, windows: dict[str, dict]) -> dict[str, dict]:
                         "reason": gpu_reason,
                     }
                     missing_gpus.append(key)
+                    covered_seconds.append(0.0)
                     continue
                 e_lo = _counter_at(points, lo)
                 e_hi = _counter_at(points, hi)
@@ -391,6 +399,7 @@ def energy_windows(series: dict, windows: dict[str, dict]) -> dict[str, dict]:
                         "reason": gpu_reason,
                     }
                     missing_gpus.append(key)
+                    covered_seconds.append(0.0)
                     continue
                 delta_mj = e_hi - e_lo
                 gpu_energy_j = delta_mj / 1000.0
@@ -418,7 +427,7 @@ def energy_windows(series: dict, windows: dict[str, dict]) -> dict[str, dict]:
                 coverage = min(covered_seconds) if covered_seconds else 0.0
                 reason = "gpus_missing: " + ", ".join(missing_gpus)
             else:
-                coverage = 0.0 if any_covered else None
+                coverage = min(covered_seconds) if covered_seconds else None
                 if reset_in_window:
                     reason = "counter reset/wrap in window"
                 elif missing_gpus and duration is not None:
@@ -463,15 +472,29 @@ def energy_windows(series: dict, windows: dict[str, dict]) -> dict[str, dict]:
 
 def crosscheck_trapezoid(counter_window: dict | None,
                          power_window: dict | None) -> dict:
-    """Compare counter-delta vs 1-Hz trapezoid energy; never rewrites either."""
-    c = (counter_window.get("energy_j")
-         if isinstance(counter_window, dict) else None)
-    p = (power_window.get("energy_j")
-         if isinstance(power_window, dict) else None)
+    """Compare counter-delta vs 1-Hz trapezoid energy; never rewrites either.
+
+    Only full-coverage windows of equal duration are comparable: a clipped or
+    partially covered window would otherwise produce a spurious difference.
+    """
+    cw = counter_window if isinstance(counter_window, dict) else {}
+    pw = power_window if isinstance(power_window, dict) else {}
+    c = cw.get("energy_j")
+    p = pw.get("energy_j")
     base = {
         "comparable": False,
         "counter_energy_j": c if _is_num(c) else None,
         "trapezoid_energy_j": p if _is_num(p) else None,
+        "counter_coverage_fraction": (cw.get("coverage_fraction")
+                                      if _is_num(cw.get("coverage_fraction"))
+                                      else None),
+        "trapezoid_coverage_fraction": (pw.get("coverage_fraction")
+                                        if _is_num(pw.get("coverage_fraction"))
+                                        else None),
+        "counter_duration_s": (cw.get("duration_s")
+                               if _is_num(cw.get("duration_s")) else None),
+        "trapezoid_duration_s": (pw.get("duration_s")
+                                 if _is_num(pw.get("duration_s")) else None),
         "absolute_diff_j": None,
         "relative_diff_pct": None,
         "reason": None,
@@ -484,6 +507,27 @@ def crosscheck_trapezoid(counter_window: dict | None,
         return base
     if float(p) == 0.0:
         base["reason"] = "trapezoid energy is zero"
+        return base
+    c_cov = base["counter_coverage_fraction"]
+    p_cov = base["trapezoid_coverage_fraction"]
+    if c_cov is None or p_cov is None:
+        base["reason"] = "coverage_fraction unavailable; not comparable"
+        return base
+    if float(c_cov) < 0.999999 or float(p_cov) < 0.999999:
+        base["reason"] = (
+            f"incomplete coverage not comparable "
+            f"(counter={float(c_cov):.6f}, trapezoid={float(p_cov):.6f})")
+        return base
+    c_dur = base["counter_duration_s"]
+    p_dur = base["trapezoid_duration_s"]
+    if c_dur is None or p_dur is None:
+        base["reason"] = "window duration unavailable; not comparable"
+        return base
+    if abs(float(c_dur) - float(p_dur)) > max(
+            1e-6, 1e-9 * max(abs(float(c_dur)), abs(float(p_dur)))):
+        base["reason"] = (
+            f"window durations differ "
+            f"(counter={float(c_dur)}, trapezoid={float(p_dur)})")
         return base
     diff = float(c) - float(p)
     base.update({

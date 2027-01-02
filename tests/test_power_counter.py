@@ -159,11 +159,43 @@ def test_counter_multi_gpu_partial_coverage_is_null_not_hidden():
     assert win["gpus_missing"] == ["GPU-B"]
     assert "gpus_missing" in (win["reason"] or "")
     assert win["per_gpu"]["GPU-A"]["energy_j"] == pytest.approx(800.0)
+    # Missing GPU contributes zero coverage (worst-GPU rule), never 1.0.
+    assert win["coverage_fraction"] == pytest.approx(0.0)
+    assert win["covered_s"] == pytest.approx(0.0)
+
+
+def test_counter_reset_boundary_at_start_or_after_window_not_poisoned():
+    # Reset segment ends exactly at the window start: window begins on the
+    # post-reset sample and is fully valid.
+    series = power_counter.parse_counter_csv(
+        "timestamp,uuid,energy_mJ_total\n"
+        "1970-01-01T00:16:40.000Z,GPU-A,500000\n"
+        "1970-01-01T00:16:41.000Z,GPU-A,100000\n"
+        "1970-01-01T00:16:42.000Z,GPU-A,500000\n"
+        "1970-01-01T00:16:43.000Z,GPU-A,900000\n")
+    win = power_counter.energy_windows(series, {
+        "total": {"start": 1001.0, "end": 1003.0}})["total"]
+    assert win["reset_detected"] is False
+    assert win["reason"] is None
+    assert win["energy_j"] == pytest.approx(800.0, rel=1e-9)
+    # Reset segment starts exactly at window end (reset strictly after it).
+    series2 = power_counter.parse_counter_csv(
+        "timestamp,uuid,energy_mJ_total\n"
+        "1970-01-01T00:16:40.000Z,GPU-A,100000\n"
+        "1970-01-01T00:16:41.000Z,GPU-A,500000\n"
+        "1970-01-01T00:16:42.000Z,GPU-A,900000\n"
+        "1970-01-01T00:16:43.000Z,GPU-A,100000\n")
+    win2 = power_counter.energy_windows(series2, {
+        "total": {"start": 1000.0, "end": 1002.0}})["total"]
+    assert win2["reset_detected"] is False
+    assert win2["energy_j"] == pytest.approx(800.0, rel=1e-9)
 
 
 def test_crosscheck_trapezoid_reports_diff_without_mutating():
-    counter_win = {"energy_j": 4000.0}
-    power_win = {"energy_j": 3900.0}
+    counter_win = {"energy_j": 4000.0, "coverage_fraction": 1.0,
+                   "duration_s": 10.0}
+    power_win = {"energy_j": 3900.0, "coverage_fraction": 1.0,
+                 "duration_s": 10.0}
     check = power_counter.crosscheck_trapezoid(counter_win, power_win)
     assert check["comparable"] is True
     assert check["absolute_diff_j"] == pytest.approx(100.0)
@@ -173,6 +205,23 @@ def test_crosscheck_trapezoid_reports_diff_without_mutating():
                                                  power_win)
     assert missing["comparable"] is False
     assert missing["reason"] == "counter or trapezoid energy unavailable"
+    # Partial coverage is not comparable with a full-coverage window.
+    partial = power_counter.crosscheck_trapezoid(
+        {"energy_j": 2000.0, "coverage_fraction": 0.5, "duration_s": 10.0},
+        power_win)
+    assert partial["comparable"] is False
+    assert "incomplete coverage" in partial["reason"]
+    # Different window durations are not comparable even at full coverage.
+    duration = power_counter.crosscheck_trapezoid(
+        {"energy_j": 2000.0, "coverage_fraction": 1.0, "duration_s": 5.0},
+        power_win)
+    assert duration["comparable"] is False
+    assert "durations differ" in duration["reason"]
+    # Missing coverage metadata is honestly not comparable.
+    no_cov = power_counter.crosscheck_trapezoid({"energy_j": 4000.0},
+                                                power_win)
+    assert no_cov["comparable"] is False
+    assert "coverage_fraction unavailable" in no_cov["reason"]
 
 
 def test_power_attach_counter_log_is_additive_and_does_not_change_trapezoid(
