@@ -137,4 +137,6 @@ The comparison always records `matched_ab_claim: false`: BetterBench is
 `engine_internal_native` from a fresh process. Compare throughput and ordering;
 do not call the delta a causal or identical-clock result. The command reports
 per-fixture decode t/s, weighted decode t/s, token counts, prefill engine/wall
-t/s, deltas and missing-value reasons.
+t/s, deltas and missing-value reasons. If the two tools measured different
+category sets, it sets `category_sets.same: false` and adds a caveat that the
+weighted values are not directly comparable.
