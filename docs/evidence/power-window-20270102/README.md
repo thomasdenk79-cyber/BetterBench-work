@@ -94,6 +94,11 @@ BETTERBENCH_NO_UPDATE_CHECK=1 .venv/bin/betterbench power-attach \
 - `server-meta.json` — live guest server meta (SHA-256
   `b6610921b4dec3db909fe4ebeb1b62380400a9a850eaa731575a74846d6d4f9d`)
 
+Static offline HTML checks on `report-attached.html`: 0 external
+`src`/`href` resources, 1 animated GIF paired with 1 keyboard-accessible
+motion-control `<button>`, 2 SVG charts, 4 `<details>` data tables and 21
+tables. This is a structural check, not a human/vision PNG sign-off.
+
 ## Limits
 
 - One C1 mini-threshold run (not the 50k/200k canonical lengths); no matched
