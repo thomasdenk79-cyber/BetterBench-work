@@ -208,9 +208,15 @@ Owner approved the only contract-semantics item (P0-1 outcome/state verifier) on
   (productive non-compaction rows per category + all) and provenance supplies
   the BetterBench version when a document lacks the top-level field
   (`cbef8a5`); live-counter reports refreshed, full suite -> **1016 passed in
-  238.17 s**. The live side-by-side BetterBench + native basalt-bench run
-  still waits for a coordinated GPU window (HP GPU0 has production `8088`
-  active; p16 busy with other agents/builds).
+  238.17 s**. DeepSeek review of `02af003`/`cbef8a5` found 7 issues, all fixed
+  in `ca39a8b`: parity `prefill_warmup: 2`, visible `Reason` columns and
+  explicit zero/missing reasons in the comparison, native weighted values
+  only on complete fixture evidence, exact model-match check, and a
+  `CONFIRM_NATIVE_GPU_FREE=1` guard before the native step; additional tests
+  (`880f02d`, `ca39a8b`) and template version bump (`66b3d1a`): full suite ->
+  **1021 passed in 236.78 s**. The live side-by-side BetterBench + native
+  basalt-bench run still waits for a coordinated GPU window (HP GPU0 has
+  production `8088` active; p16 busy with other agents/builds).
 - `git diff --check` clean; `uv.lock` remains untracked/preserved.
 - All local commits; **no push** per owner rule.
 
