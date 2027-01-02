@@ -190,7 +190,8 @@ Owner approved the only contract-semantics item (P0-1 outcome/state verifier) on
   and re-reviewed. Final DeepSeek recheck: **APPROVE** (both residual P1s
   confirmed fixed, no regressions). Hy41 adversarial pass fixed 13 defects
   (30 tests).
-- `.venv/bin/python -m pytest -q` -> **992 passed in 236.40 s**.
+- `.venv/bin/python -m pytest -q` -> **1002 passed in 236.63 s** (992
+  baseline + 10 `tests/test_power_counter.py`).
 - `git diff --check` clean; `uv.lock` remains untracked/preserved.
 - All local commits; **no push** per owner rule.
 
