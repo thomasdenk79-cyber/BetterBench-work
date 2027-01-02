@@ -25,6 +25,6 @@
     16384
   ],
   "prefill_runs": 3,
-  "prefill_warmup": 1,
+  "prefill_warmup": 2,
   "system_sampling": true
 }

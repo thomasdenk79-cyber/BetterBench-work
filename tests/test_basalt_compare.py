@@ -118,3 +118,78 @@ def test_compare_files_roundtrip(tmp_path):
     assert {r["category"] for r in rep["fixtures"]} == {
         "conv", "struct", "prose"}
     assert rep["weighted"]["basalt_bench_tok_s"] is not None
+
+
+def test_incomplete_native_evidence_is_null_with_reason_not_partial_sum():
+    native = _native()
+    # Drop token evidence for conv only -> weighted must not silently sum the rest.
+    for row in native["results"]:
+        if row.get("test") == "tg conv":
+            row.pop("tokens")
+    parsed = basalt_compare.parse_native_basalt_bench(native)
+    assert parsed["weighted"]["tok_s"] is None
+    assert parsed["weighted"]["tokens"] is None
+    assert parsed["weighted"]["decode_ms"] is None
+    assert "incomplete native fixture evidence: conv" in parsed["weighted"]["reason"]
+    assert parsed["weighted"]["incomplete_fixtures"] == ["conv"]
+
+    empty = basalt_compare.parse_native_basalt_bench({"summary": [], "results": []})
+    assert empty["weighted"]["tokens"] is None
+    assert "no native fixture rows" in empty["weighted"]["reason"]
+
+
+def test_zero_denominator_and_missing_weighted_reasons_are_visible_in_markdown():
+    native = _native()
+    for row in native["summary"]:
+        if row.get("test") == "tg conv":
+            row["tok_s_mean"] = 0.0
+    rep = basalt_compare.compare_parity(
+        basalt_compare.parse_betterbench_parity(_betterbench()),
+        basalt_compare.parse_native_basalt_bench(native))
+    conv = next(r for r in rep["fixtures"] if r["category"] == "conv")
+    assert conv["delta_pct_betterbench_vs_native"] is None
+    assert conv["delta_reason"] == "basalt-bench decode t/s is zero"
+    md = basalt_compare.render_markdown(rep)
+    assert "basalt-bench decode t/s is zero" in md
+    assert "| Reason |" in md
+
+    # Missing both weighted sides -> explicit reason on weighted and in Markdown.
+    rep2 = basalt_compare.compare_parity(
+        basalt_compare.parse_betterbench_parity(
+            {"schema": "results/3", "env": {}, "single_stream": {}}),
+        basalt_compare.parse_native_basalt_bench({"summary": [], "results": []}))
+    assert rep2["weighted"]["delta_reason"]
+    assert "weighted t/s missing" in rep2["weighted"]["delta_reason"]
+    md2 = basalt_compare.render_markdown(rep2)
+    assert "weighted t/s missing" in md2
+    assert "repetitions not supplied" in md2
+    assert "None" not in md2.split("## Einordnung")[0].replace(
+        "weighted t/s missing", "")
+
+
+def test_model_match_requires_exact_id_or_basename_not_suffix():
+    bb = basalt_compare.parse_betterbench_parity(_betterbench())
+    bb["model"] = "pro"
+    native = _native()
+    native["model"] = "/models/other-pro"
+    rep = basalt_compare.compare_parity(
+        bb, basalt_compare.parse_native_basalt_bench(native))
+    assert rep["model_same"] is False
+    assert "differ" in (rep["model_reason"] or "")
+    md = basalt_compare.render_markdown(rep)
+    assert "Modell-Match:** nein" in md
+
+
+def test_prefill_zero_denominator_has_reason():
+    native = _native()
+    for row in native["results"]:
+        if row.get("test") == "pp16384":
+            row["engine_tok_s"] = 0.0
+    rep = basalt_compare.compare_parity(
+        basalt_compare.parse_betterbench_parity(_betterbench()),
+        basalt_compare.parse_native_basalt_bench(native))
+    pref = rep["prefill"][0]
+    assert pref["delta_pct_betterbench_vs_native"] is None
+    assert "zero" in pref["delta_reason"]
+    md = basalt_compare.render_markdown(rep)
+    assert "prefill engine t/s is zero" in md

@@ -87,17 +87,37 @@ def parse_native_basalt_bench(doc: dict) -> dict:
                 "depth_label": depth_text,
                 "basis": "engine_internal_native",
             }
-    tokens = sum(r.get("tokens") or 0 for r in fixtures.values())
-    decode_ms = sum(r.get("decode_ms") or 0.0 for r in fixtures.values())
-    weighted = {
-        "tok_s": (tokens / (decode_ms / 1000.0)
-                  if tokens > 0 and decode_ms > 0 else None),
-        "tokens": tokens,
-        "decode_ms": decode_ms,
-        "basis": "token_weighted_over_fixtures",
-        "reason": (None if tokens > 0 and decode_ms > 0 else
-                   "native fixture tokens/decode_ms missing"),
-    }
+    missing = [name for name, row in fixtures.items()
+               if row.get("tokens") is None
+               or row.get("decode_ms") is None]
+    if not fixtures:
+        weighted = {
+            "tok_s": None, "tokens": None, "decode_ms": None,
+            "basis": "token_weighted_over_fixtures",
+            "reason": "no native fixture rows with tokens/decode_ms",
+            "incomplete_fixtures": [],
+        }
+    elif missing:
+        weighted = {
+            "tok_s": None, "tokens": None, "decode_ms": None,
+            "basis": "token_weighted_over_fixtures",
+            "reason": ("incomplete native fixture evidence: "
+                       + ", ".join(sorted(missing))),
+            "incomplete_fixtures": sorted(missing),
+        }
+    else:
+        tokens = sum(int(r["tokens"]) for r in fixtures.values())
+        decode_ms = sum(float(r["decode_ms"]) for r in fixtures.values())
+        weighted = {
+            "tok_s": (tokens / (decode_ms / 1000.0)
+                      if tokens > 0 and decode_ms > 0 else None),
+            "tokens": tokens,
+            "decode_ms": decode_ms,
+            "basis": "token_weighted_over_fixtures",
+            "reason": (None if tokens > 0 and decode_ms > 0 else
+                       "native fixture tokens/decode_ms are zero"),
+            "incomplete_fixtures": [],
+        }
     return {
         "engine_version": doc.get("engine_version"),
         "commit": doc.get("commit"),
@@ -219,12 +239,17 @@ def compare_parity(betterbench: dict, native: dict) -> dict:
                  if b_tps is not None and n_tps not in (None, 0) else None)
         reason = None
         if delta is None:
-            missing = []
-            if b_tps is None:
-                missing.append("BetterBench decode t/s")
-            if n_tps is None:
-                missing.append("basalt-bench decode t/s")
-            reason = "missing " + " and ".join(missing)
+            if n_tps == 0:
+                reason = "basalt-bench decode t/s is zero"
+            elif b_tps is None or n_tps is None:
+                missing = []
+                if b_tps is None:
+                    missing.append("BetterBench decode t/s")
+                if n_tps is None:
+                    missing.append("basalt-bench decode t/s")
+                reason = "missing " + " and ".join(missing)
+            else:
+                reason = "delta not computable"
         fixtures.append({
             "category": name,
             "betterbench": b or None,
@@ -249,6 +274,15 @@ def compare_parity(betterbench: dict, native: dict) -> dict:
         n_tps = _num(n.get("engine_tok_s"))
         delta = ((b_tps / n_tps - 1.0) * 100.0
                  if b_tps is not None and n_tps not in (None, 0) else None)
+        pref_reason = None
+        if delta is None:
+            if n_tps == 0:
+                pref_reason = "basalt-bench prefill engine t/s is zero"
+            elif b_tps is None or n_tps is None:
+                pref_reason = ("missing BetterBench pp_tps or native "
+                               "engine_tok_s")
+            else:
+                pref_reason = "prefill delta not computable"
         prefill.append({
             "test": key,
             "depth_tokens": b.get("depth_tokens") or n.get("depth_tokens"),
@@ -256,8 +290,7 @@ def compare_parity(betterbench: dict, native: dict) -> dict:
             "basalt_bench_engine_tok_s": n_tps,
             "basalt_bench_wall_tok_s": _num(n.get("wall_tok_s")),
             "delta_pct_betterbench_vs_native": delta,
-            "delta_reason": (None if delta is not None else
-                             "BetterBench pp_tps or native engine_tok_s missing"),
+            "delta_reason": pref_reason,
             "betterbench_basis": b.get("basis"),
             "basalt_bench_basis": n.get("basis"),
         })
@@ -265,12 +298,30 @@ def compare_parity(betterbench: dict, native: dict) -> dict:
     bw = bb.get("weighted") if isinstance(bb.get("weighted"), dict) else {}
     nw = nat.get("weighted") if isinstance(nat.get("weighted"), dict) else {}
     b_w, n_w = _num(bw.get("tok_s")), _num(nw.get("tok_s"))
+    w_delta = ((b_w / n_w - 1.0) * 100.0
+               if b_w is not None and n_w not in (None, 0) else None)
+    w_reason = None
+    if w_delta is None:
+        if n_w == 0:
+            w_reason = "basalt-bench weighted decode t/s is zero"
+        elif b_w is None or n_w is None:
+            reasons = []
+            if b_w is None:
+                reasons.append("BetterBench weighted t/s missing"
+                               + (f" ({bw.get('reason')})" if bw.get("reason")
+                                  else ""))
+            if n_w is None:
+                reasons.append("basalt-bench weighted t/s missing"
+                               + (f" ({nw.get('reason')})" if nw.get("reason")
+                                  else ""))
+            w_reason = "; ".join(reasons)
+        else:
+            w_reason = "weighted delta not computable"
     weighted = {
         "betterbench_tok_s": b_w,
         "basalt_bench_tok_s": n_w,
-        "delta_pct_betterbench_vs_native": (
-            (b_w / n_w - 1.0) * 100.0
-            if b_w is not None and n_w not in (None, 0) else None),
+        "delta_pct_betterbench_vs_native": w_delta,
+        "delta_reason": w_reason,
         "betterbench_tokens": bw.get("tokens"),
         "basalt_bench_tokens": nw.get("tokens"),
     }
@@ -280,8 +331,10 @@ def compare_parity(betterbench: dict, native: dict) -> dict:
     same_model = None
     model_reason = "model name or pack path missing on one side"
     if isinstance(bb_model, str) and isinstance(nat_model, str):
-        same_model = (bb_model == nat_model or Path(bb_model).name ==
-                      Path(nat_model).name or nat_model.endswith(bb_model))
+        bb_clean, nat_clean = bb_model.strip(), nat_model.strip()
+        same_model = bool(bb_clean and nat_clean and (
+            bb_clean == nat_clean
+            or Path(bb_clean).name == Path(nat_clean).name))
         model_reason = None if same_model else (
             "model identifiers differ; verify same checkpoint/engine before "
             "drawing conclusions")
@@ -360,11 +413,12 @@ def render_markdown(report: dict) -> str:
                  f" @ {prov.get('betterbench_commit') or 'not supplied'}"
                  f" · Modell `{prov.get('betterbench_model') or 'not supplied'}`"
                  f" · Endpoint `{prov.get('betterbench_endpoint') or 'not supplied'}`")
+    reps = prov.get("basalt_bench_repetitions")
     lines.append(f"- **basalt-bench:** engine "
                  f"{prov.get('basalt_bench_engine_version') or 'not supplied'}"
                  f" @ {prov.get('basalt_bench_commit') or 'not supplied'}"
                  f" · Modell `{prov.get('basalt_bench_model') or 'not supplied'}`"
-                 f" · repetitions {prov.get('basalt_bench_repetitions')}")
+                 f" · repetitions {reps if reps is not None else 'not supplied'}")
     if report.get("model_same") is True:
         lines.append("- **Modell-Match:** ja (gleiche Kennung)")
     elif report.get("model_same") is False:
@@ -374,8 +428,8 @@ def render_markdown(report: dict) -> str:
     lines.append("")
     lines.append("## Decode-Fixtures")
     lines.append("")
-    lines.append("| category | BetterBench decode t/s (client HTTP) | basalt-bench decode t/s (native) | Delta BB vs. native | BB tokens | native tokens |")
-    lines.append("|---|---:|---:|---:|---:|---:|")
+    lines.append("| category | BetterBench decode t/s (client HTTP) | basalt-bench decode t/s (native) | Delta BB vs. native | BB tokens | native tokens | Reason |")
+    lines.append("|---|---:|---:|---:|---:|---:|---|")
     for row in report.get("fixtures") or []:
         b = row.get("betterbench") or {}
         n = row.get("basalt_bench") or {}
@@ -385,29 +439,30 @@ def render_markdown(report: dict) -> str:
             f"{_fmt(row.get('basalt_bench_decode_tps'))} | "
             f"{_fmt_delta(row.get('delta_pct_betterbench_vs_native'))} | "
             f"{row.get('betterbench_tokens') if row.get('betterbench_tokens') is not None else 'not supplied'} | "
-            f"{row.get('basalt_bench_tokens') if row.get('basalt_bench_tokens') is not None else 'not supplied'} |")
-        if row.get("delta_reason"):
-            lines.append(f"<!-- {row.get('category')}: {row.get('delta_reason')} -->")
+            f"{row.get('basalt_bench_tokens') if row.get('basalt_bench_tokens') is not None else 'not supplied'} | "
+            f"{row.get('delta_reason') or '—'} |")
     w = report.get("weighted") if isinstance(report.get("weighted"), dict) else {}
     lines.append(f"| **weighted** | **{_fmt(w.get('betterbench_tok_s'))}** | "
                  f"**{_fmt(w.get('basalt_bench_tok_s'))}** | "
                  f"**{_fmt_delta(w.get('delta_pct_betterbench_vs_native'))}** | "
                  f"{w.get('betterbench_tokens') if w.get('betterbench_tokens') is not None else 'not supplied'} | "
-                 f"{w.get('basalt_bench_tokens') if w.get('basalt_bench_tokens') is not None else 'not supplied'} |")
+                 f"{w.get('basalt_bench_tokens') if w.get('basalt_bench_tokens') is not None else 'not supplied'} | "
+                 f"{w.get('delta_reason') or '—'} |")
     prefill = report.get("prefill") or []
     if prefill:
         lines.append("")
         lines.append("## Prefill")
         lines.append("")
-        lines.append("| depth | BetterBench PP t/s (client) | basalt-bench engine t/s | basalt-bench wall t/s | Delta BB vs. native engine |")
-        lines.append("|---|---:|---:|---:|---:|")
+        lines.append("| depth | BetterBench PP t/s (client) | basalt-bench engine t/s | basalt-bench wall t/s | Delta BB vs. native engine | Reason |")
+        lines.append("|---|---:|---:|---:|---:|---|")
         for row in prefill:
             lines.append(
                 f"| {row.get('test')} | "
                 f"{_fmt(row.get('betterbench_pp_tps'))} | "
                 f"{_fmt(row.get('basalt_bench_engine_tok_s'))} | "
                 f"{_fmt(row.get('basalt_bench_wall_tok_s'))} | "
-                f"{_fmt_delta(row.get('delta_pct_betterbench_vs_native'))} |")
+                f"{_fmt_delta(row.get('delta_pct_betterbench_vs_native'))} | "
+                f"{row.get('delta_reason') or '—'} |")
     lines.append("")
     lines.append("## Einordnung / Caveats")
     lines.append("")

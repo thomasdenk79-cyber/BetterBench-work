@@ -14,11 +14,14 @@
 #   PROVIDER       provider label recorded in BetterBench report (default local)
 #   SERVER_META    server-meta.json path for BetterBench gate/report
 #   OUT_DIR        output directory (default ./basalt-parity-out)
+#   CONFIRM_NATIVE_GPU_FREE=1
+#                  required before step 2 starts native basalt-bench: stop the
+#                  isolated BetterBench endpoint / verify target GPU is free
 #   DRY_RUN=1      print commands without running them
 set -euo pipefail
 
 if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
-  sed -n '2,18p' "$0"
+  sed -n '2,20p' "$0"
   exit 0
 fi
 
@@ -76,6 +79,12 @@ run "$BETTERBENCH" report --no-update-check --report-detail full --html \
   --out "$BB_HTML" "$BB_RESULTS"
 
 # 2) Native basalt-bench after BetterBench finished (fresh own engine).
+# The target GPU must be free now: the isolated BetterBench endpoint has to be
+# stopped by the operator; this script never stops engines automatically.
+if [[ "$DRY_RUN" != "1" && "${CONFIRM_NATIVE_GPU_FREE:-0}" != "1" ]]; then
+  echo "run-parity-both.sh: refusing to start native basalt-bench; stop the isolated BetterBench endpoint and ensure the target GPU is free, then re-run with CONFIRM_NATIVE_GPU_FREE=1 (or DRY_RUN=1 to preview)." >&2
+  exit 2
+fi
 native_cmd=("$NATIVE_BIN" --model "$NATIVE_MODEL")
 if [[ -n "$NATIVE_ENGINE" ]]; then
   native_cmd+=(--engine "$NATIVE_ENGINE")

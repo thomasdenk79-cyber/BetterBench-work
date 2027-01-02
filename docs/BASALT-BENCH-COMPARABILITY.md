@@ -88,13 +88,16 @@ basalt-bench --model /path/to/model.basalt \
 ```
 
 `-p 16384` records the native prefill row (`pp16384`); the parity profile runs
-a matching 16384-token prefill depth (`prefill_runs: 3`, `prefill_warmup: 1`,
+a matching 16384-token prefill depth (`prefill_runs: 3`, `prefill_warmup: 2`,
 `system_sampling: true`) so the comparison covers prefill and E2E/FT2T too.
 
 Add the same explicit engine flags as the server where applicable (for example
 `--kv int8 --kv-pool auto --max-running 8 --expert-cache auto --ple-io ram
 --spec 8 --pool-workers 8`) and check the `engine_args` field recorded in the
-native JSON. A different model identifier is surfaced as `model_same: false`.
+native JSON. **Stop the isolated BetterBench endpoint before this step** so
+both tools never run concurrently on the same GPU; `scripts/run-parity-both.sh`
+refuses step 2 until `CONFIRM_NATIVE_GPU_FREE=1` confirms that. A different
+model identifier is surfaced as `model_same: false`.
 
 3. **Side-by-side comparison** (both values, method labels, honest caveats):
 
@@ -107,15 +110,19 @@ betterbench compare-basalt-bench \
 ```
 
 `scripts/run-parity-both.sh` wraps these three steps (dry run with `DRY_RUN=1`;
-it never runs the two tools concurrently). Example:
+it never runs the two tools concurrently without confirmation). Example:
 
 ```bash
 ENDPOINT=http://127.0.0.1:18088/v1 MODEL=qwen4-ada-bench \
 NATIVE_BIN=/srv/community-repos/basalt-hp-latest-20261231/bin/basalt-bench \
 NATIVE_MODEL=/srv/llm-models/.../model.basalt \
 NATIVE_ENGINE=/srv/community-repos/basalt-hp-latest-20261231/bin/basalt \
-GPU=1 OUT_DIR=docs/evidence/parity-20270102 scripts/run-parity-both.sh
+GPU=1 OUT_DIR=docs/evidence/parity-20270102 \
+CONFIRM_NATIVE_GPU_FREE=1 scripts/run-parity-both.sh
 ```
+
+Set `CONFIRM_NATIVE_GPU_FREE=1` only after the isolated BetterBench endpoint on
+that GPU has been stopped; the script never stops engines itself.
 
 The comparison always records `matched_ab_claim: false`: BetterBench is
 `client_http_stream` (network/parsing included), basalt-bench is
