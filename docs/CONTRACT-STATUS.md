@@ -204,7 +204,11 @@ Owner approved the only contract-semantics item (P0-1 outcome/state verifier) on
   `.venv/bin/python -m pytest -q` -> **1015 passed in 237.92 s** (new
   `test_report_fields.py` 3 tests, `test_basalt_compare.py` 3 tests,
   parity prefill config); offline comparison verified against the native
-  baseline JSON. The live side-by-side BetterBench + native basalt-bench run
+  baseline JSON. Trajectory measurements now also feed the E2E/FT2T table
+  (productive non-compaction rows per category + all) and provenance supplies
+  the BetterBench version when a document lacks the top-level field
+  (`cbef8a5`); live-counter reports refreshed, full suite -> **1016 passed in
+  238.17 s**. The live side-by-side BetterBench + native basalt-bench run
   still waits for a coordinated GPU window (HP GPU0 has production `8088`
   active; p16 busy with other agents/builds).
 - `git diff --check` clean; `uv.lock` remains untracked/preserved.
