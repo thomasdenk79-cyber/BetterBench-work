@@ -217,7 +217,8 @@ Owner approved the only contract-semantics item (P0-1 outcome/state verifier) on
   **1021 passed in 236.78 s**. Additional owner-field matrix test (`1fdc957`)
   and phase-separated both-tool script with GPU-free guard test (`2319a72`),
   phase-specific env vars (`bff3531`), `--provider` report test (`8877aac`) and
-  compare CLI test (`84291c4`): full suite -> **1025 passed in 237.02 s**. The
+  compare CLI test (`84291c4`), category-set mismatch caveat (`d46fd27` /
+  `e0d2315`): full suite -> **1026 passed in 238.85 s**. The
   live side-by-side BetterBench
   + native basalt-bench run still waits for a free `sm_120` GPU window (HP GPU0
   has production `8088` active; p16 GPU0 has Hy4.1 production active; the free
