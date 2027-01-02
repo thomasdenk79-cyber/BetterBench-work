@@ -142,3 +142,15 @@ after the report change. The saved live reports in this folder were not
 mutated by this pass; the orchestrator can re-render them via
 `betterbench power-attach docs/evidence/live-qwen4-ada-20270101/report-final.json --power-log <csv>`
 once a matching CSV is available.
+
+## 7. Update 2027-01-02 — live power-aligned run on Ada GPU1
+
+The previously open power-overlap item was closed in a coordinated window on
+Ada GPU1 (`qwen4-ada-bench` isolated on port `18088`, GPU0 untouched):
+hardened 1-Hz sidecar (GPU1-filtered `nvidia-smi`, 80 samples, 1 UUID,
+`gaps=0`, `failed_queries=0`) + `smart-run` C1 + `power-attach --csv` gave
+`energy_j=3553.75 J`, `coverage=1.0`, `energy_per_output_token_j=1.388 J/tok`,
+`energy_per_useful_task_j=null` (no verified useful outcomes). Full evidence,
+hashes and limits: `docs/evidence/power-window-20270102/README.md` (commit
+`c375c7d`). Still open: matched A/B/ABBA on real engines, 50k/200k lengths,
+human visual sign-off, and repeated `nvidia-smi` under heavy contention.

@@ -1,11 +1,11 @@
 # Power-aligned live run — window runbook (2027-01-02)
 
-**Status: prepared, NOT executed.** No GPU window has been granted yet; the two
-engine agents are working on the host GPUs. Do not stop production engines
-(`8080`/`8081`/`8088`) outside an explicitly coordinated window with trap
-restore. This runbook only prepares the exact steps for a short (3–5 min)
-isolated window (Ada guest port `18088` or HP RTX PRO 4000) or an equivalent
-approved free-GPU slot.
+**Status: executed successfully on 2027-01-02 (Ada GPU1, port 18088) — see
+`README.md` for results and hashes.** This file remains the reusable procedure
+for a future window. Do not stop production engines (`8080`/`8081`/`8088`)
+outside an explicitly coordinated window with trap restore. The executed run
+used a tiny `--nvidia-smi` wrapper to select GPU1 only (both guest GPUs are
+visible to raw `nvidia-smi`); GPU0/Hy4.1 was untouched.
 
 ## Preconditions
 
