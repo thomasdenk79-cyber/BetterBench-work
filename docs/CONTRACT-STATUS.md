@@ -233,6 +233,14 @@ Owner approved the only contract-semantics item (P0-1 outcome/state verifier) on
   (3 productive turns honestly `not_useful` due `context_off_target`);
   evidence `docs/evidence/live-useful-ada-20270102/` (see that README for
   artifact hashes).
+- Cloud concurrency sweep C1..C8 (owner-requested Beam/Iceman benchmark,
+  LiteLLM free routes, 12 req/level, `--no-top-k`, tiny 512-token corpus,
+  client-declared max_running=8 ceiling labeled in meta/README; 12/12 ok all
+  levels): beam-free aggregate tok/s C1 `56.8` -> C8 `383.5`; iceman-free C1
+  `38.8` -> C8 `231.2`; per-stream decode does not scale (beam 85-188,
+  iceman 90-114 tok/s), TTFT p95 multi-second on iceman
+  (`docs/evidence/cloud-concurrency-20270102/`). Transport-only cloud
+  measurement, not publishable.
 - Live NVML counter-delta proof on Ada GPU1: standalone
   `tools/g2/power_counter_sidecar.py` (36 samples, 0 gaps, no reset)
   alongside 1-Hz sidecar (36 samples, 0 gaps); counter-delta **2169.69 J** vs

@@ -1,0 +1,1620 @@
+{
+  "schema": 3,
+  "betterbench_version": "26.12.3.0",
+  "corpus_version": "1.0",
+  "config": {
+    "temperature": 0.7,
+    "top_p": 0.95,
+    "top_k": null,
+    "seed": null,
+    "greedy": false,
+    "chat_template_kwargs": null,
+    "warmup": 1,
+    "runs_per_category": 2,
+    "unique_nonce": true,
+    "category_order": null,
+    "run_single_stream": false,
+    "concurrency_levels": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8
+    ],
+    "concurrency_requests": 12,
+    "run_concurrency": true,
+    "auto_concurrency_scale": false,
+    "concurrency_scale_levels": [
+      8,
+      12
+    ],
+    "concurrency_scale_min_efficiency": 0.8,
+    "run_prefill": false,
+    "prefill_depths": [
+      2000,
+      8000,
+      16000,
+      32000,
+      64000
+    ],
+    "prefill_runs": 8,
+    "prefill_warmup": 2,
+    "prefill_max_tokens": 16,
+    "prefill_ctx_margin": 256,
+    "prefill_cacheable": false,
+    "run_cache": false,
+    "cache_sessions": 4,
+    "cache_turns": 8,
+    "cache_seed_tokens": 4096,
+    "cache_reply_max_tokens": 128,
+    "concurrency_multiturn": false,
+    "max_model_len": null,
+    "weights": {
+      "prose": 1.0
+    },
+    "conf": 0.95,
+    "target_mde_pct": 1.0,
+    "ab_max_pairs": 200,
+    "ab_min_pairs": 12,
+    "abba_repetitions": 1,
+    "abba_max_cycles": 1,
+    "abba_ci_width_pct": null,
+    "timeout_s": 300.0,
+    "reasoning_effort": null,
+    "report_detail": "compact",
+    "system_sampling": false,
+    "system_sample_interval_s": 1.0,
+    "client_gpu_indices": null
+  },
+  "env": {
+    "timestamp": "2027-01-02T04:26:34+0100",
+    "host": "hp",
+    "os": "Linux-7.4.0-6-cachyos-bmq-lto-x86_64-with-glibc2.44",
+    "python": "3.12.16",
+    "endpoint": "http://192.168.0.123:4000/v1",
+    "model": "iceman-free",
+    "hardware_source": "client_local",
+    "revision": "904f018978160c1f27fdda7c8b0032d5f2da1d40",
+    "command": [
+      "run",
+      "--endpoint",
+      "http://192.168.0.123:4000/v1",
+      "--model",
+      "iceman-free",
+      "--api-key",
+      "<redacted>",
+      "--config",
+      "docs/evidence/cloud-concurrency-20270102/concurrency.json",
+      "--corpus",
+      "docs/evidence/local-models-20270101/tiny-prose-corpus-512",
+      "--categories",
+      "prose",
+      "--concurrency",
+      "--no-top-k",
+      "--server-meta",
+      "docs/evidence/cloud-concurrency-20270102/external-cloud-meta.json",
+      "--note",
+      "max_running_basis=client-declared sweep ceiling; provider capacity not exposed",
+      "--comment",
+      "Cloud concurrency sweep C1..C8; provider max_running not verified, declared ceiling only",
+      "--name",
+      "iceman-free-c1-c8",
+      "--out",
+      "docs/evidence/cloud-concurrency-20270102/iceman-free/results.json"
+    ],
+    "warm_cold": "cold",
+    "categories": [
+      "prose"
+    ],
+    "notes": {
+      "max_running_basis": "client-declared sweep ceiling; provider capacity not exposed"
+    },
+    "fixture_order": [
+      "prose"
+    ],
+    "corpus_hash": "7266881cb37aaab061192f3d878141503f1df6ada99697a63a5d60f48c355030",
+    "corpus_sources": [
+      "corpus:prose"
+    ],
+    "max_model_len": null
+  },
+  "server_meta": {
+    "status": "supplied",
+    "available": true,
+    "source": "--server-meta",
+    "meta_schema": null,
+    "max_running": 8,
+    "reason": null
+  },
+  "server_adapter": {
+    "host": "Siemens LiteLLM gateway free routes (cloud API)",
+    "source": "owner-requested cloud concurrency sweep; provider max_running not exposed",
+    "max_running": 8,
+    "max_running_basis": "client-declared sweep ceiling for C1..C8, not a verified provider capacity; queueing/rate-limit effects are observable and recorded"
+  },
+  "request_compatibility": {
+    "top_k": null,
+    "top_k_reason": "--no-top-k: omitted from every chat-completions payload for openai-responses compatibility; no replacement value was invented"
+  },
+  "concurrency": [
+    {
+      "level": 1,
+      "requests": 12,
+      "ok": 12,
+      "wall_s": 60.25956925598439,
+      "aggregate_tps": 38.76562724961748,
+      "end_to_end_tps": 38.76562724961748,
+      "aggregate_decode_tps": 109.63792692870139,
+      "decode_tokens": 2324,
+      "decode_wall_s": 21.197044354106765,
+      "cached_share": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ttft_ms": [
+        3416.7034670244902,
+        3255.302159988787,
+        3509.157450986095,
+        3324.7205169755034,
+        3018.1139129563235,
+        3640.68050601054,
+        2954.0490199578926,
+        2948.1158949784003,
+        3045.9286480327137,
+        3015.2449070010334,
+        3224.223437020555,
+        3462.2425150009803
+      ],
+      "decode_tps": [
+        83.08977152512499,
+        161.26763039266442,
+        118.46438877441409,
+        93.06343748347994,
+        98.5372707479059,
+        129.54518362534372,
+        269.8604025249061,
+        89.40450523011106,
+        135.48264466316078,
+        91.13015524209996,
+        93.99221032501445,
+        166.82134706192517
+      ],
+      "tokens_per_update": [
+        11.642857142857142,
+        12.428571428571429,
+        13.266666666666667,
+        15.6,
+        13.625,
+        4.9411764705882355,
+        20.333333333333332,
+        12.476190476190476,
+        15.153846153846153,
+        14.642857142857142,
+        14.058823529411764,
+        7.75
+      ],
+      "cached_tokens": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "batched_runs": 12,
+      "token_sources": [
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage"
+      ],
+      "auto_scaled": false
+    },
+    {
+      "level": 2,
+      "requests": 12,
+      "ok": 12,
+      "wall_s": 31.299789870041423,
+      "aggregate_tps": 72.14105939290167,
+      "end_to_end_tps": 72.14105939290167,
+      "aggregate_decode_tps": 108.39735579907699,
+      "decode_tokens": 2246,
+      "decode_wall_s": 20.7200626200065,
+      "cached_share": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ttft_ms": [
+        3050.99243496079,
+        3160.4922479600646,
+        3180.4079100256786,
+        3887.281981005799,
+        3024.9672810314223,
+        2762.3976430040784,
+        3098.7475799629465,
+        3207.812696986366,
+        3131.6123199649155,
+        3146.2228639866225,
+        5321.323251002468,
+        3122.878227964975
+      ],
+      "decode_tps": [
+        122.4147889153755,
+        76.02030536814104,
+        131.71867679945748,
+        147.81125350478078,
+        135.68897691663156,
+        118.63906826300496,
+        127.54428803583781,
+        87.33078969077705,
+        114.63755079010053,
+        91.74097948725753,
+        119.78205343695828,
+        98.35450947348933
+      ],
+      "tokens_per_update": [
+        14.0,
+        11.533333333333333,
+        10.692307692307692,
+        10.95,
+        12.916666666666666,
+        9.846153846153847,
+        11.923076923076923,
+        12.772727272727273,
+        7.875,
+        11.5,
+        13.333333333333334,
+        16.071428571428573
+      ],
+      "cached_tokens": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "batched_runs": 12,
+      "token_sources": [
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage"
+      ],
+      "auto_scaled": false
+    },
+    {
+      "level": 3,
+      "requests": 12,
+      "ok": 12,
+      "wall_s": 23.88695988903055,
+      "aggregate_tps": 98.12885402283526,
+      "end_to_end_tps": 98.12885402283526,
+      "aggregate_decode_tps": 109.42961146279474,
+      "decode_tokens": 2332,
+      "decode_wall_s": 21.310502420936245,
+      "cached_share": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ttft_ms": [
+        3037.2077749925666,
+        4019.8824219987728,
+        3649.4854610064067,
+        3170.7005749922246,
+        3647.3485630122013,
+        3371.0111609543674,
+        3204.0412750211544,
+        3480.4454119876027,
+        3472.713254042901,
+        3073.5746180289425,
+        4201.712191046681,
+        3183.691394980997
+      ],
+      "decode_tps": [
+        113.6943079793263,
+        153.19433390382986,
+        88.7459754952215,
+        321.47971175999726,
+        150.08337645761665,
+        94.28521984906006,
+        80.24039241009608,
+        349.42532069661337,
+        128.21769985427338,
+        73.23389172018503,
+        135.39486049586733,
+        97.57016204396568
+      ],
+      "tokens_per_update": [
+        15.25,
+        13.25,
+        15.055555555555555,
+        22.0,
+        10.75,
+        15.8,
+        13.285714285714286,
+        15.0,
+        18.181818181818183,
+        18.933333333333334,
+        15.083333333333334,
+        15.666666666666666
+      ],
+      "cached_tokens": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "batched_runs": 12,
+      "token_sources": [
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage"
+      ],
+      "auto_scaled": false
+    },
+    {
+      "level": 4,
+      "requests": 12,
+      "ok": 12,
+      "wall_s": 20.259141624032054,
+      "aggregate_tps": 142.6516509747771,
+      "end_to_end_tps": 142.6516509747771,
+      "aggregate_decode_tps": 89.67468352239072,
+      "decode_tokens": 2878,
+      "decode_wall_s": 32.09378485602792,
+      "cached_share": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ttft_ms": [
+        3321.3884080178104,
+        3400.1359840040095,
+        3253.498529025819,
+        3931.811093003489,
+        3141.5534879779443,
+        3183.7175100226887,
+        2901.9904479500838,
+        3265.3502200264484,
+        3296.6081440099515,
+        3105.1241559907794,
+        2952.7270189719275,
+        3150.7226650137454
+      ],
+      "decode_tps": [
+        131.60784488722697,
+        89.35785712100203,
+        83.83709595122855,
+        81.35421954042992,
+        105.12319283524316,
+        119.45005530738325,
+        78.20555929376553,
+        67.90558630651273,
+        88.65873282748491,
+        99.74541244526385,
+        76.98685476555951,
+        119.06176903597074
+      ],
+      "tokens_per_update": [
+        9.68421052631579,
+        13.789473684210526,
+        11.73913043478261,
+        25.0,
+        6.257142857142857,
+        13.125,
+        20.333333333333332,
+        15.6875,
+        16.8,
+        14.916666666666666,
+        20.666666666666668,
+        15.785714285714286
+      ],
+      "cached_tokens": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "batched_runs": 12,
+      "token_sources": [
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage"
+      ],
+      "auto_scaled": false
+    },
+    {
+      "level": 5,
+      "requests": 12,
+      "ok": 12,
+      "wall_s": 14.864622647990473,
+      "aggregate_tps": 160.9862595686885,
+      "end_to_end_tps": 160.9862595686885,
+      "aggregate_decode_tps": 113.47332540670257,
+      "decode_tokens": 2381,
+      "decode_wall_s": 20.9829049379332,
+      "cached_share": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ttft_ms": [
+        2748.055503005162,
+        3864.793914020993,
+        4210.615286021493,
+        3068.917896016501,
+        4094.408822013065,
+        2992.6682760124095,
+        3235.1162360282615,
+        3499.278205970768,
+        3621.776970976498,
+        2808.087038982194,
+        4965.524261002429,
+        4254.764368000906
+      ],
+      "decode_tps": [
+        322.29894080599263,
+        452.96103898500235,
+        138.76215573152405,
+        94.41100866595336,
+        103.37076283912785,
+        148.20093818538666,
+        78.44343227102422,
+        127.41902103927958,
+        117.1597166779232,
+        76.41058585134998,
+        127.31127197867113,
+        130.7875162277188
+      ],
+      "tokens_per_update": [
+        11.1,
+        20.833333333333332,
+        14.5,
+        15.3125,
+        14.117647058823529,
+        9.882352941176471,
+        15.071428571428571,
+        19.363636363636363,
+        14.11111111111111,
+        24.333333333333332,
+        11.058823529411764,
+        14.357142857142858
+      ],
+      "cached_tokens": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "batched_runs": 12,
+      "token_sources": [
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage"
+      ],
+      "auto_scaled": false
+    },
+    {
+      "level": 6,
+      "requests": 12,
+      "ok": 12,
+      "wall_s": 13.144442826975137,
+      "aggregate_tps": 168.3601221543193,
+      "end_to_end_tps": 168.3601221543193,
+      "aggregate_decode_tps": 107.47571725537591,
+      "decode_tokens": 2201,
+      "decode_wall_s": 20.479044534033164,
+      "cached_share": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ttft_ms": [
+        3101.9069490139373,
+        3285.7609419734217,
+        4158.6623169714585,
+        3654.302106006071,
+        3328.4704430261627,
+        3122.9869220405817,
+        2963.799980992917,
+        2821.1743039428256,
+        2866.8098709895276,
+        3085.0775639992207,
+        4258.288138022181,
+        3460.4045880259946
+      ],
+      "decode_tps": [
+        162.2155485848632,
+        142.54589563129878,
+        112.11456189954029,
+        96.19959806861478,
+        81.63767181384561,
+        75.14789960848708,
+        128.57340295218407,
+        59.19293244707804,
+        213.61788627287805,
+        440.7596568154266,
+        177.3854117333393,
+        103.39945766766839
+      ],
+      "tokens_per_update": [
+        6.9,
+        7.65,
+        10.0,
+        16.416666666666668,
+        9.52,
+        19.11764705882353,
+        18.181818181818183,
+        8.666666666666666,
+        18.142857142857142,
+        16.857142857142858,
+        12.375,
+        13.470588235294118
+      ],
+      "cached_tokens": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "batched_runs": 12,
+      "token_sources": [
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage"
+      ],
+      "auto_scaled": false
+    },
+    {
+      "level": 7,
+      "requests": 12,
+      "ok": 12,
+      "wall_s": 12.360844890994485,
+      "aggregate_tps": 218.26986939749017,
+      "end_to_end_tps": 218.26986939749017,
+      "aggregate_decode_tps": 93.20203006098515,
+      "decode_tokens": 2686,
+      "decode_wall_s": 28.819114757934585,
+      "cached_share": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ttft_ms": [
+        3241.4888059720397,
+        3065.931205986999,
+        3542.2816119971685,
+        3133.400594990235,
+        2903.4503260045312,
+        3356.3634530291893,
+        3284.5626050257124,
+        3053.1196519732475,
+        3062.7440640237182,
+        2964.926815009676,
+        2917.4214100348763,
+        3347.6661859895103
+      ],
+      "decode_tps": [
+        106.63939415453834,
+        91.19877022182747,
+        110.38559665088425,
+        92.53493682246281,
+        89.2868368704491,
+        88.9668569809429,
+        82.41177492985604,
+        124.64144298642488,
+        113.33207944640309,
+        91.98430843724287,
+        85.30232924285735,
+        83.34190707923403
+      ],
+      "tokens_per_update": [
+        7.9375,
+        13.1875,
+        11.555555555555555,
+        12.947368421052632,
+        18.642857142857142,
+        15.625,
+        19.0,
+        13.666666666666666,
+        16.0,
+        12.375,
+        19.785714285714285,
+        10.52
+      ],
+      "cached_tokens": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "batched_runs": 12,
+      "token_sources": [
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage"
+      ],
+      "auto_scaled": false
+    },
+    {
+      "level": 8,
+      "requests": 12,
+      "ok": 12,
+      "wall_s": 10.635355350968894,
+      "aggregate_tps": 231.20995198115145,
+      "end_to_end_tps": 231.20995198115145,
+      "aggregate_decode_tps": 102.2107828859055,
+      "decode_tokens": 2447,
+      "decode_wall_s": 23.940722601953894,
+      "cached_share": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ttft_ms": [
+        2924.168205994647,
+        3150.0819679931737,
+        3027.0963810035028,
+        3085.63004800817,
+        3430.1851709606126,
+        3470.170937012881,
+        3234.615825000219,
+        3799.4104859535582,
+        2679.3439220055006,
+        2694.8051350191236,
+        3021.752498985734,
+        3188.0100890411995
+      ],
+      "decode_tps": [
+        161.6873955234129,
+        151.86179528861845,
+        119.34013314987276,
+        134.9754351248094,
+        136.5316519002888,
+        102.08444669892653,
+        86.72374336912473,
+        93.71835596610269,
+        271.5369604463868,
+        92.59948440335623,
+        65.16754904440191,
+        88.03547149386334
+      ],
+      "tokens_per_update": [
+        16.555555555555557,
+        12.23076923076923,
+        12.461538461538462,
+        11.125,
+        18.1,
+        19.071428571428573,
+        14.705882352941176,
+        19.642857142857142,
+        7.818181818181818,
+        11.285714285714286,
+        16.5,
+        16.705882352941178
+      ],
+      "cached_tokens": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "batched_runs": 12,
+      "token_sources": [
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage",
+        "server_usage"
+      ],
+      "auto_scaled": false
+    }
+  ],
+  "system": {
+    "enabled": false,
+    "samples": 0,
+    "fields": {},
+    "per_phase": {},
+    "gpus": {},
+    "missing": {},
+    "overhead": {
+      "polls": 0
+    },
+    "warnings": [],
+    "scope": "client_machine"
+  },
+  "sample_gate": {
+    "rule": "n * min(pct, 100-pct) / 100 >= 5",
+    "under_sampled": [
+      {
+        "section": "concurrency",
+        "key": 1,
+        "metric": "ttft_p99",
+        "n": 12,
+        "need": 500
+      },
+      {
+        "section": "concurrency",
+        "key": 1,
+        "metric": "ttft_p95",
+        "n": 12,
+        "need": 100
+      },
+      {
+        "section": "concurrency",
+        "key": 2,
+        "metric": "ttft_p99",
+        "n": 12,
+        "need": 500
+      },
+      {
+        "section": "concurrency",
+        "key": 2,
+        "metric": "ttft_p95",
+        "n": 12,
+        "need": 100
+      },
+      {
+        "section": "concurrency",
+        "key": 3,
+        "metric": "ttft_p99",
+        "n": 12,
+        "need": 500
+      },
+      {
+        "section": "concurrency",
+        "key": 3,
+        "metric": "ttft_p95",
+        "n": 12,
+        "need": 100
+      },
+      {
+        "section": "concurrency",
+        "key": 4,
+        "metric": "ttft_p99",
+        "n": 12,
+        "need": 500
+      },
+      {
+        "section": "concurrency",
+        "key": 4,
+        "metric": "ttft_p95",
+        "n": 12,
+        "need": 100
+      },
+      {
+        "section": "concurrency",
+        "key": 5,
+        "metric": "ttft_p99",
+        "n": 12,
+        "need": 500
+      },
+      {
+        "section": "concurrency",
+        "key": 5,
+        "metric": "ttft_p95",
+        "n": 12,
+        "need": 100
+      },
+      {
+        "section": "concurrency",
+        "key": 6,
+        "metric": "ttft_p99",
+        "n": 12,
+        "need": 500
+      },
+      {
+        "section": "concurrency",
+        "key": 6,
+        "metric": "ttft_p95",
+        "n": 12,
+        "need": 100
+      },
+      {
+        "section": "concurrency",
+        "key": 7,
+        "metric": "ttft_p99",
+        "n": 12,
+        "need": 500
+      },
+      {
+        "section": "concurrency",
+        "key": 7,
+        "metric": "ttft_p95",
+        "n": 12,
+        "need": 100
+      },
+      {
+        "section": "concurrency",
+        "key": 8,
+        "metric": "ttft_p99",
+        "n": 12,
+        "need": 500
+      },
+      {
+        "section": "concurrency",
+        "key": 8,
+        "metric": "ttft_p95",
+        "n": 12,
+        "need": 100
+      }
+    ]
+  },
+  "measurement": {
+    "schema_version": 4,
+    "timing": "client_http_stream",
+    "tokenization": "server_usage",
+    "token_source_runs": {
+      "server_usage": 96
+    },
+    "comparability_caveat": "Timings are client-side wall clock around the HTTP stream (network and client parsing included); token counts come from server usage, an optional server count_tokens or /tokenize probe, or chunk counting. Rates are not comparable across runs with different token_source mixes, chunking modes, or prefix-cache states.",
+    "render_ms": 7.233,
+    "render_gif_ms": null,
+    "render_gif_reason": "kein GIF im HTML-Render erzeugt"
+  },
+  "compat": {
+    "engine": "betterbench",
+    "engine_version": "26.12.3.0",
+    "commit": "904f018978160c1f27fdda7c8b0032d5f2da1d40",
+    "timing": "client_http_stream",
+    "decode_ms_basis": "client_first_to_last_delivery",
+    "engine_ms_per_window": null,
+    "engine_passes_per_s": null,
+    "server_gpu": null,
+    "server_power": null,
+    "results": [],
+    "weighted": {
+      "tok_s": null,
+      "tokens": 0,
+      "decode_ms": 0,
+      "ms_per_window": null,
+      "passes_per_s": null,
+      "tokens_per_window": null,
+      "window_basis": "client_stream_delivery"
+    }
+  },
+  "machine": {
+    "machine": {
+      "source": "client_local",
+      "collected_at": "2027-01-02T04:29:46+0100",
+      "host": "hp",
+      "os": "Linux-7.4.0-6-cachyos-bmq-lto-x86_64-with-glibc2.44",
+      "uname": {
+        "sysname": "Linux",
+        "nodename": "hp",
+        "release": "7.4.0-6-cachyos-bmq-lto",
+        "version": "#1 SMP PREEMPT_DYNAMIC Sat, 26 Dec 2026 12:30:32 +0000",
+        "machine": "x86_64"
+      },
+      "kernel": "7.4.0-6-cachyos-bmq-lto",
+      "kernel_build": "#1 SMP PREEMPT_DYNAMIC Sat, 26 Dec 2026 12:30:32 +0000",
+      "scheduler": {
+        "name": "BMQ",
+        "evidence": [
+          "uname:BMQ",
+          "uname:PREEMPT_DYNAMIC",
+          "cmdline:bmq"
+        ]
+      },
+      "cpu": {
+        "model": "Intel(R) Core(TM) Ultra 9 285HX",
+        "logical_cpus": 24,
+        "physical_cores": 24,
+        "architecture": "x86_64"
+      },
+      "ram": {
+        "total_bytes": 100630806528,
+        "total_gib": 93.7,
+        "available_gib": 2.3,
+        "mts": "not supplied (dmidecode unavailable/needs root)"
+      },
+      "vfio": {
+        "vfio_pci_driver_present": false,
+        "devices": [],
+        "count": 0
+      },
+      "gpu": {
+        "source": "client_local",
+        "gpus": [
+          {
+            "index": "0",
+            "name": "NVIDIA RTX PRO 4000 Blackwell Generation Laptop GPU",
+            "uuid": "GPU-0b193169-a4ca-a38c-c0eb-266b068395e6",
+            "pci_bus_id": "00000000:02:00.0",
+            "driver_version": "620.85.02",
+            "pcie_link": {
+              "gen": "5",
+              "width": "16",
+              "source": "nvidia-smi query-gpu"
+            },
+            "connection": "not supplied"
+          }
+        ],
+        "nvidia_smi_available": true,
+        "pcie_tx_rx": "not supplied",
+        "pcie_tx_rx_reason": "nvidia-smi --query-gpu exposes link gen/width but no PCIe throughput counters"
+      },
+      "zfs_pools_local": [
+        {
+          "name": "tank",
+          "size_bytes": 7971459301376,
+          "free_bytes": 1227937533952
+        },
+        {
+          "name": "zpcachyos",
+          "size_bytes": 2044404432896,
+          "free_bytes": 1298043518976
+        }
+      ]
+    },
+    "server": {
+      "source": "server_adapter",
+      "meta_supplied": true,
+      "meta_status": "supplied",
+      "meta_reason": null,
+      "synthetic_rejected": false,
+      "meta_schema": null,
+      "fields": {
+        "host": {
+          "value": "Siemens LiteLLM gateway free routes (cloud API)",
+          "source": "--server-meta"
+        },
+        "guest_vm": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "guest_kernel": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "gpu0": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "gpu1": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "driver_cuda": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "power_limit": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "vfio": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "egpu_link": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "pool_params": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "binary_sha256": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "pack_sha256": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "basalt_bench": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "timestamp": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "gpu_inventory": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "gpu_uuid": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "gpu_bdf": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "gpu_power_limit_w": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "gpu_power_draw_w": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "gpu_vram_used_mib": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "gpu_vram_total_mib": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "gpu_sm_clock_mhz": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "cpu_model": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "cpu_load": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "ram_total_gib": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "ram_available_gib": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "binary_path": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "binary_version": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "build_commit": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "pack_path": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "pack_size_bytes": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "quant": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "engine_flags": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "filesystem": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "storage_medium": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "max_running": {
+          "value": 8,
+          "source": "--server-meta"
+        },
+        "max_queue": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "slots_per_gpu": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "kv_cache_caps": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "spec_flags": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "cuda_graphs": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "gpu_mode": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "gpu_devices": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "kv": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "ple_io": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "row_cache": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "ssd_read_gbps": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "tier_hits": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "tested_patches": {
+          "value": "not supplied",
+          "source": "not supplied"
+        }
+      },
+      "values": {
+        "host": "Siemens LiteLLM gateway free routes (cloud API)",
+        "guest_vm": "not supplied",
+        "guest_kernel": "not supplied",
+        "gpu0": "not supplied",
+        "gpu1": "not supplied",
+        "driver_cuda": "not supplied",
+        "power_limit": "not supplied",
+        "vfio": "not supplied",
+        "egpu_link": "not supplied",
+        "pool_params": "not supplied",
+        "binary_sha256": "not supplied",
+        "pack_sha256": "not supplied",
+        "basalt_bench": "not supplied",
+        "timestamp": "not supplied",
+        "gpu_inventory": "not supplied",
+        "gpu_uuid": "not supplied",
+        "gpu_bdf": "not supplied",
+        "gpu_power_limit_w": "not supplied",
+        "gpu_power_draw_w": "not supplied",
+        "gpu_vram_used_mib": "not supplied",
+        "gpu_vram_total_mib": "not supplied",
+        "gpu_sm_clock_mhz": "not supplied",
+        "cpu_model": "not supplied",
+        "cpu_load": "not supplied",
+        "ram_total_gib": "not supplied",
+        "ram_available_gib": "not supplied",
+        "binary_path": "not supplied",
+        "binary_version": "not supplied",
+        "build_commit": "not supplied",
+        "pack_path": "not supplied",
+        "pack_size_bytes": "not supplied",
+        "quant": "not supplied",
+        "engine_flags": "not supplied",
+        "filesystem": "not supplied",
+        "storage_medium": "not supplied",
+        "max_running": 8,
+        "max_queue": "not supplied",
+        "slots_per_gpu": "not supplied",
+        "kv_cache_caps": "not supplied",
+        "spec_flags": "not supplied",
+        "cuda_graphs": "not supplied",
+        "gpu_mode": "not supplied",
+        "gpu_devices": "not supplied",
+        "kv": "not supplied",
+        "ple_io": "not supplied",
+        "row_cache": "not supplied",
+        "ssd_read_gbps": "not supplied",
+        "tier_hits": "not supplied",
+        "tested_patches": "not supplied"
+      },
+      "supplied_fields": [
+        "host",
+        "max_running"
+      ],
+      "missing_fields": [
+        "guest_vm",
+        "guest_kernel",
+        "gpu0",
+        "gpu1",
+        "driver_cuda",
+        "power_limit",
+        "vfio",
+        "egpu_link",
+        "pool_params",
+        "binary_sha256",
+        "pack_sha256",
+        "basalt_bench",
+        "timestamp",
+        "gpu_inventory",
+        "gpu_uuid",
+        "gpu_bdf",
+        "gpu_power_limit_w",
+        "gpu_power_draw_w",
+        "gpu_vram_used_mib",
+        "gpu_vram_total_mib",
+        "gpu_sm_clock_mhz",
+        "cpu_model",
+        "cpu_load",
+        "ram_total_gib",
+        "ram_available_gib",
+        "binary_path",
+        "binary_version",
+        "build_commit",
+        "pack_path",
+        "pack_size_bytes",
+        "quant",
+        "engine_flags",
+        "filesystem",
+        "storage_medium",
+        "max_queue",
+        "slots_per_gpu",
+        "kv_cache_caps",
+        "spec_flags",
+        "cuda_graphs",
+        "gpu_mode",
+        "gpu_devices",
+        "kv",
+        "ple_io",
+        "row_cache",
+        "ssd_read_gbps",
+        "tier_hits",
+        "tested_patches"
+      ],
+      "placeholder": "not supplied"
+    },
+    "tools": {
+      "betterbench": {
+        "version": "26.12.3.0",
+        "revision": "904f018978160c1f27fdda7c8b0032d5f2da1d40"
+      },
+      "basalt_bench": "not supplied"
+    }
+  },
+  "cold": {
+    "definition": "engine load + first prefill (before warmup); reported on its own line and never used for the warm comparison",
+    "load_s": "not supplied",
+    "load_s_source": "not supplied",
+    "first_prefill": [],
+    "first_prefill_status": "not supplied"
+  },
+  "cold_warm": {
+    "definition": {
+      "cold": "engine load + first prefill (before warmup); reported on its own line and never used for the warm comparison",
+      "warm": "headline; measured only after at least 2 warmup passes per category (decode) and 2 prefill warmup passes; client preconditions are checkable, server ARC/pagecache warmth requires a server-adapter verification"
+    },
+    "headline": "warm",
+    "preconditions": {},
+    "prefix_cache_hits": {
+      "prefill": 0,
+      "concurrency": 0
+    },
+    "warm_verification": {
+      "status": "client_preconditions_only",
+      "source": "not supplied",
+      "arc_state": "not supplied",
+      "note": "ARC/pagecache warmth on the server cannot be verified from an HTTP client; requires a server-adapter field"
+    },
+    "cold_contaminated": false,
+    "contaminated_reasons": [],
+    "reasons": [],
+    "cold": {
+      "definition": "engine load + first prefill (before warmup); reported on its own line and never used for the warm comparison",
+      "load_s": "not supplied",
+      "load_s_source": "not supplied",
+      "first_prefill": [],
+      "first_prefill_status": "not supplied"
+    }
+  },
+  "engine_fields": {
+    "fields": {
+      "expert_vram_hit_pct": {
+        "mean": null,
+        "n": 0,
+        "sources": [],
+        "status": "not supplied",
+        "definition": "share of expert lookups served from VRAM in the measurement window; requires server-reported counter/per-request value (engine log or timings adapter), not derivable from client HTTP timing"
+      },
+      "ple_rc_hit_pct": {
+        "mean": null,
+        "n": 0,
+        "sources": [],
+        "status": "not supplied",
+        "definition": "share of PLE row-cache lookups served from the cache; requires server-side counter/per-request value"
+      },
+      "ple_rc_fill_pct": {
+        "mean": null,
+        "n": 0,
+        "sources": [],
+        "status": "not supplied",
+        "definition": "PLE row-cache occupancy as percentage of capacity; requires server-side gauge/counter"
+      }
+    },
+    "phases": {},
+    "missing": [
+      "expert_vram_hit_pct",
+      "ple_rc_hit_pct",
+      "ple_rc_fill_pct"
+    ],
+    "definitions": {
+      "expert_vram_hit_pct": "share of expert lookups served from VRAM in the measurement window; requires server-reported counter/per-request value (engine log or timings adapter), not derivable from client HTTP timing",
+      "ple_rc_hit_pct": "share of PLE row-cache lookups served from the cache; requires server-side counter/per-request value",
+      "ple_rc_fill_pct": "PLE row-cache occupancy as percentage of capacity; requires server-side gauge/counter"
+    },
+    "client_limitation": "HTTP client timing cannot observe engine internals; values are only present when the server response or a server adapter explicitly supplied them."
+  },
+  "run_id": null,
+  "schema_version": 4,
+  "comment": "Cloud concurrency sweep C1..C8; provider max_running not verified, declared ceiling only",
+  "comment_keys": {},
+  "baseline_ref": null,
+  "power_series": {
+    "schema": "power-series/1",
+    "available": false,
+    "reason": "no power log supplied (--power-log or --note power_log=/path)",
+    "unit": "W",
+    "time_unit": "s",
+    "n": 0,
+    "interval_s": null,
+    "t0": null,
+    "t0_epoch_s": null,
+    "duration_s": null,
+    "mean_w": null,
+    "min_w": null,
+    "max_w": null,
+    "gpu_index": null,
+    "gpu_uuid": null,
+    "gpu_count": 0,
+    "gpu_uuids": [],
+    "gpus": {},
+    "samples": [],
+    "rows_skipped": 0,
+    "duplicate_rows": 0
+  },
+  "power_energy": {
+    "unit": "J",
+    "method": "trapezoid",
+    "available": false,
+    "reason": "no power log supplied (--power-log or --note power_log=/path)",
+    "phases": {
+      "concurrency": {
+        "start": 1798860399.3835042,
+        "end": 1798860586.1006875,
+        "duration_s": null,
+        "covered_s": null,
+        "coverage_fraction": null,
+        "energy_j": null,
+        "energy_per_token_j": null,
+        "tokens": 19495.0,
+        "token_basis": "decode_tokens",
+        "reason": "no power log supplied (--power-log or --note power_log=/path)"
+      }
+    },
+    "total": {
+      "start": 1798860399.383499,
+      "end": 1798860586.1008804,
+      "duration_s": null,
+      "covered_s": null,
+      "coverage_fraction": null,
+      "energy_j": null,
+      "energy_per_token_j": null,
+      "tokens": null,
+      "token_basis": null,
+      "reason": "no power log supplied (--power-log or --note power_log=/path)"
+    }
+  },
+  "report_meta": {
+    "render_ms": 7.233,
+    "render_gif_ms": null,
+    "render_gif_reason": "kein GIF im HTML-Render erzeugt",
+    "render_gif_calls": 0,
+    "render_channels": [
+      "markdown",
+      "html"
+    ],
+    "render_timing": "time.perf_counter",
+    "render_scope": "Report-Render gesamt (Markdown+HTML im Aufruf) und GIF-Pfad animated_watt_gif/animated_pareto_gif inkl. Frames + encode_gif (ein Timer je Aufruf, kein Per-Frame-Timer)"
+  }
+}

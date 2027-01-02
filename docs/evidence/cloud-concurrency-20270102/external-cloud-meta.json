@@ -1,0 +1,6 @@
+{
+  "host": "Siemens LiteLLM gateway free routes (cloud API)",
+  "source": "owner-requested cloud concurrency sweep; provider max_running not exposed",
+  "max_running": 8,
+  "max_running_basis": "client-declared sweep ceiling for C1..C8, not a verified provider capacity; queueing/rate-limit effects are observable and recorded"
+}
