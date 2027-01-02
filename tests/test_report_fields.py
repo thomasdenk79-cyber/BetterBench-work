@@ -276,3 +276,27 @@ def test_owner_required_report_fields_standard_multicategory():
     # present as measurements; here single-stream detail carries the rows.
     for cat in cats:
         assert f"| {cat} |" in full_md
+
+
+def test_run_provider_flag_is_recorded_and_rendered(server, tmp_path):
+    import json
+    from pathlib import Path
+    from betterbench.cli import main
+    root = Path(__file__).resolve().parents[1]
+    out = tmp_path / "results.json"
+    main([
+        "run", "--endpoint", server(), "--model", "mock", "--decode",
+        "--corpus", str(root / "config/basalt-bench-corpus"),
+        "--config", str(root / "config/bb-basalt-bench-parity.json"),
+        "--passes", "1", "--warmup", "0", "--provider", "prov-test",
+        "--out", str(out), "--no-html",
+    ])
+    results = json.loads(out.read_text())
+    assert results["env"]["provider"] == "prov-test"
+    model = b4_report.build_run_b4(results)
+    md = b4_report.render_run_overview_md(model)
+    html = b4_report.render_run_overview_html(model)
+    for text in (md, html):
+        assert "prov-test" in text
+        assert "Client-PC: CPU" in text
+        assert "Swapping" in text
