@@ -129,3 +129,76 @@ field names remain unchanged.
 - Report `host`/`sampling`/`corpus version` remain legacy-envelope unknowns for
   smart-run documents; human/vision re-sight of the new report rendering is
   still pending.
+
+## SOTA additive extensions + adversarial hardening (2027-01-02, working tree on top of fa0d1f2)
+
+Owner approved the only contract-semantics item (P0-1 outcome/state verifier) on
+2027-01-02; all other items are additive and documented in
+`docs/CONTRACT-INTERFACE.md` §13. Research mapping/sources:
+`docs/evidence/SOTA-RESEARCH-20270101.md`.
+
+- **Adversarial hardening (13 defects fixed, `tests/test_adversarial_hardening.py`)**:
+  power-sidecar negative/non-finite rejection, lock-free signal stop, gap-marker
+  closing, final-sample timeout bound, knob bounds, unique pid+nonce temp +
+  exclusive `os.link` publish; power gap interval union and per-GPU coverage;
+  wall/monotonic domain guard in `_saved_power_groups`; `power-attach` staged
+  bundle and source-sidecar update; fairness single-source usefulness
+  (`fairness.usefulness_of`) in reports/rollups.
+- **P0-1 outcome verifier + `pass^k`** (`trajectory.py`, `fairness.py`):
+  additive `declared_outcome|outcome_verifier` enum, explicit declarations only
+  (never `_filler`/category inference), `outcome_check`/`declared_task_key`,
+  tri-state quality/fact probes kept separate. `pass^k` headline is `null`+
+  reason when any group is unknown; known-only value has explicit denominator.
+- **P0-3 multi-engine telemetry** (`server_kv.py`, `trajectory.py`,
+  `b4_report.py`): declarative `basalt|vllm|sglang|dcgm` metric map, `# TYPE`
+  semantics, scope/TP guards, `field_sources`/`metric_types`, KV-block
+  diagnostics, explicit multi-GPU `field_aggregation` (sum bytes/power/energy,
+  max temp/util; ambiguous ratios null+reason), stale samples null all additive
+  fields, and `_observe_telemetry` propagates them without fabricating values.
+- **P0-4 compaction prefix-cache disruption + critical-path share**
+  (`trajectory.py`, `fairness.py`): disruption from monotonic counter deltas
+  between pre and first post-compaction sample (`counter_delta` basis), never
+  difference of cumulative lifetime ratios; critical-path share is the union of
+  compaction intervals over measured wall window/span, never summed durations;
+  absent evidence -> `null` + reason.
+- **P0-5 ABBA statistics** (`b4_report.py`, `metrics.py`): paired cycles with
+  95% CI, noise floor, explicit `inconclusive`; incomplete cycles set means/
+  deltas/CI to `null` + reason (no partial means); strict A1,B1,B2,A2 identity
+  preserved.
+- **P0-6 SLO goodput + P1-9 energy transparency** (`fairness.py`,
+  `b4_report.py`): declarative `slo` thresholds, separate `slo_goodput_per_s`/
+  `slo_attainment_pct` with consistent per-metric denominators; gross energy,
+  matched `energy_per_output_token_j` excluding `excluded_from_aggregates`,
+  ISL/OSL distributions/medians, `energy_boundary=gpu_board`,
+  `non_gpu_energy=not_measured` caveat.
+- **P1-7/P1-8/P2-10** (`b4_report.py`, `html_report.py`, `report.py`,
+  `cli.py`): static-first loop-forever GIFs with visible keyboard-accessible
+  Play/Pause (`>=24x24 px`, `aria-pressed` semantics, reduced-motion/no-JS
+  fallback), `<details>` data tables under SVG charts, single-file offline
+  HTML (0 external resources); `--csv/--csv-out` sidecars `measurements.csv`/
+  `rollups.csv` with explicit `*_reason` columns from the same normalized
+  model; `claim_type` + budget line; `run/smart-run --no-top-k` omits `top_k`
+  and recomputes the resolved profile hash/provenance.
+- **Live free-route validation** (`docs/evidence/local-models-20270101/`):
+  tiny C1 smoke runs on Siemens DeepSeek 4.1 Flash, Siemens Glimmer, Beam,
+  Iceman (with `--no-top-k` + 512-token reasoning budget), and local-failover;
+  smoke-level only, not publishable benchmarks.
+
+### Verification (2027-01-02)
+
+- DeepSeek 4.1 Flash over-review found blockers; all P0/P1 blockers were fixed
+  and re-reviewed. Final DeepSeek recheck: **APPROVE** (both residual P1s
+  confirmed fixed, no regressions). Hy41 adversarial pass fixed 13 defects
+  (30 tests).
+- `.venv/bin/python -m pytest -q` -> **992 passed in 236.40 s**.
+- `git diff --check` clean; `uv.lock` remains untracked/preserved.
+- All local commits; **no push** per owner rule.
+
+### Remaining limits (not proven live)
+
+- No post-hardening power-aligned live run with `power-attach` and no matched
+  A/B/ABBA arm; no 50k/200k canonical lengths; no human/vision PNG sign-off.
+- Live server telemetry series for non-Basalt engines (vLLM/SGLang/DCGM) are
+  mapping-tested only, not verified against a live exporter in this pass.
+- Free-route smoke numbers are route-as-observed, not fixed-backend or
+  publishable numbers.

@@ -1,0 +1,2 @@
+{"id": "tiny-prose-1", "category": "prose", "input_len_bucket": "short", "output_len_bucket": "short", "max_tokens": 32, "messages": [{"role": "user", "content": "Write one short sentence about the sea."}]}
+{"id": "tiny-prose-2", "category": "prose", "input_len_bucket": "short", "output_len_bucket": "short", "max_tokens": 32, "messages": [{"role": "user", "content": "Write one short sentence about winter."}]}

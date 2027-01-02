@@ -1,0 +1,14 @@
+{
+  "temperature": 0.7,
+  "warmup": 1,
+  "runs_per_category": 2,
+  "unique_nonce": true,
+  "run_concurrency": false,
+  "concurrency_levels": [1],
+  "run_prefill": false,
+  "run_cache": false,
+  "weights": { "prose": 1.0 },
+  "timeout_s": 45.0,
+  "report_detail": "compact",
+  "system_sampling": false
+}

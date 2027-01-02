@@ -1,0 +1,112 @@
+<!doctype html><html><head><meta charset="utf-8"><title>BetterBench — beam-free (compact)</title><style>body{font-family:system-ui,sans-serif;max-width:1100px;margin:2rem auto;padding:0 1rem}pre{white-space:pre-wrap;font:13px/1.45 ui-monospace,monospace}</style></head><body><h1>BetterBench — beam-free (compact)</h1><pre>## Überblick: was wurde gemessen
+
+**Datenstatus:** gespeicherte Rohdaten
+
+**Urteil / Kurzfassung:** Prefill 364.8 tok/s · Decode 73.2 tok/s — Einschränkung: SSD-Leserate nicht geliefert (not supplied)
+
+**Modell:** beam-free · **GPU:** not supplied · **Engine/Patch:** not supplied; not supplied · **Methode:** client_http_stream (HTTP-Stream, inkl. Netz/Parse) · Tokenisierung: server_usage · Prefix-Cache kalt (Nonce je Lauf)
+
+| Headline | Wert | Quelle |
+|---|---:|---|
+| Prefill tok/s (Headline) | 364.8 | single_stream pp_tps median (client TTFT) |
+| Decode tok/s | 73.2 | single-stream token-weighted decode |
+| Energie / Token | not supplied | not supplied |
+
+| Messgegenstand | Wert |
+|---|---|
+| Modell | beam-free |
+| GPU | not supplied |
+| Checkpoint | not supplied · SHA not supplied |
+| Engine | not supplied · SHA not supplied |
+| Getestete PR-Patches | not supplied |
+| Methode | client_http_stream (HTTP-Stream, inkl. Netz/Parse) · Tokenisierung: server_usage · Prefix-Cache kalt (Nonce je Lauf) |
+| Host / Zeit | not supplied · 2027-01-01T19:13:40+0100 |
+
+**Wichtigste Einschränkungen / Urteil:**
+
+- SSD-Leserate nicht geliefert (not supplied)
+- 16 Pflichtfelder fehlen: GPU-Modell, GPU-Wattlimit, GPU-VRAM belegt / gesamt, GPU-Wattverbrauch (letzte Probe / Peak), CPU-Modell …
+- keine Leistungsreihe (Wattkurve/Energie ehrlich offen)
+- kein Energie/Token-Wert (Energie oder Tokenzahl fehlt)
+
+### Pflichtfelder je Lauf
+
+*Quelle: results machine.server/server_adapter. Fehlende Metadaten bleiben `not supplied`.*
+
+| Feld | Wert |
+|---|---|
+| GPU-Modell | not supplied |
+| GPU-Wattlimit | not supplied |
+| GPU-VRAM belegt / gesamt | not supplied |
+| GPU-Wattverbrauch (letzte Probe / Peak) | not supplied (no power log supplied (--power-log or --note power_log=/path)) |
+| CPU-Modell | not supplied |
+| CPU-Last | not supplied |
+| SSD-Typ / Größe | not supplied · size not supplied (not in guest meta) |
+| SSD-Leserate | not supplied (not derivable from guest meta) |
+| KV-/Expert-Hit-Rate | not supplied (keine verifizierte Server-Telemetrie; ein Stock-Sample ist keine Demand-Hit-Rate) |
+| KV-/Expert-Residency-Volumen | not supplied (keine Server-KV-/Expert-Volumina im Rohergebnis; kein Client-History-/VRAM-Proxy) |
+| Checkpoint-Pfad | not supplied |
+| Checkpoint-Größe / Quantisierung | not supplied |
+| Checkpoint-SHA-256 | not supplied |
+| Engine-Version / Pfad | not supplied |
+| Engine-SHA-256 | not supplied |
+| Getestete PR-Patches | not supplied |
+
+### Server-Telemetrie (KV / Expert / PLE)
+
+| Feld | Wert |
+|---|---|
+| kv_allocated_tokens | not supplied |
+| kv_reserved_tokens | not supplied |
+| kv_used_tokens | not supplied |
+| kv_capacity_tokens | not supplied |
+| kv_free_tokens | not supplied |
+| kv_active_tokens | not supplied |
+| kv_retained_tokens | not supplied |
+| kv_pinned_tokens | not supplied |
+| kv_reclaimable_tokens | not supplied |
+| kv_active_blocks | not supplied |
+| kv_retained_blocks | not supplied |
+| kv_pinned_blocks | not supplied |
+| kv_reclaimable_blocks | not supplied |
+| expert_demand_hit_rate | not supplied |
+| expert_lookups_total | not supplied |
+| expert_lookups_delta | not supplied |
+| expert_eligible_lookups_delta | not supplied |
+| expert_resident_gpu_bytes | not supplied |
+| expert_resident_peer_bytes | not supplied |
+| expert_resident_ram_bytes | not supplied |
+| expert_resident_ssd_bytes | not supplied |
+| ple_logical_bytes | not supplied |
+| ple_allocated_bytes | not supplied |
+| ple_mapped_bytes | not supplied |
+| ple_resident_unique_bytes | not supplied |
+| ple_ssd_only_bytes | not supplied |
+
+events: not supplied (keine serverseitigen Lifecycle-Events)
+
+### Leistung, Wattkurve und Energie
+
+- Wattkurve: not supplied (no power log supplied (--power-log or --note power_log=/path))
+
+### Watt-Zeitreihe (1-Hz, t_rel_s / W)
+
+Keine Watt-Zeitreihe (not supplied).
+
+| Stufe | Energie (J) | Tokens | Energie/Token (J) | Abdeckung (s) |
+|---|---:|---:|---:|---:|
+| phase: single_stream | not supplied | 64 | not supplied | not supplied |
+| total: total | not supplied | not supplied | not supplied | not supplied |
+
+
+## 4. Core table (warm headline) — BetterBench
+
+| Cell (FS · IO · RC) | Modus | Kat. | Prefill tok/s | Decode agg tok/s | ms/window | passes/s | TTFT p95 ms | TPOT p95 ms | Expert-VRAM-Hit % | PLE-RC Hit % / Füll % |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|
+| unique_nonce=True · prefill_cacheable=False | TP1 solo | prose | 364.8 | 73.2 | 16.62 | 60.2 | 463.6 | 13.82 | not supplied | not supplied / not supplied |
+
+*Mode: warm ⚠ cold_contaminated. `not supplied` marks fields an HTTP client cannot observe or fields owned by merged Stufe A (p95/TPOT/ms/window/passes/s); they are read here when present and never estimated.*
+*Definitions: Expert-VRAM-Hit = share of expert lookups served from VRAM in the window; PLE-RC Hit/Füll = row-cache hit share and occupancy of capacity; only explicit server/adapter values are accepted (never derived from HTTP timings).*
+
+ℹ Full report: docs/evidence/local-models-20270101/runs/beam-free/results.json
+</pre></body></html>

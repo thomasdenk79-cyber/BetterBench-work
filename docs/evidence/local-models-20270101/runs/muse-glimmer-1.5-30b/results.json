@@ -1,0 +1,2395 @@
+{
+  "schema": 3,
+  "betterbench_version": "26.12.3.0",
+  "corpus_version": "1.0",
+  "config": {
+    "temperature": 0.7,
+    "top_p": 0.95,
+    "top_k": 20,
+    "seed": null,
+    "greedy": false,
+    "chat_template_kwargs": null,
+    "warmup": 1,
+    "runs_per_category": 2,
+    "unique_nonce": true,
+    "category_order": null,
+    "run_single_stream": true,
+    "concurrency_levels": [
+      1
+    ],
+    "concurrency_requests": 48,
+    "run_concurrency": false,
+    "auto_concurrency_scale": false,
+    "concurrency_scale_levels": [
+      8,
+      12
+    ],
+    "concurrency_scale_min_efficiency": 0.8,
+    "run_prefill": false,
+    "prefill_depths": [
+      2000,
+      8000,
+      16000,
+      32000,
+      64000
+    ],
+    "prefill_runs": 8,
+    "prefill_warmup": 2,
+    "prefill_max_tokens": 16,
+    "prefill_ctx_margin": 256,
+    "prefill_cacheable": false,
+    "run_cache": false,
+    "cache_sessions": 4,
+    "cache_turns": 8,
+    "cache_seed_tokens": 4096,
+    "cache_reply_max_tokens": 128,
+    "concurrency_multiturn": false,
+    "max_model_len": null,
+    "weights": {
+      "prose": 1.0
+    },
+    "conf": 0.95,
+    "target_mde_pct": 1.0,
+    "ab_max_pairs": 200,
+    "ab_min_pairs": 12,
+    "abba_repetitions": 1,
+    "abba_max_cycles": 1,
+    "abba_ci_width_pct": null,
+    "timeout_s": 45.0,
+    "reasoning_effort": null,
+    "report_detail": "compact",
+    "system_sampling": false,
+    "system_sample_interval_s": 1.0,
+    "client_gpu_indices": null
+  },
+  "env": {
+    "timestamp": "2027-01-01T19:14:17+0100",
+    "host": "hp",
+    "os": "Linux-7.4.0-6-cachyos-bmq-lto-x86_64-with-glibc2.44",
+    "python": "3.12.16",
+    "endpoint": "http://192.168.0.123:4000/v1",
+    "model": "muse-glimmer-1.5-30b",
+    "hardware_source": "client_local",
+    "revision": "fa0d1f28800e517490f63441dc3b19fa7faba297",
+    "command": [
+      "run",
+      "--config",
+      "docs/evidence/local-models-20270101/tiny.json",
+      "--endpoint",
+      "http://192.168.0.123:4000/v1",
+      "--model",
+      "muse-glimmer-1.5-30b",
+      "--api-key",
+      "<redacted>",
+      "--corpus",
+      "docs/evidence/local-models-20270101/tiny-prose-corpus",
+      "--categories",
+      "prose",
+      "--warmup",
+      "1",
+      "--name",
+      "muse-glimmer-1.5-30b-tiny",
+      "--out",
+      "docs/evidence/local-models-20270101/runs/muse-glimmer-1.5-30b/results.json"
+    ],
+    "warm_cold": "cold",
+    "categories": [
+      "prose"
+    ],
+    "notes": {},
+    "fixture_order": [
+      "prose"
+    ],
+    "corpus_hash": "0768dde0f7739975d7f61874aac742e47a4d634c1706106337d19f9814dff760",
+    "corpus_sources": [
+      "corpus:prose"
+    ],
+    "max_model_len": null
+  },
+  "server_meta": {
+    "status": "unknown",
+    "available": false,
+    "reason": "server metadata not supplied (--server-meta missing); C1-only run without a concurrency stage allowed (gate at C=1 trivially satisfied)"
+  },
+  "single_stream": {
+    "prose": [
+      {
+        "ok": true,
+        "category": "prose",
+        "prompt_id": "tiny-prose-1",
+        "ttft_ms": 235.810637997929,
+        "update_gaps_ms": [
+          16.947750002145767,
+          32.492372032720596,
+          16.367182950489223,
+          17.000614025164396,
+          16.528245992958546,
+          16.346979013178498,
+          16.644210962112993,
+          15.875450044404715,
+          16.706949973013252,
+          16.279442992527038,
+          16.982844041194767,
+          16.62295695859939,
+          16.21035602875054,
+          16.77137700608,
+          16.320012975484133,
+          17.99026899971068,
+          15.66204201662913,
+          16.49292098591104,
+          16.453658987302333,
+          16.432975011412054,
+          16.084990988019854,
+          17.557226994540542,
+          15.796256018802524,
+          19.692120025865734,
+          29.820828000083566,
+          17.835019971244037
+        ],
+        "tokens_per_update": 1.1851851851851851,
+        "chunking": "batched",
+        "decode_tps": 66.82257840016794,
+        "decode_wall_ms": 463.91505299834535,
+        "token_source": "server_usage",
+        "prompt_token_source": "server_usage",
+        "temperature": 0.7,
+        "total_tps": 45.38283039733942,
+        "pp_tps": 708.1953614046313,
+        "prompt_tokens": 167,
+        "completion_tokens": 32,
+        "cached_tokens": 128,
+        "n_chunks": 27,
+        "chunk_token_mismatch": true,
+        "finish_reason": "length",
+        "ttfa_ms": null,
+        "reasoning_source": "channel",
+        "reasoning_chars": 110,
+        "answer_chars": 0,
+        "reasoning_chunks": 27,
+        "answer_chunks": 0,
+        "reasoning_tokens_est": 32,
+        "answer_tokens_est": 0,
+        "reasoning_tokens": 29,
+        "answer_tokens": 3,
+        "reasoning_tokens_source": "usage.completion_tokens_details.reasoning_tokens",
+        "truncated_in_reasoning": true,
+        "wall_ms": 705.1124779973179,
+        "error": null,
+        "engine": null,
+        "timings": null,
+        "client_overhead": null,
+        "schema_version": 4,
+        "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+        "origin_ns": 310255582164275,
+        "events": [
+          {
+            "seq": 0,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 0,
+            "kind": "start",
+            "source": "client"
+          },
+          {
+            "seq": 1,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 187167515,
+            "kind": "role",
+            "role": "assistant",
+            "channel": "meta",
+            "source": "server_meta"
+          },
+          {
+            "seq": 2,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 235810638,
+            "kind": "first_semantic",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 3,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 235810638,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 4,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 252758388,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 5,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 285250760,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 6,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 301617943,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 7,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 318618557,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 8,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 335146803,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 9,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 351493782,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 10,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 368137993,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 11,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 384013443,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 12,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 400720393,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 13,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 416999836,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 14,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 433982680,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 15,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 450605637,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 16,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 466815993,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 17,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 483587370,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 18,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 499907383,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 19,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 517897652,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 20,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 533559694,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 21,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 550052615,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 22,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 566506274,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 23,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 582939249,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 24,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 599024240,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 25,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 616581467,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 26,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 632377723,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 27,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 652069843,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 28,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 681890671,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 29,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 699725691,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 30,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 699787321,
+            "kind": "finish",
+            "source": "server",
+            "reason": "length"
+          },
+          {
+            "seq": 31,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 702535784,
+            "kind": "usage",
+            "source": "server_usage",
+            "prompt_tokens": 167,
+            "completion_tokens": 32
+          },
+          {
+            "seq": 32,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 705044370,
+            "kind": "terminator",
+            "source": "client"
+          },
+          {
+            "seq": 33,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 705112478,
+            "kind": "end",
+            "source": "client"
+          }
+        ],
+        "first_bundle_tokens": null,
+        "incremental_decode_tps": null,
+        "decode_tps_basis": "compatibility_proxy_first_bundle_1",
+        "token_evidence": {
+          "output_tokens": 32,
+          "output_source": "server_usage",
+          "first_bundle_tokens": null,
+          "incremental_tokens": null,
+          "incremental_decode_tps": null,
+          "updates": 27,
+          "prompt_tokens": 167,
+          "cached_tokens": 128,
+          "issues": []
+        },
+        "channel_counts": {
+          "content_updates": 0,
+          "reasoning_updates": 27,
+          "tool_updates": 0,
+          "content_chars": 0,
+          "reasoning_chars": 110,
+          "tool_chars": 0,
+          "reasoning_tokens": 29,
+          "answer_tokens": 3
+        },
+        "validation_issues": [],
+        "raw_delivery_gaps_ms": [
+          16.947750002145767,
+          32.492372032720596,
+          16.367182950489223,
+          17.000614025164396,
+          16.528245992958546,
+          16.346979013178498,
+          16.644210962112993,
+          15.875450044404715,
+          16.706949973013252,
+          16.279442992527038,
+          16.982844041194767,
+          16.62295695859939,
+          16.21035602875054,
+          16.77137700608,
+          16.320012975484133,
+          17.99026899971068,
+          15.66204201662913,
+          16.49292098591104,
+          16.453658987302333,
+          16.432975011412054,
+          16.084990988019854,
+          17.557226994540542,
+          15.796256018802524,
+          19.692120025865734,
+          29.820828000083566,
+          17.835019971244037
+        ],
+        "update_count": 27,
+        "terminal_status": "length",
+        "completed": false,
+        "partial": false,
+        "partial_updates": 27,
+        "partial_output_tokens": 32,
+        "tool_only": false,
+        "tool_call_chunks": 0,
+        "tool_calls": []
+      },
+      {
+        "ok": true,
+        "category": "prose",
+        "prompt_id": "tiny-prose-2",
+        "ttft_ms": 203.83918000152335,
+        "update_gaps_ms": [
+          13.6853419826366,
+          30.023765983060002,
+          14.139103004708886,
+          25.187371007632464,
+          31.735747994389385,
+          0.04438200267031789,
+          5.254075978882611,
+          12.52266502706334,
+          15.41446999181062,
+          14.750874019227922,
+          14.877487963531166,
+          15.835077036172152,
+          13.597337005194277,
+          14.734165975823998,
+          15.139892988372594,
+          14.697407023049891,
+          15.461712959222496,
+          14.712886011693627,
+          15.469077043235302,
+          14.506693987641484,
+          14.939859975129366,
+          14.635086001362652,
+          15.128505998291075,
+          15.465598029550165,
+          18.398619955405593,
+          28.194495011121035
+        ],
+        "tokens_per_update": 1.2307692307692308,
+        "chunking": "batched",
+        "decode_tps": 74.0649243646454,
+        "decode_wall_ms": 418.551699956879,
+        "token_source": "server_usage",
+        "prompt_token_source": "server_usage",
+        "temperature": 0.7,
+        "total_tps": 50.903334147858004,
+        "pp_tps": 824.1791396469731,
+        "prompt_tokens": 168,
+        "completion_tokens": 32,
+        "cached_tokens": 128,
+        "n_chunks": 27,
+        "chunk_token_mismatch": true,
+        "finish_reason": "length",
+        "ttfa_ms": null,
+        "reasoning_source": "channel",
+        "reasoning_chars": 109,
+        "answer_chars": 0,
+        "reasoning_chunks": 27,
+        "answer_chunks": 0,
+        "reasoning_tokens_est": 32,
+        "answer_tokens_est": 0,
+        "reasoning_tokens": 29,
+        "answer_tokens": 3,
+        "reasoning_tokens_source": "usage.completion_tokens_details.reasoning_tokens",
+        "truncated_in_reasoning": true,
+        "wall_ms": 628.6425149883144,
+        "error": null,
+        "engine": null,
+        "timings": null,
+        "client_overhead": null,
+        "schema_version": 4,
+        "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+        "origin_ns": 310256288295440,
+        "events": [
+          {
+            "seq": 0,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 0,
+            "kind": "start",
+            "source": "client"
+          },
+          {
+            "seq": 1,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 159164953,
+            "kind": "role",
+            "role": "assistant",
+            "channel": "meta",
+            "source": "server_meta"
+          },
+          {
+            "seq": 2,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 203839180,
+            "kind": "first_semantic",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 3,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 203839180,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 4,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 217524522,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 5,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 247548288,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 6,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 261687391,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 7,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 286874762,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 8,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 318610510,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 9,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 318654892,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 10,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 323908968,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 11,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 336431633,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 12,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 351846103,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 13,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 366596977,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 14,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 381474465,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 15,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 397309542,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 16,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 410906879,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 17,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 425641045,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 18,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 440780938,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 19,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 455478345,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 20,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 470940058,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 21,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 485652944,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 22,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 501122021,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 23,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 515628715,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 24,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 530568575,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 25,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 545203661,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 26,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 560332167,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 27,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 575797765,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 28,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 594196385,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 29,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 622390880,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 30,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 622435738,
+            "kind": "finish",
+            "source": "server",
+            "reason": "length"
+          },
+          {
+            "seq": 31,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 625568150,
+            "kind": "usage",
+            "source": "server_usage",
+            "prompt_tokens": 168,
+            "completion_tokens": 32
+          },
+          {
+            "seq": 32,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 628581167,
+            "kind": "terminator",
+            "source": "client"
+          },
+          {
+            "seq": 33,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 628642515,
+            "kind": "end",
+            "source": "client"
+          }
+        ],
+        "first_bundle_tokens": null,
+        "incremental_decode_tps": null,
+        "decode_tps_basis": "compatibility_proxy_first_bundle_1",
+        "token_evidence": {
+          "output_tokens": 32,
+          "output_source": "server_usage",
+          "first_bundle_tokens": null,
+          "incremental_tokens": null,
+          "incremental_decode_tps": null,
+          "updates": 27,
+          "prompt_tokens": 168,
+          "cached_tokens": 128,
+          "issues": []
+        },
+        "channel_counts": {
+          "content_updates": 0,
+          "reasoning_updates": 27,
+          "tool_updates": 0,
+          "content_chars": 0,
+          "reasoning_chars": 109,
+          "tool_chars": 0,
+          "reasoning_tokens": 29,
+          "answer_tokens": 3
+        },
+        "validation_issues": [],
+        "raw_delivery_gaps_ms": [
+          13.6853419826366,
+          30.023765983060002,
+          14.139103004708886,
+          25.187371007632464,
+          31.735747994389385,
+          0.04438200267031789,
+          5.254075978882611,
+          12.52266502706334,
+          15.41446999181062,
+          14.750874019227922,
+          14.877487963531166,
+          15.835077036172152,
+          13.597337005194277,
+          14.734165975823998,
+          15.139892988372594,
+          14.697407023049891,
+          15.461712959222496,
+          14.712886011693627,
+          15.469077043235302,
+          14.506693987641484,
+          14.939859975129366,
+          14.635086001362652,
+          15.128505998291075,
+          15.465598029550165,
+          18.398619955405593,
+          28.194495011121035
+        ],
+        "update_count": 27,
+        "terminal_status": "length",
+        "completed": false,
+        "partial": false,
+        "partial_updates": 27,
+        "partial_output_tokens": 32,
+        "tool_only": false,
+        "tool_call_chunks": 0,
+        "tool_calls": []
+      }
+    ]
+  },
+  "system": {
+    "enabled": false,
+    "samples": 0,
+    "fields": {},
+    "per_phase": {},
+    "gpus": {},
+    "missing": {},
+    "overhead": {
+      "polls": 0
+    },
+    "warnings": [],
+    "scope": "client_machine"
+  },
+  "sample_gate": {
+    "rule": "n * min(pct, 100-pct) / 100 >= 5",
+    "under_sampled": [
+      {
+        "section": "single_stream",
+        "key": "prose",
+        "metric": "ttft_p99",
+        "n": 2,
+        "need": 500
+      },
+      {
+        "section": "single_stream",
+        "key": "prose",
+        "metric": "ttft_p95",
+        "n": 2,
+        "need": 100
+      },
+      {
+        "section": "single_stream",
+        "key": "prose",
+        "metric": "update_p99",
+        "n": 51,
+        "need": 500
+      }
+    ]
+  },
+  "measurement": {
+    "schema_version": 4,
+    "timing": "client_http_stream",
+    "tokenization": "server_usage",
+    "token_source_runs": {
+      "server_usage": 2
+    },
+    "comparability_caveat": "Timings are client-side wall clock around the HTTP stream (network and client parsing included); token counts come from server usage, an optional server count_tokens or /tokenize probe, or chunk counting. Rates are not comparable across runs with different token_source mixes, chunking modes, or prefix-cache states.",
+    "render_ms": 2.785,
+    "render_gif_ms": null,
+    "render_gif_reason": "kein GIF im HTML-Render erzeugt"
+  },
+  "compat": {
+    "engine": "betterbench",
+    "engine_version": "26.12.3.0",
+    "commit": "fa0d1f28800e517490f63441dc3b19fa7faba297",
+    "timing": "client_http_stream",
+    "decode_ms_basis": "client_first_to_last_delivery",
+    "engine_ms_per_window": null,
+    "engine_passes_per_s": null,
+    "server_gpu": null,
+    "server_power": null,
+    "results": [
+      {
+        "test": "prose",
+        "tok_s": 72.523978705912,
+        "tokens": 64,
+        "decode_ms": 882.4667529552244,
+        "runs": 2,
+        "ttft_p95": 203.83918000152335,
+        "ms_per_window": 17.30326966578871,
+        "passes_per_s": 57.79254553127363,
+        "tokens_per_window": 1.2156862745098038,
+        "window_basis": "client_stream_delivery"
+      }
+    ],
+    "weighted": {
+      "tok_s": 72.523978705912,
+      "tokens": 64,
+      "decode_ms": 882.4667529552244,
+      "ms_per_window": 17.30326966578871,
+      "passes_per_s": 57.79254553127363,
+      "tokens_per_window": 1.2156862745098038,
+      "window_basis": "client_stream_delivery"
+    }
+  },
+  "machine": {
+    "machine": {
+      "source": "client_local",
+      "collected_at": "2027-01-01T19:14:24+0100",
+      "host": "hp",
+      "os": "Linux-7.4.0-6-cachyos-bmq-lto-x86_64-with-glibc2.44",
+      "uname": {
+        "sysname": "Linux",
+        "nodename": "hp",
+        "release": "7.4.0-6-cachyos-bmq-lto",
+        "version": "#1 SMP PREEMPT_DYNAMIC Sat, 26 Dec 2026 12:30:32 +0000",
+        "machine": "x86_64"
+      },
+      "kernel": "7.4.0-6-cachyos-bmq-lto",
+      "kernel_build": "#1 SMP PREEMPT_DYNAMIC Sat, 26 Dec 2026 12:30:32 +0000",
+      "scheduler": {
+        "name": "BMQ",
+        "evidence": [
+          "uname:BMQ",
+          "uname:PREEMPT_DYNAMIC",
+          "cmdline:bmq"
+        ]
+      },
+      "cpu": {
+        "model": "Intel(R) Core(TM) Ultra 9 285HX",
+        "logical_cpus": 24,
+        "physical_cores": 24,
+        "architecture": "x86_64"
+      },
+      "ram": {
+        "total_bytes": 100630806528,
+        "total_gib": 93.7,
+        "available_gib": 3.6,
+        "mts": "not supplied (dmidecode unavailable/needs root)"
+      },
+      "vfio": {
+        "vfio_pci_driver_present": false,
+        "devices": [],
+        "count": 0
+      },
+      "gpu": {
+        "source": "client_local",
+        "gpus": [
+          {
+            "index": "0",
+            "name": "NVIDIA RTX PRO 4000 Blackwell Generation Laptop GPU",
+            "uuid": "GPU-0b193169-a4ca-a38c-c0eb-266b068395e6",
+            "pci_bus_id": "00000000:02:00.0",
+            "driver_version": "620.85.02",
+            "pcie_link": {
+              "gen": "5",
+              "width": "16",
+              "source": "nvidia-smi query-gpu"
+            },
+            "connection": "not supplied"
+          }
+        ],
+        "nvidia_smi_available": true,
+        "pcie_tx_rx": "not supplied",
+        "pcie_tx_rx_reason": "nvidia-smi --query-gpu exposes link gen/width but no PCIe throughput counters"
+      },
+      "zfs_pools_local": [
+        {
+          "name": "tank",
+          "size_bytes": 7971459301376,
+          "free_bytes": 1229677494272
+        },
+        {
+          "name": "zpcachyos",
+          "size_bytes": 2044404432896,
+          "free_bytes": 1301417926656
+        }
+      ]
+    },
+    "server": {
+      "source": "server_adapter",
+      "meta_supplied": false,
+      "meta_status": "unknown",
+      "meta_reason": "server metadata not supplied (--server-meta missing); only C1-only runs without a concurrency stage may proceed without it, with all server fields honestly not supplied",
+      "synthetic_rejected": false,
+      "meta_schema": null,
+      "fields": {
+        "host": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "guest_vm": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "guest_kernel": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "gpu0": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "gpu1": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "driver_cuda": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "power_limit": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "vfio": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "egpu_link": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "pool_params": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "binary_sha256": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "pack_sha256": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "basalt_bench": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "timestamp": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "gpu_inventory": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "gpu_uuid": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "gpu_bdf": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "gpu_power_limit_w": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "gpu_power_draw_w": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "gpu_vram_used_mib": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "gpu_vram_total_mib": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "gpu_sm_clock_mhz": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "cpu_model": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "cpu_load": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "ram_total_gib": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "ram_available_gib": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "binary_path": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "binary_version": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "build_commit": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "pack_path": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "pack_size_bytes": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "quant": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "engine_flags": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "filesystem": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "storage_medium": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "max_running": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "max_queue": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "slots_per_gpu": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "kv_cache_caps": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "spec_flags": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "cuda_graphs": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "gpu_mode": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "gpu_devices": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "kv": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "ple_io": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "row_cache": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "ssd_read_gbps": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "tier_hits": {
+          "value": "not supplied",
+          "source": "not supplied"
+        },
+        "tested_patches": {
+          "value": "not supplied",
+          "source": "not supplied"
+        }
+      },
+      "values": {
+        "host": "not supplied",
+        "guest_vm": "not supplied",
+        "guest_kernel": "not supplied",
+        "gpu0": "not supplied",
+        "gpu1": "not supplied",
+        "driver_cuda": "not supplied",
+        "power_limit": "not supplied",
+        "vfio": "not supplied",
+        "egpu_link": "not supplied",
+        "pool_params": "not supplied",
+        "binary_sha256": "not supplied",
+        "pack_sha256": "not supplied",
+        "basalt_bench": "not supplied",
+        "timestamp": "not supplied",
+        "gpu_inventory": "not supplied",
+        "gpu_uuid": "not supplied",
+        "gpu_bdf": "not supplied",
+        "gpu_power_limit_w": "not supplied",
+        "gpu_power_draw_w": "not supplied",
+        "gpu_vram_used_mib": "not supplied",
+        "gpu_vram_total_mib": "not supplied",
+        "gpu_sm_clock_mhz": "not supplied",
+        "cpu_model": "not supplied",
+        "cpu_load": "not supplied",
+        "ram_total_gib": "not supplied",
+        "ram_available_gib": "not supplied",
+        "binary_path": "not supplied",
+        "binary_version": "not supplied",
+        "build_commit": "not supplied",
+        "pack_path": "not supplied",
+        "pack_size_bytes": "not supplied",
+        "quant": "not supplied",
+        "engine_flags": "not supplied",
+        "filesystem": "not supplied",
+        "storage_medium": "not supplied",
+        "max_running": "not supplied",
+        "max_queue": "not supplied",
+        "slots_per_gpu": "not supplied",
+        "kv_cache_caps": "not supplied",
+        "spec_flags": "not supplied",
+        "cuda_graphs": "not supplied",
+        "gpu_mode": "not supplied",
+        "gpu_devices": "not supplied",
+        "kv": "not supplied",
+        "ple_io": "not supplied",
+        "row_cache": "not supplied",
+        "ssd_read_gbps": "not supplied",
+        "tier_hits": "not supplied",
+        "tested_patches": "not supplied"
+      },
+      "supplied_fields": [],
+      "missing_fields": [
+        "host",
+        "guest_vm",
+        "guest_kernel",
+        "gpu0",
+        "gpu1",
+        "driver_cuda",
+        "power_limit",
+        "vfio",
+        "egpu_link",
+        "pool_params",
+        "binary_sha256",
+        "pack_sha256",
+        "basalt_bench",
+        "timestamp",
+        "gpu_inventory",
+        "gpu_uuid",
+        "gpu_bdf",
+        "gpu_power_limit_w",
+        "gpu_power_draw_w",
+        "gpu_vram_used_mib",
+        "gpu_vram_total_mib",
+        "gpu_sm_clock_mhz",
+        "cpu_model",
+        "cpu_load",
+        "ram_total_gib",
+        "ram_available_gib",
+        "binary_path",
+        "binary_version",
+        "build_commit",
+        "pack_path",
+        "pack_size_bytes",
+        "quant",
+        "engine_flags",
+        "filesystem",
+        "storage_medium",
+        "max_running",
+        "max_queue",
+        "slots_per_gpu",
+        "kv_cache_caps",
+        "spec_flags",
+        "cuda_graphs",
+        "gpu_mode",
+        "gpu_devices",
+        "kv",
+        "ple_io",
+        "row_cache",
+        "ssd_read_gbps",
+        "tier_hits",
+        "tested_patches"
+      ],
+      "placeholder": "not supplied"
+    },
+    "tools": {
+      "betterbench": {
+        "version": "26.12.3.0",
+        "revision": "fa0d1f28800e517490f63441dc3b19fa7faba297"
+      },
+      "basalt_bench": "not supplied"
+    }
+  },
+  "cold": {
+    "definition": "engine load + first prefill (before warmup); reported on its own line and never used for the warm comparison",
+    "load_s": "not supplied",
+    "load_s_source": "not supplied",
+    "first_prefill": [],
+    "first_prefill_status": "not supplied",
+    "single_stream": {
+      "prose": {
+        "ok": true,
+        "category": "prose",
+        "prompt_id": "tiny-prose-1",
+        "ttft_ms": 168.74259401811287,
+        "update_gaps_ms": [
+          11.20931695913896,
+          14.227881038095802,
+          16.028884972911328,
+          15.32570697600022,
+          14.730346039868891,
+          14.807536965236068,
+          14.948317024391145,
+          14.651114994194359,
+          14.65395197737962,
+          31.690659001469612,
+          13.127190002705902,
+          33.86803704779595,
+          0.03790098708122969,
+          10.36173797911033,
+          15.67165000597015,
+          14.329517027363181,
+          15.159182948991656,
+          14.386900002136827,
+          14.966839051339775,
+          15.518793952651322,
+          14.697368023917079,
+          14.755063981283456,
+          14.725485001690686,
+          15.384425991214812,
+          14.906672993674874,
+          15.284610039088875,
+          15.45294199604541
+        ],
+        "tokens_per_update": 1.1851851851851851,
+        "chunking": "batched",
+        "decode_tps": 74.71535264644649,
+        "decode_wall_ms": 414.9080329807475,
+        "token_source": "server_usage",
+        "prompt_token_source": "server_usage",
+        "temperature": 0.7,
+        "total_tps": 54.19392234093156,
+        "pp_tps": 1007.4516217390386,
+        "prompt_tokens": 170,
+        "completion_tokens": 32,
+        "cached_tokens": 128,
+        "n_chunks": 28,
+        "chunk_token_mismatch": true,
+        "finish_reason": "length",
+        "ttfa_ms": null,
+        "reasoning_source": "channel",
+        "reasoning_chars": 108,
+        "answer_chars": 0,
+        "reasoning_chunks": 28,
+        "answer_chunks": 0,
+        "reasoning_tokens_est": 32,
+        "answer_tokens_est": 0,
+        "reasoning_tokens": 29,
+        "answer_tokens": 3,
+        "reasoning_tokens_source": "usage.completion_tokens_details.reasoning_tokens",
+        "truncated_in_reasoning": true,
+        "wall_ms": 590.4721160186455,
+        "error": null,
+        "engine": null,
+        "timings": null,
+        "client_overhead": null,
+        "schema_version": 4,
+        "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+        "origin_ns": 310254991133244,
+        "events": [
+          {
+            "seq": 0,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 0,
+            "kind": "start",
+            "source": "client"
+          },
+          {
+            "seq": 1,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 126861891,
+            "kind": "role",
+            "role": "assistant",
+            "channel": "meta",
+            "source": "server_meta"
+          },
+          {
+            "seq": 2,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 168742594,
+            "kind": "first_semantic",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 3,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 168742594,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 4,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 179951911,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 5,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 194179792,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 6,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 210208677,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 7,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 225534384,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 8,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 240264730,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 9,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 255072267,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 10,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 270020584,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 11,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 284671699,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 12,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 299325651,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 13,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 331016310,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 14,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 344143500,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 15,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 378011537,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 16,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 378049438,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 17,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 388411176,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 18,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 404082826,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 19,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 418412343,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 20,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 433571526,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 21,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 447958426,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 22,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 462925265,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 23,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 478444059,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 24,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 493141427,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 25,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 507896491,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 26,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 522621976,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 27,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 538006402,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 28,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 552913075,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 29,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 568197685,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 30,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 583650627,
+            "kind": "update",
+            "channel": "reasoning",
+            "source": "stream_delta"
+          },
+          {
+            "seq": 31,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 583717511,
+            "kind": "finish",
+            "source": "server",
+            "reason": "length"
+          },
+          {
+            "seq": 32,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 587612764,
+            "kind": "usage",
+            "source": "server_usage",
+            "prompt_tokens": 170,
+            "completion_tokens": 32
+          },
+          {
+            "seq": 33,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 590393834,
+            "kind": "terminator",
+            "source": "client"
+          },
+          {
+            "seq": 34,
+            "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+            "t_ns": 590472116,
+            "kind": "end",
+            "source": "client"
+          }
+        ],
+        "first_bundle_tokens": null,
+        "incremental_decode_tps": null,
+        "decode_tps_basis": "compatibility_proxy_first_bundle_1",
+        "token_evidence": {
+          "output_tokens": 32,
+          "output_source": "server_usage",
+          "first_bundle_tokens": null,
+          "incremental_tokens": null,
+          "incremental_decode_tps": null,
+          "updates": 28,
+          "prompt_tokens": 170,
+          "cached_tokens": 128,
+          "issues": []
+        },
+        "channel_counts": {
+          "content_updates": 0,
+          "reasoning_updates": 28,
+          "tool_updates": 0,
+          "content_chars": 0,
+          "reasoning_chars": 108,
+          "tool_chars": 0,
+          "reasoning_tokens": 29,
+          "answer_tokens": 3
+        },
+        "validation_issues": [],
+        "raw_delivery_gaps_ms": [
+          11.20931695913896,
+          14.227881038095802,
+          16.028884972911328,
+          15.32570697600022,
+          14.730346039868891,
+          14.807536965236068,
+          14.948317024391145,
+          14.651114994194359,
+          14.65395197737962,
+          31.690659001469612,
+          13.127190002705902,
+          33.86803704779595,
+          0.03790098708122969,
+          10.36173797911033,
+          15.67165000597015,
+          14.329517027363181,
+          15.159182948991656,
+          14.386900002136827,
+          14.966839051339775,
+          15.518793952651322,
+          14.697368023917079,
+          14.755063981283456,
+          14.725485001690686,
+          15.384425991214812,
+          14.906672993674874,
+          15.284610039088875,
+          15.45294199604541
+        ],
+        "update_count": 28,
+        "terminal_status": "length",
+        "completed": false,
+        "partial": false,
+        "partial_updates": 28,
+        "partial_output_tokens": 32,
+        "tool_only": false,
+        "tool_call_chunks": 0,
+        "tool_calls": []
+      }
+    },
+    "warmup_per_category": 1
+  },
+  "cold_warm": {
+    "definition": {
+      "cold": "engine load + first prefill (before warmup); reported on its own line and never used for the warm comparison",
+      "warm": "headline; measured only after at least 2 warmup passes per category (decode) and 2 prefill warmup passes; client preconditions are checkable, server ARC/pagecache warmth requires a server-adapter verification"
+    },
+    "headline": "warm",
+    "preconditions": {
+      "single_stream": {
+        "warmup": 1,
+        "required_warmup": 2,
+        "met": false
+      }
+    },
+    "prefix_cache_hits": {
+      "single_stream": 2,
+      "prefill": 0,
+      "concurrency": 0
+    },
+    "warm_verification": {
+      "status": "client_preconditions_only",
+      "source": "not supplied",
+      "arc_state": "not supplied",
+      "note": "ARC/pagecache warmth on the server cannot be verified from an HTTP client; requires a server-adapter field"
+    },
+    "cold_contaminated": true,
+    "contaminated_reasons": [
+      "single_stream warmup=1 < 2 (warm precondition missing)",
+      "2 single_stream requests served from prefix cache despite unique_nonce"
+    ],
+    "reasons": [
+      "single_stream warmup=1 < 2 (warm precondition missing)",
+      "2 single_stream requests served from prefix cache despite unique_nonce"
+    ],
+    "cold": {
+      "definition": "engine load + first prefill (before warmup); reported on its own line and never used for the warm comparison",
+      "load_s": "not supplied",
+      "load_s_source": "not supplied",
+      "first_prefill": [],
+      "first_prefill_status": "not supplied",
+      "single_stream": {
+        "prose": {
+          "ok": true,
+          "category": "prose",
+          "prompt_id": "tiny-prose-1",
+          "ttft_ms": 168.74259401811287,
+          "update_gaps_ms": [
+            11.20931695913896,
+            14.227881038095802,
+            16.028884972911328,
+            15.32570697600022,
+            14.730346039868891,
+            14.807536965236068,
+            14.948317024391145,
+            14.651114994194359,
+            14.65395197737962,
+            31.690659001469612,
+            13.127190002705902,
+            33.86803704779595,
+            0.03790098708122969,
+            10.36173797911033,
+            15.67165000597015,
+            14.329517027363181,
+            15.159182948991656,
+            14.386900002136827,
+            14.966839051339775,
+            15.518793952651322,
+            14.697368023917079,
+            14.755063981283456,
+            14.725485001690686,
+            15.384425991214812,
+            14.906672993674874,
+            15.284610039088875,
+            15.45294199604541
+          ],
+          "tokens_per_update": 1.1851851851851851,
+          "chunking": "batched",
+          "decode_tps": 74.71535264644649,
+          "decode_wall_ms": 414.9080329807475,
+          "token_source": "server_usage",
+          "prompt_token_source": "server_usage",
+          "temperature": 0.7,
+          "total_tps": 54.19392234093156,
+          "pp_tps": 1007.4516217390386,
+          "prompt_tokens": 170,
+          "completion_tokens": 32,
+          "cached_tokens": 128,
+          "n_chunks": 28,
+          "chunk_token_mismatch": true,
+          "finish_reason": "length",
+          "ttfa_ms": null,
+          "reasoning_source": "channel",
+          "reasoning_chars": 108,
+          "answer_chars": 0,
+          "reasoning_chunks": 28,
+          "answer_chunks": 0,
+          "reasoning_tokens_est": 32,
+          "answer_tokens_est": 0,
+          "reasoning_tokens": 29,
+          "answer_tokens": 3,
+          "reasoning_tokens_source": "usage.completion_tokens_details.reasoning_tokens",
+          "truncated_in_reasoning": true,
+          "wall_ms": 590.4721160186455,
+          "error": null,
+          "engine": null,
+          "timings": null,
+          "client_overhead": null,
+          "schema_version": 4,
+          "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+          "origin_ns": 310254991133244,
+          "events": [
+            {
+              "seq": 0,
+              "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+              "t_ns": 0,
+              "kind": "start",
+              "source": "client"
+            },
+            {
+              "seq": 1,
+              "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+              "t_ns": 126861891,
+              "kind": "role",
+              "role": "assistant",
+              "channel": "meta",
+              "source": "server_meta"
+            },
+            {
+              "seq": 2,
+              "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+              "t_ns": 168742594,
+              "kind": "first_semantic",
+              "channel": "reasoning",
+              "source": "stream_delta"
+            },
+            {
+              "seq": 3,
+              "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+              "t_ns": 168742594,
+              "kind": "update",
+              "channel": "reasoning",
+              "source": "stream_delta"
+            },
+            {
+              "seq": 4,
+              "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+              "t_ns": 179951911,
+              "kind": "update",
+              "channel": "reasoning",
+              "source": "stream_delta"
+            },
+            {
+              "seq": 5,
+              "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+              "t_ns": 194179792,
+              "kind": "update",
+              "channel": "reasoning",
+              "source": "stream_delta"
+            },
+            {
+              "seq": 6,
+              "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+              "t_ns": 210208677,
+              "kind": "update",
+              "channel": "reasoning",
+              "source": "stream_delta"
+            },
+            {
+              "seq": 7,
+              "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+              "t_ns": 225534384,
+              "kind": "update",
+              "channel": "reasoning",
+              "source": "stream_delta"
+            },
+            {
+              "seq": 8,
+              "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+              "t_ns": 240264730,
+              "kind": "update",
+              "channel": "reasoning",
+              "source": "stream_delta"
+            },
+            {
+              "seq": 9,
+              "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+              "t_ns": 255072267,
+              "kind": "update",
+              "channel": "reasoning",
+              "source": "stream_delta"
+            },
+            {
+              "seq": 10,
+              "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+              "t_ns": 270020584,
+              "kind": "update",
+              "channel": "reasoning",
+              "source": "stream_delta"
+            },
+            {
+              "seq": 11,
+              "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+              "t_ns": 284671699,
+              "kind": "update",
+              "channel": "reasoning",
+              "source": "stream_delta"
+            },
+            {
+              "seq": 12,
+              "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+              "t_ns": 299325651,
+              "kind": "update",
+              "channel": "reasoning",
+              "source": "stream_delta"
+            },
+            {
+              "seq": 13,
+              "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+              "t_ns": 331016310,
+              "kind": "update",
+              "channel": "reasoning",
+              "source": "stream_delta"
+            },
+            {
+              "seq": 14,
+              "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+              "t_ns": 344143500,
+              "kind": "update",
+              "channel": "reasoning",
+              "source": "stream_delta"
+            },
+            {
+              "seq": 15,
+              "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+              "t_ns": 378011537,
+              "kind": "update",
+              "channel": "reasoning",
+              "source": "stream_delta"
+            },
+            {
+              "seq": 16,
+              "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+              "t_ns": 378049438,
+              "kind": "update",
+              "channel": "reasoning",
+              "source": "stream_delta"
+            },
+            {
+              "seq": 17,
+              "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+              "t_ns": 388411176,
+              "kind": "update",
+              "channel": "reasoning",
+              "source": "stream_delta"
+            },
+            {
+              "seq": 18,
+              "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+              "t_ns": 404082826,
+              "kind": "update",
+              "channel": "reasoning",
+              "source": "stream_delta"
+            },
+            {
+              "seq": 19,
+              "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+              "t_ns": 418412343,
+              "kind": "update",
+              "channel": "reasoning",
+              "source": "stream_delta"
+            },
+            {
+              "seq": 20,
+              "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+              "t_ns": 433571526,
+              "kind": "update",
+              "channel": "reasoning",
+              "source": "stream_delta"
+            },
+            {
+              "seq": 21,
+              "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+              "t_ns": 447958426,
+              "kind": "update",
+              "channel": "reasoning",
+              "source": "stream_delta"
+            },
+            {
+              "seq": 22,
+              "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+              "t_ns": 462925265,
+              "kind": "update",
+              "channel": "reasoning",
+              "source": "stream_delta"
+            },
+            {
+              "seq": 23,
+              "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+              "t_ns": 478444059,
+              "kind": "update",
+              "channel": "reasoning",
+              "source": "stream_delta"
+            },
+            {
+              "seq": 24,
+              "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+              "t_ns": 493141427,
+              "kind": "update",
+              "channel": "reasoning",
+              "source": "stream_delta"
+            },
+            {
+              "seq": 25,
+              "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+              "t_ns": 507896491,
+              "kind": "update",
+              "channel": "reasoning",
+              "source": "stream_delta"
+            },
+            {
+              "seq": 26,
+              "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+              "t_ns": 522621976,
+              "kind": "update",
+              "channel": "reasoning",
+              "source": "stream_delta"
+            },
+            {
+              "seq": 27,
+              "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+              "t_ns": 538006402,
+              "kind": "update",
+              "channel": "reasoning",
+              "source": "stream_delta"
+            },
+            {
+              "seq": 28,
+              "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+              "t_ns": 552913075,
+              "kind": "update",
+              "channel": "reasoning",
+              "source": "stream_delta"
+            },
+            {
+              "seq": 29,
+              "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+              "t_ns": 568197685,
+              "kind": "update",
+              "channel": "reasoning",
+              "source": "stream_delta"
+            },
+            {
+              "seq": 30,
+              "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+              "t_ns": 583650627,
+              "kind": "update",
+              "channel": "reasoning",
+              "source": "stream_delta"
+            },
+            {
+              "seq": 31,
+              "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+              "t_ns": 583717511,
+              "kind": "finish",
+              "source": "server",
+              "reason": "length"
+            },
+            {
+              "seq": 32,
+              "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+              "t_ns": 587612764,
+              "kind": "usage",
+              "source": "server_usage",
+              "prompt_tokens": 170,
+              "completion_tokens": 32
+            },
+            {
+              "seq": 33,
+              "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+              "t_ns": 590393834,
+              "kind": "terminator",
+              "source": "client"
+            },
+            {
+              "seq": 34,
+              "clock_id": "perf_counter_ns:4069568:1798827257032506385",
+              "t_ns": 590472116,
+              "kind": "end",
+              "source": "client"
+            }
+          ],
+          "first_bundle_tokens": null,
+          "incremental_decode_tps": null,
+          "decode_tps_basis": "compatibility_proxy_first_bundle_1",
+          "token_evidence": {
+            "output_tokens": 32,
+            "output_source": "server_usage",
+            "first_bundle_tokens": null,
+            "incremental_tokens": null,
+            "incremental_decode_tps": null,
+            "updates": 28,
+            "prompt_tokens": 170,
+            "cached_tokens": 128,
+            "issues": []
+          },
+          "channel_counts": {
+            "content_updates": 0,
+            "reasoning_updates": 28,
+            "tool_updates": 0,
+            "content_chars": 0,
+            "reasoning_chars": 108,
+            "tool_chars": 0,
+            "reasoning_tokens": 29,
+            "answer_tokens": 3
+          },
+          "validation_issues": [],
+          "raw_delivery_gaps_ms": [
+            11.20931695913896,
+            14.227881038095802,
+            16.028884972911328,
+            15.32570697600022,
+            14.730346039868891,
+            14.807536965236068,
+            14.948317024391145,
+            14.651114994194359,
+            14.65395197737962,
+            31.690659001469612,
+            13.127190002705902,
+            33.86803704779595,
+            0.03790098708122969,
+            10.36173797911033,
+            15.67165000597015,
+            14.329517027363181,
+            15.159182948991656,
+            14.386900002136827,
+            14.966839051339775,
+            15.518793952651322,
+            14.697368023917079,
+            14.755063981283456,
+            14.725485001690686,
+            15.384425991214812,
+            14.906672993674874,
+            15.284610039088875,
+            15.45294199604541
+          ],
+          "update_count": 28,
+          "terminal_status": "length",
+          "completed": false,
+          "partial": false,
+          "partial_updates": 28,
+          "partial_output_tokens": 32,
+          "tool_only": false,
+          "tool_call_chunks": 0,
+          "tool_calls": []
+        }
+      },
+      "warmup_per_category": 1
+    }
+  },
+  "engine_fields": {
+    "fields": {
+      "expert_vram_hit_pct": {
+        "mean": null,
+        "n": 0,
+        "sources": [],
+        "status": "not supplied",
+        "definition": "share of expert lookups served from VRAM in the measurement window; requires server-reported counter/per-request value (engine log or timings adapter), not derivable from client HTTP timing"
+      },
+      "ple_rc_hit_pct": {
+        "mean": null,
+        "n": 0,
+        "sources": [],
+        "status": "not supplied",
+        "definition": "share of PLE row-cache lookups served from the cache; requires server-side counter/per-request value"
+      },
+      "ple_rc_fill_pct": {
+        "mean": null,
+        "n": 0,
+        "sources": [],
+        "status": "not supplied",
+        "definition": "PLE row-cache occupancy as percentage of capacity; requires server-side gauge/counter"
+      }
+    },
+    "phases": {},
+    "missing": [
+      "expert_vram_hit_pct",
+      "ple_rc_hit_pct",
+      "ple_rc_fill_pct"
+    ],
+    "definitions": {
+      "expert_vram_hit_pct": "share of expert lookups served from VRAM in the measurement window; requires server-reported counter/per-request value (engine log or timings adapter), not derivable from client HTTP timing",
+      "ple_rc_hit_pct": "share of PLE row-cache lookups served from the cache; requires server-side counter/per-request value",
+      "ple_rc_fill_pct": "PLE row-cache occupancy as percentage of capacity; requires server-side gauge/counter"
+    },
+    "client_limitation": "HTTP client timing cannot observe engine internals; values are only present when the server response or a server adapter explicitly supplied them."
+  },
+  "run_id": null,
+  "schema_version": 4,
+  "comment": null,
+  "comment_keys": {},
+  "baseline_ref": null,
+  "comment_warning": "kein Kommentar angegeben",
+  "power_series": {
+    "schema": "power-series/1",
+    "available": false,
+    "reason": "no power log supplied (--power-log or --note power_log=/path)",
+    "unit": "W",
+    "time_unit": "s",
+    "n": 0,
+    "interval_s": null,
+    "t0": null,
+    "t0_epoch_s": null,
+    "duration_s": null,
+    "mean_w": null,
+    "min_w": null,
+    "max_w": null,
+    "gpu_index": null,
+    "gpu_uuid": null,
+    "gpu_count": 0,
+    "gpu_uuids": [],
+    "gpus": {},
+    "samples": [],
+    "rows_skipped": 0,
+    "duplicate_rows": 0
+  },
+  "power_energy": {
+    "unit": "J",
+    "method": "trapezoid",
+    "available": false,
+    "reason": "no power log supplied (--power-log or --note power_log=/path)",
+    "phases": {
+      "single_stream": {
+        "start": 1798827262.1946394,
+        "end": 1798827264.1220717,
+        "duration_s": null,
+        "covered_s": null,
+        "coverage_fraction": null,
+        "energy_j": null,
+        "energy_per_token_j": null,
+        "tokens": 64,
+        "token_basis": "completion_tokens",
+        "reason": "no power log supplied (--power-log or --note power_log=/path)"
+      }
+    },
+    "total": {
+      "start": 1798827262.194636,
+      "end": 1798827264.122101,
+      "duration_s": null,
+      "covered_s": null,
+      "coverage_fraction": null,
+      "energy_j": null,
+      "energy_per_token_j": null,
+      "tokens": null,
+      "token_basis": null,
+      "reason": "no power log supplied (--power-log or --note power_log=/path)"
+    }
+  },
+  "report_meta": {
+    "render_ms": 2.785,
+    "render_gif_ms": null,
+    "render_gif_reason": "kein GIF im HTML-Render erzeugt",
+    "render_gif_calls": 0,
+    "render_channels": [
+      "markdown",
+      "html"
+    ],
+    "render_timing": "time.perf_counter",
+    "render_scope": "Report-Render gesamt (Markdown+HTML im Aufruf) und GIF-Pfad animated_watt_gif/animated_pareto_gif inkl. Frames + encode_gif (ein Timer je Aufruf, kein Per-Frame-Timer)"
+  }
+}

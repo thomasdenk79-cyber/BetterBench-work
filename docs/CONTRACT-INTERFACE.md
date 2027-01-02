@@ -40,7 +40,12 @@ semantics remain `docs/MEASUREMENT-V4.md`, `docs/ARCHITECTURE.md`, `docs/SESSION
 
 - `quality_probes.enabled`: boolean, default `false`.
 - `probe_turns`: non-empty array of positive turn ordinals within a block; required when enabled.
-- `verifier`: enum `captured_model_text | none`. `none` makes every probe `unknown`.
+- `verifier`: enum `captured_model_text | none | declared_outcome | outcome_verifier`.
+  `none` makes every probe `unknown`. `declared_outcome`/`outcome_verifier` is the
+  owner-approved additive outcome verifier (2027-01-02): it verifies only a declared
+  expected outcome/reference/state for an explicitly declared corpus/fixture task
+  (never inferred from prompt category, never from `_filler`). Fact probes remain a
+  separate diagnostic; see §13.1.
 - A probe is injected only into declared PROSE/corpus turns. `_filler` turns carry no probe and no `quality_verified`.
 
 ### 1.2 Probe and measurement fields
@@ -359,6 +364,12 @@ missing reasons. Client hardware is never labeled as server hardware.
 - Provenance sidecar fields: profile hash, server meta, telemetry artifact path, synthetic flag,
   git commit, corpus hash, capability decision, power log path.
 - `--no-html` writes Markdown only; existing `--out` path semantics are preserved.
+- Additive SOTA flags (2027-01-02): `smart-run --csv/--csv-out DIR` and
+  `power-attach --csv/--csv-out DIR` write `measurements.csv` + `rollups.csv`
+  from the same normalized document; `run/smart-run --no-top-k` omits `top_k`
+  from chat-completions payloads for openai-responses compatibility and records
+  the omission in `request_compatibility.top_k_reason` + resolved profile hash.
+  Default behavior is unchanged when the flags are absent.
 
 ## 8. G9 — Cancellation and OOM
 
@@ -382,6 +393,11 @@ missing reasons. Client hardware is never labeled as server hardware.
 - Pareto Y metric is `energy_per_token_j` if any run has it, else `mean_power_w` if available,
   else null.
 - Stage energy/token uses matched denominators; no unweighted arm mean fallback.
+- Additive ABBA statistics (2027-01-02): complete A1,B1,B2,A2 cycles are paired
+  per cycle; report 95% CI on paired differences, noise floor
+  `max(|A1-A2|/A, |B1-B2|/B)` and explicit `inconclusive` when too few cycles,
+  CI crosses zero or spread exceeds the noise floor. Incomplete metric cycles
+  set all means/deltas/CI to `null` plus reason (no partial-cycle means).
 
 ## 10. G11 — Report layout and screenshot evidence
 
@@ -396,6 +412,11 @@ missing reasons. Client hardware is never labeled as server hardware.
   Playwright or documented Edge/CDP fallback. Evidence lives under `docs/evidence/`, never `/tmp`.
 - `visual_review.md` records per-viewport pass/fail, reviewer and tool version. No certification
   from HTML source or test totals alone.
+- Additive accessibility (2027-01-02): every loop-forever animated GIF carries a
+  visible keyboard-accessible Pause/Play control (`>=24x24 px`, `aria-pressed`),
+  starts on a static first frame without JS, and respects reduced-motion via CSS;
+  every SVG chart has a `<details>` data-table/text equivalent. HTML remains a
+  single offline file with zero external resources.
 
 ## 11. Test oracle summary
 
@@ -426,3 +447,98 @@ Shared read-only inputs: this document, `AGENTS.md`, measurement/architecture/se
 corpus and config schemas. A lane needing a new field must update this document first, then its
 owned code. No two lanes may edit the same file. Lane T owns CLI flags and trajectory config;
 Lane S owns report schema and rendering. Tests are owned only by the test lane.
+
+## 13. SOTA additive extensions (2027-01-02)
+
+These fields extend the contract additively after owner approval of P0-1 (outcome/state
+verifier) on 2027-01-02. All `null` rules from §0 still apply; no field is zero-filled.
+Research mapping and sources: `docs/evidence/SOTA-RESEARCH-20270101.md`.
+
+### 13.1 Quality outcome verifier and `pass^k`
+
+- `quality_probes.verifier` additionally accepts `declared_outcome | outcome_verifier`.
+- `quality_probes.declared_outcome` (and per-block `outcome`/`expected_outcome`, or
+  declared corpus JSONL outcome metadata) may declare `expected` / `reference` /
+  `reference_outcome` / `expected_terms` / `target`, optional `expected_state`/`state`,
+  `regex`, `match` (`normalized_contains | all_terms | any_term | exact`) and selectors
+  `by_prompt_id | by_block_id | by_fixture | by_category`. Declarations are explicit;
+  they are never inferred from prompt category or `_filler`.
+- Measurement additive fields: `declared_task_key` (only when a real declaration exists,
+  otherwise `null`), `outcome_check` (status/reason/basis/source/declaration_source,
+  expected/matched/missing terms, match/state/regex checks, observed excerpt).
+  `quality_verified` / `quality_verified_source` / `retained_facts` remain the tri-state
+  quality fields; fact probes stay separate.
+- Fairness/summary additive fields: `pass_pow_k`, `pass_pow_k_k`, `pass_pow_k_reason`,
+  `pass_pow_k_groups`, `pass_pow_k_all_passed`, `pass_pow_k_unknown_groups`,
+  `pass_pow_k_by_k`, `pass_pow_k_basis`, `pass_pow_k_known_only`,
+  `pass_pow_k_known_only_groups`, `pass_pow_k_known_only_reason`. If any group is
+  unknown, headline `pass_pow_k` is `null` + reason; a known-only value may be shown
+  only with its explicit known denominator. Fewer than 2 repetitions -> `null` + reason.
+  With mixed group sizes the headline uses the largest declared `k`; unknown groups
+  at smaller `k` remain visible in `pass_pow_k_by_k` and `pass_pow_k_unknown_groups`.
+
+### 13.2 Multi-engine telemetry mapping
+
+- `server_kv.py` declaratively maps `engine_metric_map` for `basalt | vllm | sglang | dcgm`
+  onto the existing normalized fields plus additive fields: `engine`, `engine_metric_map`,
+  `field_sources`, `metric_types`, `field_reasons`, `validity`, `requests_running`,
+  `requests_queued`, `requests_swapped`, `kv_cache_usage_ratio`, `prefix_cache_queries_total`,
+  `prefix_cache_hits_total`, `prefix_cache_hit_rate` (+ `_basis`/`_reason`),
+  `kv_block_evictions_total`, `kv_block_reuses_total`, `kv_block_lifetime_mean_s`,
+  `kv_block_idle_mean_s`, `kv_block_reuse_gap_mean_s`, `gpu_framebuffer_*`, `gpu_power_w`,
+  `gpu_energy_mj_total`, `gpu_util_pct`, `gpu_temp_c`, `field_aggregation`, `gpu_count`.
+- `# TYPE` semantics (counter vs gauge vs histogram) and `model_name`/`engine`/`tp_rank`
+  scope guards are applied; ambiguity -> `null` + reason. Expert-tier/PLE counters are
+  never invented for engines that do not emit them.
+- Multi-series aggregation is explicit in `field_aggregation[field] = {aggregation, rows,
+  gpu_count[, by_label, reason]}`: bytes/power/energy may sum; temperature/util use `max`;
+  ambiguous ratios -> `null` + reason. Stale samples null all additive fields and record
+  reasons; stale values are never displayed as fresh.
+- Trajectory `_observe_telemetry` propagates all additive fields to snapshots/measurements.
+
+### 13.3 Compaction prefix-cache disruption and critical-path share
+
+- Compaction entries add `prefix_cache_hit_rate_pre`, `prefix_cache_hit_rate_post`,
+  `prefix_cache_hit_rate_drop` (+ `_reason`), `prefix_cache_pre_source`,
+  `prefix_cache_pre_basis`, `prefix_cache_post_basis`, `prefix_cache_hit_rate_drop_basis`,
+  `prefix_cache_counters_pre`, `prefix_cache_counters_post`, `prefix_cache_counter_delta`
+  (`queries_delta`, `hits_delta`, `hit_rate`, `window`, `basis`/`reason`),
+  `compaction_wall_ms`, `compaction_critical_path_share` (+ `_reason`).
+- Disruption is derived from monotonic counter deltas between the pre sample and the first
+  post-compaction sample (or an explicitly reported interval rate). The difference of two
+  cumulative server-lifetime ratios is never presented as disruption. Reset/wrap, zero
+  queries, hits > queries or missing counters -> `null` + reason.
+- `compaction_critical_path_share` is the union of compaction intervals divided by the
+  measured session wall window/span, never a sum of overlapping turn durations. Without
+  interval evidence -> `null` + reason with basis.
+- Fairness/summary mirrors `prefix_cache_compactions_total`, pre/post/drop, `drop_max`,
+  `compaction_critical_path_share` (+ `_reason`/`_basis`).
+
+### 13.4 SLO goodput and energy transparency
+
+- Config `slo: {ttft_ms?, tpot_ms?, e2el_ms?}` is declarative and optional; no threshold
+  gates or failure policy. Errors count as SLO misses.
+- Fairness/summary additive fields: `slo_declared`, `slo_thresholds`, `slo_goodput_per_s`
+  (+ reason), `slo_attainment_pct` (+ reason), `slo_qualified_turns`, `slo_evaluated_turns`,
+  `slo_error_turns`, `slo_miss_turns`, `slo_missing_metric_turns`, `slo_by_metric`
+  (`threshold_ms`, `turns_total`, `evaluated`, `met`, `missed`, `missing`, `error`,
+  `attainment_pct`, `attainment_pct_evaluated`, `denominator_check`), `slo_basis`,
+  `slo_reason`. These stay strictly separate from contract `useful_completions_per_s`.
+- Energy transparency (fairness): `gross_energy_j`, `energy_per_output_token_j` (matched
+  productive output-token denominator; `excluded_from_aggregates` turns such as
+  unsupported RAW are excluded), `isl_tokens_distribution`, `osl_tokens_distribution`,
+  `isl_tokens_median`, `osl_tokens_median`, `energy_boundary` (`gpu_board`),
+  `non_gpu_energy` (`not_measured`), `energy_non_gpu_caveat`, `energy_denominator`.
+  Non-GPU energy is not measured, not zero.
+
+### 13.5 Report, CSV and claim type
+
+- One normalized model feeds HTML, Markdown and CSV. CSV sidecars `measurements.csv` and
+  `rollups.csv` carry explicit `*_reason` columns; missing values are never silently
+  dropped. Rollups include `unknown_turns`, `compactions`, `refusal_events`,
+  `cancellation_events`, `energy_j` (+ reasons) and read actual model values.
+- Executive overview adds `claim_type` (`controlled_comparison | native_exact | api_timing
+  | strong_elicitation`), `claim_type_reason`, `budget_limits`, `budget_limits_reason`.
+  Default is honestly `api_timing`; `native_exact` only with verified evidence.
+- SOTA quality/telemetry section renders P0-1/P0-3/P0-4/P0-6/P1-9 fields from the same
+  normalized model with null+reason everywhere.
